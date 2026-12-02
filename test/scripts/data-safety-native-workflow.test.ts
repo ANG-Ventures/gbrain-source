@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
+import { FORK_GITHUB_HOSTED } from '../helpers/fork-runners.ts';
 
 type Step = {
   name?: string;
@@ -65,7 +66,7 @@ describe('data-safety native CI coverage', () => {
     const finalize = (workflow.jobs as unknown as Record<string, { needs: string[]; if: string; 'runs-on': string; permissions: Record<string, string>; steps: Step[] }>)['heartbeat-finalize']!;
     expect(finalize.needs).toEqual(['native']);
     expect(finalize.if).toBe("${{ always() && inputs.scope != 'smoke' && github.event_name != 'pull_request' }}");
-    expect(finalize['runs-on']).toBe('ubicloud-standard-2-ubuntu-2404');
+    expect(finalize['runs-on']).toBe(FORK_GITHUB_HOSTED ? 'ubuntu-latest' : 'ubicloud-standard-2-ubuntu-2404'); // fork: GitHub-hosted
     expect(finalize.permissions).toEqual({ actions: 'read', contents: 'read', statuses: 'write' });
     const step = finalize.steps.at(-1)!;
     expect(step).toEqual({ name: 'Finalize darwin-x64 heartbeats left pending', run: 'bun scripts/native/heartbeat-finalize.ts', env: {

@@ -204,7 +204,6 @@ import { searchKeywordCJK as searchKeywordCJKImpl } from './engine-sql/cjk-searc
 import { KeywordTimeoutNegativeCache, keywordRerunPoolIdle } from './postgres-engine/keyword-timeout-cache.ts';
 import * as titlesImpl from './engine-sql/titles.ts';
 import * as keywordPagesImpl from './engine-sql/keyword-pages.ts';
-import { configSnapshot } from './postgres-engine/config-snapshot-cache.ts'; // fork t_209422a7
 import type { CjkKeywordCtx } from './search/cjk-keyword-sql.ts';
 import { postgresExecutor, type RunUnsafeOpts } from './engine-sql/dialect-postgres.ts';
 
@@ -3351,7 +3350,7 @@ export class PostgresEngine implements BrainEngine {
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
       `;
       noteRequestConfigWrite(this, key, value);
-    }).finally(() => configSnapshot(this).drop()); // fork t_209422a7: drop the TTL cache on write
+    });
   }
 
   async unsetConfig(key: string): Promise<number> {
@@ -3360,7 +3359,7 @@ export class PostgresEngine implements BrainEngine {
       const result = await this.sql`DELETE FROM config WHERE key = ${key}` as unknown as { count: number };
       noteRequestConfigWrite(this, key, null);
       return result.count ?? 0;
-    }).finally(() => configSnapshot(this).drop());
+    });
   }
 
   async listConfigKeys(prefix: string): Promise<string[]> {
@@ -3379,14 +3378,14 @@ export class PostgresEngine implements BrainEngine {
   async getAllConfig(): Promise<Record<string, string>> {
     const held = await requestConfigRows(this);
     if (held) return held;
-    return configSnapshot(this).get(() => this.connRetry(async () => { // fork: in-process TTL cache (t_209422a7)
+    return this.connRetry(async () => {
       const rows = await this.sql<{ key: string; value: string }[]>`
         SELECT key, value FROM config
       `;
       const out: Record<string, string> = {};
       for (const row of rows) out[row.key] = row.value;
       return out;
-    }));
+    });
   }
 
   // Migration support

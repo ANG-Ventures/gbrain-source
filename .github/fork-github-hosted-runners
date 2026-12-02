@@ -1,0 +1,7 @@
+# Fork marker (ANG-Ventures/gbrain-source, t_85e7b5f0)
+#
+# This fork has no Ubicloud account. Every upstream `ubicloud-standard-*` runs-on label is
+# mapped to a GitHub-hosted label (x64 -> ubuntu-latest, arm -> ubuntu-24.04-arm) after each
+# parity merge. While this file exists, upstream tests that assert Ubicloud machine sizes
+# skip, and test/fork-github-hosted-runners.test.ts fails if any workflow names an
+# ubicloud- label again (a parity merge that re-introduced one would queue forever).

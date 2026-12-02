@@ -14,6 +14,7 @@
  * milliseconds from op start; anything else is ignored.
  */
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 export const CALLER_BUDGET_CONFIG_KEY = 'search.caller_budget_ms';
 
@@ -63,7 +64,8 @@ export async function resolveCallerBudgetMs(
   try {
     const raw = await engine.getConfig(CALLER_BUDGET_CONFIG_KEY);
     return parseCallerBudgets(raw)[callerName];
-  } catch {
+  } catch (err) { // silent-read-ok: an unreadable budget row means no budget; the search runs unbudgeted as before the fork
+    rethrowCapabilityRefusal(err);
     return undefined;
   }
 }

@@ -14,6 +14,7 @@
 // vary). (4) is the load-bearing test: failure surfaces with name + log.
 
 import { describe, expect, it } from "bun:test";
+import { FORK_GITHUB_HOSTED } from "../helpers/fork-runners.ts";
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
@@ -419,7 +420,7 @@ exit 0
     const verifyStart = testYml.indexOf("\n  verify:\n");
     const verifyJob = testYml.slice(verifyStart, testYml.indexOf("\n  serial-tests:\n", verifyStart));
     expect(verifyJob).toContain("- run: bun run verify");
-    expect(verifyJob).toMatch(/runs-on: ubicloud-standard-\d+-ubuntu/);
+    expect(verifyJob).toMatch(FORK_GITHUB_HOSTED ? /runs-on: ubuntu-latest/ : /runs-on: ubicloud-standard-\d+-ubuntu/); // fork: GitHub-hosted
     const dry = spawnSync("bash", [SCRIPT, "--dry-list"], { encoding: "utf8" }).stdout.split("\n");
     expect(dry).toContain("typecheck");
     const pkgScripts = (JSON.parse(readFileSync("package.json", "utf8")) as { scripts: Record<string, string> }).scripts;

@@ -2,6 +2,10 @@ import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
+import { FORK_GITHUB_HOSTED, LINUX_RUNNER_RE } from '../helpers/fork-runners.ts';
+
+// Fork (t_85e7b5f0): these run on ubuntu-latest upstream too (no Ubicloud), so the stall guard never applied to them.
+const UPSTREAM_GITHUB_HOSTED = FORK_GITHUB_HOSTED ? ['eval-gates-pin.yml', 'promote-stable.yml', 'release.yml', 'stable-daily.yml'] : [];
 
 // On the Ubicloud runners a checkout's git fetch sometimes runs for 15 to 20 minutes, against about 15 s for a healthy
 // one, and no git setting bounds it. So every checkout in a workflow that runs on those runners is a pair: a first
@@ -10,12 +14,12 @@ type Step = { id?: string; if?: string; uses?: string; with?: Record<string, unk
 type Job = { 'runs-on'?: unknown; strategy?: unknown; steps?: Step[] };
 type Workflow = { jobs: Record<string, Job> };
 const dir = join(import.meta.dir, '../../.github/workflows');
-const workflows = readdirSync(dir).filter(f => f.endsWith('.yml')).sort()
+const workflows = readdirSync(dir).filter(f => f.endsWith('.yml') && !UPSTREAM_GITHUB_HOSTED.includes(f)).sort()
   .map(file => ({ file, text: readFileSync(join(dir, file), 'utf8') }))
-  .filter(({ text }) => /ubicloud-/.test(text) && /actions\/checkout@/.test(text))
+  .filter(({ text }) => LINUX_RUNNER_RE.test(text) && /actions\/checkout@/.test(text)) // fork: GitHub-hosted labels
   .map(({ file, text }) => ({ file, parsed: load(text) as Workflow }));
 const isCheckout = (step: Step) => step.uses?.startsWith('actions/checkout@') ?? false;
-const onUbicloud = (job: Job) => JSON.stringify([job['runs-on'], job.strategy]).includes('ubicloud-');
+const onUbicloud = (job: Job) => LINUX_RUNNER_RE.test(JSON.stringify([job['runs-on'], job.strategy])); // fork: GitHub-hosted labels
 
 describe('a stalled checkout is bounded and tried again', () => {
   test('the scan finds the workflows that run the full suites', () => {

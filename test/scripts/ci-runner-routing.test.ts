@@ -3,6 +3,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { load as loadYaml } from 'js-yaml';
+import { FORK_GITHUB_HOSTED } from '../helpers/fork-runners.ts';
+
+// Fork (t_85e7b5f0): Ubicloud machine sizes do not exist on GitHub-hosted runners.
+const sized = FORK_GITHUB_HOSTED ? test.skip : test;
 
 type Job = {
   'runs-on'?: string;
@@ -21,7 +25,7 @@ const targetRunners = (job: Job) =>
   JSON.parse(/fromJSON\('([^']+)'\)\[matrix\.target\]/.exec(job['runs-on']!)![1]!) as Record<string, string>;
 
 describe('CI runner routing', () => {
-  test('owned Linux validation jobs use Ubicloud without moving release publishing', () => {
+  sized('owned Linux validation jobs use Ubicloud without moving release publishing', () => {
     for (const file of ['test.yml', 'e2e.yml', 'heavy-tests.yml', 'persistence-validation.yml', 'convergence-nightly.yml', 'native-locks.yml', 'actionlint.yml', 'semgrep.yml', 'harness-check.yml']) {
       for (const job of Object.values(load(file).jobs)) {
         const runner = job['runs-on'];
@@ -34,7 +38,7 @@ describe('CI runner routing', () => {
     expect(load('osv-scanner.yml').jobs['osv-scan']['runs-on']).toBeUndefined();
   });
 
-  test('single-process lanes use 4 vCPUs, persistence soak and reconciliation 2, pooled lanes 8, and the label-gated heavy suite keeps 30', () => {
+  sized('single-process lanes use 4 vCPUs, persistence soak and reconciliation 2, pooled lanes 8, and the label-gated heavy suite keeps 30', () => {
     // Measured: a unit shard is one bun process (1.1-1.5 busy cores on average)
     // and took the same time on 4, 8 and 16 vCPUs; verify matches 16 vCPUs at 8.
     for (const name of ['slow-brainbench-e2e', 'brainbench', 'slow-entity-resolve-perf', 'admin-browser', 'shared-skills-compatibility']) {
@@ -61,7 +65,7 @@ describe('CI runner routing', () => {
     expect(load('heavy-tests.yml').jobs.heavy['runs-on']).toBe(heavy);
   });
 
-  test('Selected E2E shards run on 2 vCPUs; unit shards and the serial pool on 4 (C1, C8; C4 reverted)', () => {
+  sized('Selected E2E shards run on 2 vCPUs; unit shards and the serial pool on 4 (C1, C8; C4 reverted)', () => {
     // A 25-file E2E sample took 442s on 2 cores vs 455s on 4. Unit shards stay on
     // 4: on PR #6013 the 2-vCPU cell raised the unit shard mean from 542s to 608s
     // and made Test the critical path (V-2 revert). The serial shards finish far
@@ -71,7 +75,7 @@ describe('CI runner routing', () => {
     expect(load('test.yml').jobs['serial-tests']['runs-on']).toBe(single);
   });
 
-  test('security matrix labels and native platform coverage retain their identities', () => {
+  sized('security matrix labels and native platform coverage retain their identities', () => {
     const security = load('test.yml').jobs['security-regressions'];
     expect(security.strategy!.matrix.os).toEqual(['ubuntu-latest', 'macos-26', 'windows-latest']);
     for (const os of security.strategy!.matrix.os!) {
@@ -103,7 +107,7 @@ describe('CI runner routing', () => {
     expect(text).not.toMatch(/\$\{\{[^}]*secrets\./);
   });
 
-  test('status and planning jobs stay small while coverage reports retain memory headroom', () => {
+  sized('status and planning jobs stay small while coverage reports retain memory headroom', () => {
     for (const name of ['changes', 'gitleaks', 'dependency-audit', 'test-status', 'native-only-status']) {
       expect(load('test.yml').jobs[name]['runs-on'], name).toBe(small);
     }
