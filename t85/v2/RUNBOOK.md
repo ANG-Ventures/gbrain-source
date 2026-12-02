@@ -48,15 +48,15 @@ THE WINDOW
     fence (t_f628f63e): UPDATE on pages refused; one search through the rail still returns rows (reads are open);
     curl -s 127.0.0.1:8199/health -> ok.
  4. Snapshot (authoritative; nothing content-wise can change after this until cutover).
-    docker exec gbrain-pg pg_dump -Fc -Z1 -U gbrain -d gbrain -f /var/lib/postgresql/data/t85-blue-fenced.dump  [E2E]
+    docker exec gbrain-pg pg_dump -Fc -Z1 -U gbrain -d gbrain -f /var/lib/postgresql/data/t85-blue-fenced.dump  [222 s]
     READBACK: size > 8 GB; PG -d gbrain -c "select count(*)||' '||md5(string_agg(source_id||'/'||slug||':'||
     coalesce(content_hash,''),',' order by source_id,slug)) from pages where deleted_at is null" -> write it in the
     receipt as BLUE_FP (R1 compares against it).
  5. Restore green. PG -d postgres -c "create database gbrain_v060"; docker exec gbrain-pg pg_restore -j4 -U gbrain
-    -d gbrain_v060 --no-owner --role=gbrain /var/lib/postgresql/data/t85-blue-fenced.dump               [E2E]
+    -d gbrain_v060 --no-owner --role=gbrain /var/lib/postgresql/data/t85-blue-fenced.dump               [418 s]
     READBACK: 0 lines "pg_restore: error"; PG -d gbrain_v060 -c "select (select value from config where key='version'),
     count(*), (select count(embedding) from content_chunks) from pages" = 147 and blue's counts.
- 6. Build green (DB=gbrain_v060), each line in order:                                                     [E2E per line]
+ 6. Build green (DB=gbrain_v060), each line in order:            [a+b 1 s, c 360 s, e 241 s, f 175 s, g 616 s, h 82 s, i 57 s]
     a. PG -d gbrain_v060 -c "select t85_fence_off()"               (green inherited blue's fence; only green is lifted)
     b. PG -d gbrain_v060 -c "update config set value='145' where key='version' and value='147' returning value" -> 145
        (the fork's own v146/v147 hold upstream's numbers)
@@ -75,7 +75,7 @@ THE WINDOW
     i. PG -d gbrain_v060 -c "vacuum analyze content_chunks" -c "vacuum analyze pages"
  7. Verify green against blue (blue is fenced; reading it is fine).
     Create t85_blue on green and fill it from blue exactly as 30-green.sh "phase verify" does (COPY binary), then
-    PG -d gbrain_v060 -f - < $V2/40-verify.sql; then drop table t85_blue.
+    PG -d gbrain_v060 -f - < $V2/40-verify.sql; then drop table t85_blue.                    [68 s]
     READBACK (all must hold): V1 not_in_blue 0; V2 page_changed 0, text_changed 0, source_changed 0, vector_changed 0;
     V2b kept_with_other_vector 0; V4 one label, recorded = count, pages sealed = total, queue 0.
     G060 /app/src/cli.ts embed --stale --dry-run --json -> would_restamp 0, failures 0, and

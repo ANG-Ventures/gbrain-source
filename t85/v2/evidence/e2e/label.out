@@ -1,0 +1,7 @@
+BEGIN
+SELECT 959867
+label_fix_rows|959867
+UPDATE 959867
+INSERT 0 1
+labels_after|openai:text-embedding-3-large|1029117|1029117
+COMMIT

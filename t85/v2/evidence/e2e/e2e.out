@@ -1,0 +1,167 @@
+
+2026-12-02T14:36:24-08:00 ===== R0 fresh cluster + restore the pre-upgrade dump as blue (stand-in for live gbrain)
+2026-12-02T14:36:24-08:00 PHASE pg_up
+2026-12-02T14:36:27-08:00 PHASE restore gbrain
+CREATE DATABASE
+2026-12-02T14:43:46-08:00 TIMING restore_gbrain 439s
+0
+restored|147|50960|1029117|1029117|24 GB
+
+2026-12-02T14:43:46-08:00 ===== R2 fence blue (content writes refused, reads + operational writes allowed)
+fenced_tables|48
+fence_status|48|22
+probe_content_write: gbrain maintenance fence (t_f628f63e): UPDATE on pages refused
+2026-12-02T14:43:47-08:00 TIMING fence_blue 1s
+
+2026-12-02T14:43:47-08:00 ===== R3 authoritative snapshot of fenced blue (pg_dump -Fc)
+snapshot_bytes 13435780121
+snapshot_lsn|5/2DFF0000
+2026-12-02T14:47:29-08:00 TIMING snapshot 222s
+
+2026-12-02T14:47:29-08:00 ===== R4 restore the snapshot as green (gbrain_v060)
+DROP DATABASE
+NOTICE:  database "gbrain_v060" does not exist, skipping
+CREATE DATABASE
+restore_errors 0
+green_restored|147|50960|1029117
+2026-12-02T14:54:27-08:00 TIMING restore_green 418s
+
+2026-12-02T14:54:27-08:00 ===== R5-R9 build green: fence off on green, 147->145, migrate, label fix, stamp, drain, HNSW, analyze, verify, stale check
+green_fence_off|48
+2026-12-02T14:54:27-08:00 PHASE version_reset
+2026-12-02T14:54:28-08:00 TIMING version_reset 1s
+2026-12-02T14:54:28-08:00 PHASE migrate
+2026-12-02T15:00:28-08:00 TIMING migrate 360s
+version_after|344
+2026-12-02T15:00:28-08:00 PHASE drop_hnsw
+DROP INDEX
+2026-12-02T15:00:28-08:00 TIMING drop_hnsw 0s
+2026-12-02T15:00:28-08:00 PHASE label_correct
+BEGIN
+SELECT 959867
+label_fix_rows|959867
+UPDATE 959867
+INSERT 0 1
+labels_after|openai:text-embedding-3-large|1029117|1029117
+COMMIT
+2026-12-02T15:04:29-08:00 TIMING label_correct 241s
+2026-12-02T15:04:29-08:00 PHASE stamp
+2026-12-02T15:07:24-08:00 TIMING stamp 175s
+{"column":"embedding","dimensions":1536,"provenanceModel":"openai:text-embedding-3-large"}
+{"census":[{"reason":"G3_page_updated_after_vector","n":12468},{"reason":"stamp","n":1016649}]}
+{"dry":false,"pages":45234,"stamped":1016649,"seconds":130}
+2026-12-02T15:07:24-08:00 PHASE drain
+2026-12-02T15:17:40-08:00 TIMING drain 616s
+[projections.drain] 50960/50960 (100%) 0 images sealed
+[projections.drain] 50960/50960 (100%) done
+projections drain: 50960 rebuilt, 0 superseded, 0 failed, 0 remaining. The projection backlog is empty.
+images: 0 sealed (0 with a visual vector, 0 text-only). Projection statistics were refreshed.
+remaining: 0 queued text, 0 sealable image(s) (0 with a visual vector), 0 to reimport, 0 protected, 0 archived, 0 last failed.
+2026-12-02T15:17:40-08:00 PHASE hnsw
+SET
+SET
+CREATE INDEX
+2026-12-02T15:19:02-08:00 TIMING hnsw 82s
+2026-12-02T15:19:02-08:00 PHASE analyze
+VACUUM
+VACUUM
+2026-12-02T15:19:59-08:00 TIMING analyze 57s
+2026-12-02T15:19:59-08:00 PHASE verify
+NOTICE:  table "t85_blue" does not exist, skipping
+DROP TABLE
+CREATE TABLE
+COPY 1029117
+CREATE INDEX
+V1_vectors|1007584|0
+V2_identity|1007584|0|0|0|0
+V2b_duplicate_members|4628|3927|0
+V3_left|32735|45020342|20376|0|12359
+V3b_dropped_same_text|G3_page_updated_after_vector|12359
+V4_kept|openai:text-embedding-3-large|1007584|1007584|1007584
+V4_pages|50960|50960
+V4_queue|0
+DROP TABLE
+2026-12-02T15:21:07-08:00 TIMING verify 68s
+2026-12-02T15:21:07-08:00 PHASE stale_check
+2026-12-02T15:21:08-08:00 TIMING stale_check 1s
+stale_dry_run {'would_embed': 27017, 'would_restamp': 0, 'embedded': 0, 'skipped': 0, 'failures': 0, 'total_chunks': 27017}
+null_vector_text_chunks|32735
+2026-12-02T15:21:09-08:00 TIMING green_total 1602s
+
+2026-12-02T15:21:09-08:00 ===== R10 schema: drop fork artifacts, fresh-install compare
+NOTICE:  database "fresh" does not exist, skipping
+DROP DATABASE
+CREATE DATABASE
+2026-12-02T15:21:11-08:00 TIMING fresh_init 2s
+fresh_version|344
+object_keys 1497 1513
+only_upgraded | - | COMMENT | EXTENSION pg_stat_statements
+only_upgraded | - | EXTENSION | pg_stat_statements
+only_upgraded | public | CONSTRAINT | embedding_runs embedding_runs_pkey
+equal_after_normalization | public | FUNCTION | auto_enable_rls()
+equal_after_normalization | public | FUNCTION | bump_page_generation_clock_fn()
+only_upgraded | public | FUNCTION | t85_fence_allowlist()
+only_upgraded | public | FUNCTION | t85_fence_off()
+only_upgraded | public | FUNCTION | t85_fence_on(text)
+only_upgraded | public | FUNCTION | t85_fence_reject()
+only_upgraded | public | FUNCTION | t85_fence_status()
+equal_after_normalization | public | FUNCTION | update_page_search_vector()
+only_upgraded | public | FUNCTION | zembed_suppress_duplicate_terminal_onset()
+only_fresh | public | INDEX | pages_live_origin_key
+only_upgraded | public | ROW SECURITY | book_pages_backup_20260725_full
+only_upgraded | public | ROW SECURITY | embed_skip_backup_20260725
+only_upgraded | public | ROW SECURITY | embedding_runs
+only_upgraded | public | ROW SECURITY | truncated_book_pages_backup_20260725
+only_upgraded | public | TABLE | book_pages_backup_20260725_full
+equal_after_normalization | public | TABLE | content_chunks
+only_upgraded | public | TABLE | embed_skip_backup_20260725
+only_upgraded | public | TABLE | embedding_runs
+changed_real | public | TABLE | mcp_request_log
+equal_after_normalization | public | TABLE | minion_jobs
+equal_after_normalization | public | TABLE | oauth_clients
+equal_after_normalization | public | TABLE | page_versions
+equal_after_normalization | public | TABLE | pages
+equal_after_normalization | public | TABLE | session_context_state
+only_upgraded | public | TABLE | truncated_book_pages_backup_20260725
+summary {'only_upgraded': 17, 'equal_after_normalization': 9, 'only_fresh': 1, 'changed_real': 1} total 28
+object_keys 1497 1503
+only_upgraded | - | COMMENT | EXTENSION pg_stat_statements
+only_upgraded | - | EXTENSION | pg_stat_statements
+only_upgraded | public | FUNCTION | t85_fence_allowlist()
+only_upgraded | public | FUNCTION | t85_fence_off()
+only_upgraded | public | FUNCTION | t85_fence_on(text)
+only_upgraded | public | FUNCTION | t85_fence_reject()
+only_upgraded | public | FUNCTION | t85_fence_status()
+only_fresh | public | INDEX | pages_live_origin_key
+equal_after_normalization | public | TABLE | content_chunks
+equal_after_normalization | public | TABLE | minion_jobs
+equal_after_normalization | public | TABLE | oauth_clients
+equal_after_normalization | public | TABLE | page_versions
+equal_after_normalization | public | TABLE | pages
+equal_after_normalization | public | TABLE | session_context_state
+summary {'only_upgraded': 7, 'only_fresh': 1, 'equal_after_normalization': 6} total 14
+2026-12-02T15:21:11-08:00 TIMING schema 2s
+
+2026-12-02T15:21:11-08:00 ===== R11-R14 cutover (rename) with green fenced, acceptance, rollback drill H, cutover again, lift, rollback drill L
+2026-12-02T15:21:11-08:00 PHASE cutover_prepare
+blue version / fingerprint             147 / 50960 bedb58c865de4fe02f29ebc368edb3eb
+green fence on (tables)                174
+green version                          344
+2026-12-02T15:21:12-08:00 PHASE cutover
+2026-12-02T15:21:13-08:00 TIMING cutover_rename 1s
+after cutover: gbrain version          344
+v0.60 search on gbrain (rows)          5
+content write while held (rc!=0)       1
+2026-12-02T15:21:14-08:00 PHASE rollback_H
+2026-12-02T15:21:14-08:00 TIMING rollback_H_rename 0s
+after rollback H: gbrain version       147
+blue fingerprint unchanged             yes
+v0.48 search on gbrain (rows)          5
+2026-12-02T15:21:15-08:00 PHASE cutover_again
+gbrain version                         344
+2026-12-02T15:21:16-08:00 PHASE lift
+gbrain version at lift                 344
+green fence off (tables)               174
+ERROR:  gbrain maintenance fence (t_f628f63e): DELETE on pages refused, writes are paused for the v0.60 upgrade window
+HINT:  retry after the window; the brain repo files are imported by the next nightly sync
+CONTEXT:  PL/pgSQL function t85_fence_reject() line 3 at RAISE

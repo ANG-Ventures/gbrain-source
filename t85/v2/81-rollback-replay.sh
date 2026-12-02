@@ -8,6 +8,10 @@
 . "$(dirname "$0")/lib.sh"
 G=$1; B=$2; SINCE=$3; A048=$D/app048; A060=$D/app
 q postgres -c "alter database $G with allow_connections true" >/dev/null
+# R2 lifts blue's fence before replaying into it (RUNBOOK R1/R2): blue takes writes again from here
+if [ "$(q "$B" -c "select count(*) from pg_trigger where tgname='t85_maintenance_fence'")" != 0 ]; then
+  echo "blue fence off before replay: $(q "$B" -c "select t85_fence_off()") tables"
+fi
 mapfile -t L < <(q "$G" -c "select slug||'|'||(deleted_at is not null)::text from pages where source_id='default' and (updated_at > '$SINCE' or deleted_at > '$SINCE') order by slug")
 echo "replay ledger: ${#L[@]} page(s) since $SINCE"
 for row in "${L[@]}"; do

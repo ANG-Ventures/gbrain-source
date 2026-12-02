@@ -1,0 +1,8 @@
+{"column":"embedding","dimensions":1536,"provenanceModel":"openai:text-embedding-3-large"}
+{"census":[{"reason":"G3_page_updated_after_vector","n":12468},{"reason":"stamp","n":1016649}]}
+400/45234 pages, 2166 rows, 0 s
+10400/45234 pages, 65545 rows, 4 s
+20400/45234 pages, 112847 rows, 8 s
+30400/45234 pages, 171469 rows, 11 s
+40400/45234 pages, 1000253 rows, 127 s
+{"dry":false,"pages":45234,"stamped":1016649,"seconds":130}

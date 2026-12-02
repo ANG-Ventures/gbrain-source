@@ -155,7 +155,36 @@ label. Carry is valid; the label is corrected on green with an audit note (confi
 
 7. End-to-end rehearsal of v2 on a fresh restore: see "E2E" below (90-e2e.sh, evidence/e2e/).
 
-E2E: pending
+E2E (90-e2e.sh on a FRESH cluster, ace-media, 32 cores; evidence/e2e/e2e.out + e2e-tail.out), in runbook order:
+   R0  restore the 08:31 dump as blue (stand-in for live; not a live step)    439 s   0 restore errors, v147, 50,960 pages
+   R2  fence blue                                                                1 s   48 fenced / 22 allowlisted; probe
+                                                                                       UPDATE refused by the fence
+   R3  authoritative snapshot, pg_dump -Fc -Z1 of fenced blue                  222 s   13.4 GB, LSN 5/2DFF0000
+   R4  restore it as gbrain_v060                                               418 s   0 errors, same counts
+   R5  fence off on green, 147 -> 145                                            1 s
+   R6  apply-migrations (199 schema steps + every orchestrator, empty ledger)  360 s   version 344
+   R7  label correction                                                        241 s   959,867 rows
+   R8  stamp (v0.60 writer)                                                    175 s   census stamp 1,016,649 / G3 12,468
+   R9  drain                                                                   616 s   50,960 rebuilt, 0 failed
+       HNSW 82 s, vacuum analyze 57 s, verify 68 s, stale check 1 s: V1-V4 identical to section 2 (1,007,584 kept,
+       every mismatch count 0), would_embed 27,017, would_restamp 0
+   R10 schema cleanup + compare                                                  4 s   9 blocks left as in section 4,
+                                                                                       + the 5 fence functions
+   R11 fence green, cutover rename                                               1 s   v0.60 search on `gbrain` 5 rows,
+                                                                                       put refused while held
+   R12 rollback H (rename back)                                                  0 s   blue fingerprint unchanged, v0.48
+                                                                                       search 5 rows
+   R13 cutover again, lift, 3 DB-only writes on green, rollback L + replay       4 s   replay check 3 equal, 0 different
+   R15 final cutover, fence functions dropped                                          serving 344; schema vs fresh: 9
+                                                                                       blocks = 6 column order, 2
+                                                                                       pg_stat_statements, 1 origin index
+   Window on ace-media, fence to cutover (R2-R11): 2,248 s (37.5 min). Search serves from blue the whole time; only
+   content writes are refused. The Studio's postgres runs at cpus 2.0 / 14 GB, so plan up to ~3x for R3, R4, R6-R9
+   (about 1 h 50 min); the cutover itself is stop server+cron, a 1 s rename, gbrainctl up.
+   One honest note: the first pass of R13 stopped at its setup step, because blue's fence (correctly) refused the
+   drill's own DELETE of earlier probe pages; the drill now lifts blue's fence for its setup only, and the replay lifts
+   it before writing (as RUNBOOK R2 does). R13 and R15 were rerun on the same cluster right after the fix
+   (e2e-tail.out); R0-R12 are the uninterrupted first pass.
 
 Live reads (read-only, all on the Studio over the worker's `ssh studio`):
   - ~/.hermes/runtime/hermes-agent: git remote -v, git log -1, grep min_score in plugins/memory/mem0/gbrain_recall.py
@@ -163,7 +192,7 @@ Live reads (read-only, all on the Studio over the worker's `ssh studio`):
     mem0_gbrain block, keys without cred/secret: enabled, total_deadline_s)
   - docker exec gbrain-server-1 ls /gbrain /gbrain/.gbrain /gbrain/.gbrain/audit; ls ~/gbrain/.gbrain/migrations and
     wc completed.jsonl (0 lines: the live migration ledger is empty, so apply-migrations runs every orchestrator)
-  - docker exec gbrain-pg df -h (data volume) and pg_database sizes (gbrain 30 GB)
+  - docker exec gbrain-pg df -h (data volume) and pg_database sizes (gbrain 30 GB); docker network ls (gbrain_default)
   Everything else ran on the 08:31 dump on ace-media.
 
 Left for the owner:

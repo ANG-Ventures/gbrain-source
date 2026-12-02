@@ -1,0 +1,32 @@
+2026-12-02T15:23:14-08:00 PHASE lift
+gbrain version at lift                 344
+green fence off (tables)               0
+blue_fence_off_for_setup|48
+blue_fence_on_again|48
+green writes since lift (ledger rows)  3
+2026-12-02T15:23:22-08:00 PHASE rollback_L
+blue fence off before replay: 48 tables
+replay ledger: 3 page(s) since 2026-12-02 23:23:19.416584+00
+  put    t85-drill/created (105 bytes)
+  delete t85-drill/deleted
+  put    t85-drill/updated (118 bytes)
+replay check: 3 equal, 0 different
+2026-12-02T15:23:26-08:00 TIMING rollback_L 4s
+after rollback L: gbrain version       147
+
+2026-12-02T15:23:26-08:00 ===== R15 final cutover state + remove the fence functions from green
+serving_version|344
+fence_triggers_left|0
+DROP FUNCTION
+fence_functions_left|0
+object_keys 1497 1498
+only_upgraded | - | COMMENT | EXTENSION pg_stat_statements
+only_upgraded | - | EXTENSION | pg_stat_statements
+only_fresh | public | INDEX | pages_live_origin_key
+equal_after_normalization | public | TABLE | content_chunks
+equal_after_normalization | public | TABLE | minion_jobs
+equal_after_normalization | public | TABLE | oauth_clients
+equal_after_normalization | public | TABLE | page_versions
+equal_after_normalization | public | TABLE | pages
+equal_after_normalization | public | TABLE | session_context_state
+summary {'only_upgraded': 2, 'only_fresh': 1, 'equal_after_normalization': 6} total 9

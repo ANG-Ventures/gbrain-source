@@ -22,11 +22,15 @@ chk "green fence off (tables)" "$(q gbrain -c "select t85_fence_off()")"
 # two pages that existed before the window (on blue, and on green through the copy): put on both sides first
 q postgres -c "alter database gbrain_v048 with allow_connections true" >/dev/null
 # a re-run starts from no drill pages on either side (rehearsal-only reset)
+# blue is fenced since the window opened; the two "pre-window" pages are simulated by lifting its fence for the setup only
+blue_fenced=$(q gbrain_v048 -c "select count(*) from pg_proc where proname='t85_fence_off'")
+[ "$blue_fenced" = 1 ] && q gbrain_v048 -c "select 'blue_fence_off_for_setup', t85_fence_off()"
 for db in gbrain_v048 gbrain; do q "$db" -c "delete from pages where slug like 't85-drill/%'" >/dev/null; done
 for side in "gbrain_v048 $A048" "gbrain $A060"; do set -- $side
   printf -- '---\ntitle: t85 drill updated\n---\n\nversion one\n' | APP=$2 appi "$1" src/cli.ts put t85-drill/updated >/dev/null
   printf -- '---\ntitle: t85 drill deleted\n---\n\nto be deleted\n' | APP=$2 appi "$1" src/cli.ts put t85-drill/deleted >/dev/null
 done
+[ "$blue_fenced" = 1 ] && q gbrain_v048 -c "select 'blue_fence_on_again', t85_fence_on('t_f628f63e')"
 q postgres -c "alter database gbrain_v048 with allow_connections false" >/dev/null
 sleep 1; LIFT=$(q gbrain -c "select now()"); sleep 1
 # DB-only writes on green after the lift: create, update, delete (synthetic probe pages, MCP-equivalent CLI writes)
