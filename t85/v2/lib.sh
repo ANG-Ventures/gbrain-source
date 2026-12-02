@@ -20,6 +20,13 @@ app() {
     -e HOME=/tmp -e GBRAIN_HOME=/gh -e "DATABASE_URL=postgresql://gbrain@127.0.0.1:5432/$db?sslmode=disable" \
     -e GBRAIN_TELEMETRY=off -v "$APP":/app:ro -v "$D/gh":/gh -v "$D/v2":/v2:ro -w /app "$BUNIMG" bun "$@"
 }
+# the same with stdin attached (put < file)
+appi() {
+  local db=$1; shift
+  DK run -i --rm --pull=never --network "container:$PG" -u "$(id -u):$(id -g)" \
+    -e HOME=/tmp -e GBRAIN_HOME=/gh -e "DATABASE_URL=postgresql://gbrain@127.0.0.1:5432/$db?sslmode=disable" \
+    -e GBRAIN_TELEMETRY=off -v "$APP":/app:ro -v "$D/gh":/gh -v "$D/v2":/v2:ro -w /app "$BUNIMG" bun "$@"
+}
 phase() { printf '%s PHASE %s\n' "$(date -Is)" "$*"; }
 t0() { T0=$(date +%s); }
 t1() { printf '%s TIMING %s %ss\n' "$(date -Is)" "$1" "$(( $(date +%s) - T0 ))"; }

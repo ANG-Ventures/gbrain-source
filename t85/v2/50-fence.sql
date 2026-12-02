@@ -28,6 +28,7 @@ create or replace function t85_fence_allowlist() returns text[] language sql imm
 create or replace function t85_fence_on(card text) returns int language plpgsql as $$
 declare t record; n int := 0;
 begin
+  perform set_config('client_min_messages', 'warning', true);
   execute format('alter database %I set gbrain.fence_card = %L', current_database(), card);
   perform set_config('gbrain.fence_card', card, false);
   for t in select c.relname from pg_class c join pg_namespace s on s.oid = c.relnamespace
@@ -47,6 +48,7 @@ end $$;
 create or replace function t85_fence_off() returns int language plpgsql as $$
 declare t record; n int := 0;
 begin
+  perform set_config('client_min_messages', 'warning', true);
   for t in select distinct c.relname from pg_trigger g join pg_class c on c.oid = g.tgrelid
             where g.tgname in ('t85_maintenance_fence','t85_maintenance_fence_trunc') loop
     execute format('drop trigger if exists t85_maintenance_fence on public.%I', t.relname);
