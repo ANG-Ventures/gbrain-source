@@ -1,0 +1,200 @@
+version	name	flags
+146	extract_atoms_transcript_state_table	
+147	oauth_client_capability_grants	handler
+148	durable_fact_withdrawals	
+149	minion_submission_authority	UPDATE
+150	canonical_page_revisions_and_guards	
+151	durable_concurrent_persistence	
+152	unique_lock_acquisition_tokens	
+153	verified_text_projection_activation	handler
+154	preserve_sanitized_page_search_vectors	
+155	recoverable_postcommit_persistence_effects	
+156	managed_alias_and_source_checkpoint_guards	
+157	recoverable_source_topology	
+158	canonical_version_deletion_state	
+159	index_retained_publication_recovery	
+160	current_text_projection_planner_statistics	handler
+161	index_pending_text_projections	
+162	source_ingestion_receipts_with_policy	
+163	derived_atom_page_scan_state	UPDATE,DELETE
+164	shared_brain_skills_and_membership	
+165	index_database_only_pending_writes	handler,concurrent-index,no-txn
+166	fact_embedding_identity	
+167	facts_superseded_by_set_null	
+168	dream_synthesis_completions	
+169	fact_withdrawal_subject	
+170	index_parked_persistence_effects	handler,concurrent-index,no-txn
+171	content_chunks_embedding_input_hash	
+172	pages_safe_chunk_pending_index	handler,concurrent-index,no-txn
+173	minion_jobs_dead_subagent_finished_index	handler,concurrent-index,no-txn
+174	fact_withdrawal_normalized_fingerprint	
+175	tags_tag_source	
+176	connector_checkpoint_stable_identity	handler
+177	pages_database_only_reason	
+178	persistence_writer_version_stamps	UPDATE
+179	persistence_request_sync_run_indexes	handler,concurrent-index,no-txn
+180	pages_links_attendance_blocked	
+181	connector_dispatch_attempts	handler
+182	page_versions_source_path	
+183	persistence_mode_epoch	
+184	decision_receipts	
+185	decide_calibrations	
+186	decide_proposals	
+187	fact_relink_attempts	handler,concurrent-index,no-txn
+188	facts_ontology_stint_dedup	
+189	pages_credential_projection_pending	UPDATE
+190	sources_upstream_observation	
+191	alias_source_cascade	handler,DELETE
+192	take_embedding_identity	
+193	f1_write_attribution	
+194	f0_worktree_refreshes	
+195	f3_access_token_grants	
+196	f4_planner_stats	
+197	managed_guard_null_source_fallback	UPDATE
+198	publication_failure_detail	
+199	chronicle_page_state	
+200	sync_hold_page_index	
+201	persistence_graduation	
+202	legacy_token_grant_conversion	handler
+203	oauth_client_grant_axes	
+204	links_temporal_state	
+205	minion_spend_authorization	
+206	entity_mention_index	
+207	retrieval_feedback	
+208	delta_per_arm_cursor	UPDATE
+209	page_facts_reconcile	
+210	clamp_oauth_token_ttl	handler,UPDATE
+211	function_search_path	
+212	decide_review_proposals	
+213	core_edit_notices	
+214	wanted_links	
+215	facts_attributed_to	
+216	chronicle_campaign_stamps	
+217	persistence_request_claim_phase	
+218	purge_legacy_worktree_manifest_files	UPDATE
+219	pages_source_path_name_idx	handler,concurrent-index,no-txn
+220	persistence_request_preparation_attempts	
+221	chunk_embedding_pending_since	UPDATE
+222	persistence_consumers	handler,concurrent-index
+223	persistence_serve_loop_indexes	handler,concurrent-index
+224	page_retrievals	handler,UPDATE,DELETE,concurrent-index
+225	drop_duplicate_embedding_null_index	handler,concurrent-index
+226	trust_tiers	
+227	write_gate	
+228	memory_purge	
+229	trust_allow_rules	
+230	trust_generation	
+231	fact_purge_lookup_indexes	handler,concurrent-index
+232	fts_cjk_boundary	handler
+233	oauth_client_registered_via	
+234	persistence_git_durability	
+235	pinned_questions	handler
+236	open_loops_counterparty_source	handler,concurrent-index
+237	facts_question_recall_indexes	handler,concurrent-index
+238	persistence_client_request_id	
+239	extract_rollup_halt_reasons	UPDATE
+240	idx_pages_title_lower_hash	handler,concurrent-index,no-txn
+241	persistence_request_slug_intent_index	handler,concurrent-index,no-txn
+242	extract_atoms_partial_input	
+243	persistence_consumer_process_start	
+244	chunk_projected_spans	
+245	page_search_vector_bounded_timeline	handler
+246	page_embedding_budget	
+247	page_extraction_state	
+248	content_chunks_occurrence_idx	handler,concurrent-index,no-txn
+249	belief_ledger	handler
+250	persistence_request_id_index	handler,concurrent-index,no-txn
+251	take_horizons	
+252	content_chunks_generation_idx	handler,concurrent-index,no-txn
+253	page_view_digests	
+254	ingest_log_unmarked_idx	handler,concurrent-index,no-txn
+255	page_body_staging_texts	
+256	content_chunks_occurrence_generation_idx	handler,concurrent-index,no-txn
+257	pages_live_origin_key	handler,concurrent-index,no-txn
+258	pages_links_extract_failure	
+259	ingest_log_marked_idx	handler,concurrent-index,no-txn
+260	pages_segmented_body_bytes_idx	handler,concurrent-index,no-txn
+261	persistence_request_transient_retries	
+262	commit_notifier	
+263	try_jsonb_function	
+264	set_based_fact_insert_guards	UPDATE
+265	derived_generations	
+266	derived_generation_activations	
+267	idx_pages_title_search	handler,concurrent-index,no-txn
+268	effect_claim_owner	
+269	idx_links_supersedes_to	handler,concurrent-index,no-txn
+270	pages_source_created_idx	handler,concurrent-index,no-txn
+271	idx_facts_superseded_by	handler,concurrent-index,no-txn
+272	git_canonical_declared	
+273	segment_derivations	handler,no-txn
+274	pages_withheld_source_path	
+275	rls_backfill_unguarded_tables	handler,no-txn
+276	persistence_foreground_committed_index	handler,concurrent-index,no-txn
+277	function_search_path_pg_temp	handler,no-txn
+278	writer_fence_fail_closed	
+279	outcome_markers_skip_purge_guard	
+280	principal_private_pages	
+281	derived_state_maintainers_fail_closed	handler
+282	member_read_access	UPDATE
+283	folder_access_rules	UPDATE
+284	pages_page_readers_gin	handler,concurrent-index,no-txn
+285	slug_rename_history	
+286	qm_actor_links	
+287	multi_page_recovery_record	
+288	decide_proposals_claim_pair_index	
+289	page_change_reasons	
+290	wake_subscriptions	
+291	persistence_request_replay_indexes	handler,concurrent-index,no-txn
+292	persistence_requests_open	handler,UPDATE,concurrent-index,no-txn
+293	qm_attest_sources	
+294	refresh_barrier_import_deferral	
+295	refresh_retry_hint_history_index	
+296	ingest_applied_captures	
+297	chronicle_judge_window	
+298	attest_read	
+299	access_member_sources	
+300	memory_proposals	
+301	member_email	
+302	link_transitions_identity_next_idx	handler,concurrent-index,no-txn
+303	access_page_rules	
+304	access_owner_origin	
+305	access_lineage_designs	
+306	member_page_withdrawal_scope	
+307	page_label_guards	
+308	access_labelled_only	
+309	requester_scope	UPDATE
+310	mcp_request_log_rollup	
+311	concept_inputs_private	
+312	guest_notes	
+313	wake_events	
+314	guest_notes_fail_closed	
+315	facts_context_head_index	handler,concurrent-index
+316	pages_source_type_index	handler,concurrent-index
+317	pages_projection_waiting_index	handler,concurrent-index
+318	guard_ledgers_fail_closed	handler
+319	principal_private_facts	
+320	owner_only_lineage	
+321	unbacked_entity_keys_guards	handler
+322	owner_only_marks	handler
+323	token_read_shared	
+324	secret_store	
+325	entity_identity_reviews	
+326	pages_title_lower_hash_index	handler,concurrent-index,no-txn
+327	access_handovers	
+328	owner_only_reads_complete	UPDATE
+329	serves_since_subsecond	UPDATE
+330	entity_identity_reviews_evidence	
+331	access_read_log	
+332	engine_writer_observations	UPDATE
+333	hold_page_id	UPDATE,DELETE
+334	learning_items	
+335	pages_spelling_key_index	handler,concurrent-index,no-txn
+336	files_follow_page_slug	UPDATE
+337	write_gate_hold_rechecks	
+338	oauth_refresh_rotations	
+339	facts_valid_from_nullable	
+340	engine_writer_observations_write_protocol	
+341	atom_scan_input_digest	
+342	content_author_attribution	
+343	content_author_backfill	
+344	persistence_request_window_indexes	handler,concurrent-index,no-txn

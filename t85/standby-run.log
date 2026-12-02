@@ -1,0 +1,10 @@
+lsn0=5/30000060 at 17:18:41
+UPDATE 1
+migrate rc=0 s=176
+lsn1=6/5B95BE58 wal_bytes_migrate=5026201080
+drain rc=0 s=945
+lsn2=11/AE8A6000 wal_bytes_drain=48636404136
+final_lag_bytes=0
+t|344|50960|1040319
+344|50960|1040319
+DONE
