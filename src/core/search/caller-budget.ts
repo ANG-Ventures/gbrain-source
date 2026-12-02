@@ -68,6 +68,16 @@ export async function resolveCallerBudgetMs(
   }
 }
 
+/** The absolute deadline (`deadlineAt`, Date.now() ms) for a caller's search, counted from now; `{}` = no budget. */
+export async function callerDeadline(
+  engine: BrainEngine,
+  callerName: string | null | undefined,
+  startedAt: number = Date.now(),
+): Promise<{ deadlineAt?: number }> {
+  const budgetMs = await resolveCallerBudgetMs(engine, callerName);
+  return budgetMs ? { deadlineAt: startedAt + budgetMs } : {};
+}
+
 /**
  * What the reranker may do given an absolute deadline (Date.now() ms).
  * `skip`: no usable window left. Otherwise the capped timeout (never above

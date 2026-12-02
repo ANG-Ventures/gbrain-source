@@ -39,7 +39,7 @@ import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { leanRowsKeepId, projectRows, resultRowsFor } from '../search/lean-rows.ts';
 import { buildScoreDetails } from '../search/explain-formatter.ts';
 import { SearchTimings } from '../search/stage-timings.ts';
-import { resolveCallerBudgetMs } from '../search/caller-budget.ts'; // fork t_b0ef077a
+import { callerDeadline } from '../search/caller-budget.ts'; // fork t_b0ef077a
 import { searchCostSnapshot, withSearchCost } from '../search/search-cost.ts';
 import { withSearchConnectionBudget } from '../search/connection-budget.ts';
 import { keepFrontmatterMatches } from '../search/frontmatter-where.ts';
@@ -713,11 +713,7 @@ const search: Operation = {
   },
   handler: async (ctx, p) => {
     const startedAt = Date.now();
-    const timings = new SearchTimings();
-    // Fork t_b0ef077a: per-caller budget (search.caller_budget_ms), counted from op start.
-    const opStartedAt = Date.now();
-    const callerBudgetMs = await resolveCallerBudgetMs(ctx.engine, ctx.auth?.clientName);
-    const deadline = callerBudgetMs ? { deadlineAt: opStartedAt + callerBudgetMs } : {};
+    const timings = new SearchTimings(), deadline = await callerDeadline(ctx.engine, ctx.auth?.clientName); // fork t_b0ef077a: search.caller_budget_ms
     const setup = <T>(work: () => Promise<T>) => timings.stage('setup', work);
     const queryText = p.query as string;
     const limit = (p.limit as number) > 0 ? p.limit as number : 20;
@@ -937,11 +933,7 @@ const query: Operation = {
   },
   handler: async (ctx, p) => {
     const startedAt = Date.now();
-    const timings = new SearchTimings();
-    // Fork t_b0ef077a: per-caller budget (search.caller_budget_ms), counted from op start.
-    const opStartedAt = Date.now();
-    const callerBudgetMs = await resolveCallerBudgetMs(ctx.engine, ctx.auth?.clientName);
-    const deadline = callerBudgetMs ? { deadlineAt: opStartedAt + callerBudgetMs } : {};
+    const timings = new SearchTimings(), deadline = await callerDeadline(ctx.engine, ctx.auth?.clientName); // fork t_b0ef077a: search.caller_budget_ms
     const setup = <T>(work: () => Promise<T>) => timings.stage('setup', work);
     const expandParam = typeof p.expand === 'boolean' ? p.expand : undefined;
     const detail = (p.detail as 'low' | 'medium' | 'high') || undefined;

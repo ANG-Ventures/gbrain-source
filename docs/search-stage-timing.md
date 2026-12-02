@@ -1,5 +1,10 @@
 # Search stage timing (fork-local)
 
+**Status (t_85e7b5f0, v0.60 parity merge):** the fork-local writer below was dropped. Upstream v0.60 times every
+search/query stage itself (`src/core/search/stage-timings.ts`) and returns it in `_meta.retrieval.timings`; it does not
+persist it, so `mcp_request_log.stage_timing` holds rows written up to the upgrade only. The per-caller budget section
+below is still live (`src/core/search/caller-budget.ts`).
+
 Every MCP `search` and `query` call served by `gbrain serve --http` writes a
 per-stage breakdown into `mcp_request_log.stage_timing` (JSONB, migration
 v147), next to the existing `latency_ms`. The code is
@@ -7,7 +12,7 @@ v147), next to the existing `latency_ms`. The code is
 
 ## Row shape
 
-A real row from `test/search-stage-timing.serial.test.ts` (PGLite, mocked
+A real row from the fork's v0.48 stage-timing test (removed in the v0.60 parity merge; PGLite, mocked
 embedder, reranker delayed 300 ms; latency 359.4 ms). Rows written by the
 serve also carry the `pre_dispatch` stage and `dispatch_ms`, `auth_ms` and
 `inflight`.
