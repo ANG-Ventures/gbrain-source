@@ -1,0 +1,43 @@
+t_85e7b5f0 round 3: own-vs-inherited for every red pull_request workflow on PR #20 at head 1e104270
+
+Baseline of record: PR #21 (draft, closed unmerged). Its head d3879f98 has master 808372ca as first parent and the
+tree of 1daaf73a = pure upstream stable-v0.60.785.0 (e382f7eb) + only the ubicloud->GitHub-hosted runner-label
+commit. So both PRs run the same pull_request workflows, on the same runners, against the same base (master).
+(A first attempt opened #21 on 1daaf73a alone: mergeable_state=dirty, so GitHub fired no pull_request run.)
+Master's own latest runs (Test 46026009780, Semgrep 46505826566, OSV 46497483119 at 808372ca) are green, but they
+test the v0.48 tree, so they cannot show whether a v0.60 red is upstream's; #21 can.
+
+workflow / job                         PR #20 run (1e104270)   baseline run (#21, d3879f98)  verdict
+Semgrep / semgrep                      46953063737 failure     46964879023 failure           INHERITED
+  same single finding both sides: scripts/bench-graph-quality.ts:622 detect-non-literal-regexp (ReDoS).
+  The file is byte-identical to upstream (blob 49e0a6c4 at e382f7eb and 1e104270). It fires because the PR scan is
+  diff-aware against master, and master (v0.48) lacks the file; upstream's own PRs never diff against v0.48.
+Rust engine / Format, clippy, unit     46953064175 failure     46964879149 failure           INHERITED
+  tests, cargo-deny
+  same cause both sides: cargo deny advisories -> error[yanked] pin-project-lite 0.2.17 (via futures-util 0.3.34 ->
+  napi 3.16.2). rust/Cargo.lock is byte-identical to upstream (blob c3e9e33f). fmt, clippy and all cargo tests pass
+  (948 + smaller suites, 0 failed). Yank is time-dependent: upstream's tag goes red the same way today.
+Upgrade matrix / plan                  46953064065 failure     46964879064 failure           INHERITED (structural)
+  same cause both sides: git fetch origin +refs/tags/v0.60.784.0 fails. origin (ANG-Ventures/gbrain-source) has 3
+  tags; the job resolves from-versions from upstream release tags. Fix would be pushing upstream tags to origin
+  (repo-level change, operator's call; not done).
+OSV-Scanner / osv-scan                 46953064714 failure     46964879869 failure           INHERITED
+  complete list OSV reports, both sides identical (2 packages, 2 vulns, 1 Critical 1 Medium, all in bun.lock):
+    GHSA-ghv9-86vm-4v8m cross-spawn 7.0.6 -> fixed 7.1.0 (CVSS 9.2; command injection only when spawning .bat/.cmd
+      on Windows; gbrain runs on macOS/Linux) -> accept until upstream bumps
+    GHSA-7cfw-w2rf-f3jc fast-xml-parser 5.12.0 -> fixed 5.12.1 (CVSS 5.3 ReDoS in XMLValidator) -> accept until
+      upstream bumps
+  No other advisory. Also printed (info, not a finding): admin/osv-scanner.toml has unused ignore GHSA-fc5q-39xc-vjpf.
+  admin/bun.lock (132 pkgs), rust/*Cargo.lock (95/129/120 pkgs): 0 findings.
+Test (pull_request)                    46953064125 failure     46964879152 failure           INHERITED
+  failing jobs, identical set both sides: dependency-audit, verify, stress-changed-tests/Stress plan,
+  stress-changed-tests result, cheap-tier (aggregator).
+  - dependency-audit: bun audit -> the same 2 advisories as OSV above.
+  - verify: the FAIL lines are an identical set (diffed): check:schema-migration-order (upstream v146/v147 reuse the
+    numbers master's fork migrations hold; this is the collision the runbook resolves with config.version 147->145)
+    + check:public-surface (27 upstream behavior-changes.d rows lack front matter). Output byte-identical.
+  - Stress plan: "needs 500 shards ... past GitHub's 256-job matrix limit" (any v0.48->v0.60 diff); result job and
+    cheap-tier only aggregate these.
+  Every other job in both runs passes.
+
+Own reds remaining at 1e104270: none.
