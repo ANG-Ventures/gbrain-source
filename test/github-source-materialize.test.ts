@@ -1,4 +1,4 @@
-import { describe, expect, test, beforeAll, afterAll, beforeEach } from 'bun:test';
+import { describe, expect, test, beforeAll, afterAll, beforeEach, spyOn } from 'bun:test';
 import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +7,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { runGitHubSync, type GitHubSourceConfig } from '../src/core/github-source.ts';
+import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 
 let engine: PGLiteEngine;
 
@@ -366,9 +367,12 @@ describe('github-source materialize', () => {
     try {
       await insertSource(engine, dir);
       await withEnv({ GH_TOKEN: 'test-token' }, async () => {
-        await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, fetchImpl);
+        const initial = await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, fetchImpl);
+        expect(initial.status).toBe('first_sync');
+        expect(initial.failedFiles ?? 0).toBe(0);
+        expect(JSON.parse(readFileSync(join(dir, '.github-source.json'), 'utf-8')).last_sweep_at).toBe('2026-08-02T00:00:00Z');
         const oldPage = readFileSync(join(dir, 'gh', REPO, '3.md'), 'utf-8');
-        fx.items.get(3)!.body = 'x'.repeat(5_000_001);
+        fx.items.get(3)!.body = 'x'.repeat(PAGE_MAX_BYTES + 1);
         fx.items.get(3)!.updated_at = '2026-08-07T00:00:00Z';
         const res = await runGitHubSync(
           engine,
@@ -379,6 +383,9 @@ describe('github-source materialize', () => {
         );
         expect(res.status).toBe('partial');
         expect(res.failedFiles).toBeGreaterThan(0);
+        // #5012: the partial names its real cause, never the git path's timeout default.
+        expect(res.reason).toBe('connector_item_failures');
+        expect(res.filesImported).toBe(res.added + res.modified);
         expect(readFileSync(join(dir, 'gh', REPO, '3.md'), 'utf-8')).toBe(oldPage);
         const state = JSON.parse(readFileSync(join(dir, '.github-source.json'), 'utf-8')) as { last_sweep_at: string };
         expect(state.last_sweep_at).toBe('2026-08-02T00:00:00Z');
@@ -397,7 +404,7 @@ describe('github-source materialize', () => {
       await withEnv({ GH_TOKEN: 'test-token' }, async () => {
         await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, fetchImpl);
         const oldPage = readFileSync(join(dir, 'gh', REPO, '3.md'), 'utf-8');
-        fx.items.get(3)!.body = 'x'.repeat(5_000_001);
+        fx.items.get(3)!.body = 'x'.repeat(PAGE_MAX_BYTES + 1);
         await expect(runGitHubSync(
           engine,
           'ghsrc',
@@ -561,10 +568,17 @@ describe('github-source materialize', () => {
         expect(before.length).toBe(4);
         // The repo's issue list now fails; a full reconcile must NOT purge its pages.
         fx.failIssuesList = true;
-        const res = await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, fetchImpl);
-        expect(res.status).toBe('partial');
-        expect(res.deleted).toBe(0);
-        expect(await pageSlugs(engine)).toEqual(before);
+        const errors = spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          const res = await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, fetchImpl);
+          expect(res.status).toBe('partial');
+          expect(res.deleted).toBe(0);
+          expect(await pageSlugs(engine)).toEqual(before);
+          expect(errors).toHaveBeenCalledWith(expect.stringContaining(
+            `[github] repo ${REPO} failed: GitHub API HTTP 404 on /repos/${REPO}/issues`));
+        } finally {
+          errors.mockRestore();
+        }
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -580,9 +594,16 @@ describe('github-source materialize', () => {
       await withEnv({ GH_TOKEN: 'test-token' }, async () => {
         // Item 1's detail fetch fails during bootstrap.
         fx.failDetailItems.add(1);
-        const partial = await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, fetchImpl);
-        expect(partial.status).toBe('partial');
-        expect(partial.failedFiles).toBeGreaterThan(0);
+        const errors = spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          const partial = await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, fetchImpl);
+          expect(partial.status).toBe('partial');
+          expect(partial.failedFiles).toBeGreaterThan(0);
+          expect(errors).toHaveBeenCalledWith(
+            `[github] item ${REPO}#1 failed: GitHub API HTTP 404 on /repos/${REPO}/issues/1`);
+        } finally {
+          errors.mockRestore();
+        }
         // Pass 1 still materialized a list page for item 1 (fast path);
         // the failed detail fetch leaves it marked detail_fetched: false.
         expect(existsSync(join(dir, 'gh', REPO, '1.md'))).toBe(true);
@@ -606,6 +627,33 @@ describe('github-source materialize', () => {
         expect(readFileSync(join(dir, 'gh', REPO, '1.md'), 'utf-8')).toContain('detail_fetched: true');
         const state2 = JSON.parse(readFileSync(join(dir, '.github-source.json'), 'utf-8')) as { last_sweep_at?: string };
         expect(state2.last_sweep_at).toBe('2026-08-02T00:00:00Z');
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a partial sweep does not stamp sources.last_sync_at (sync_freshness must not see it as fresh)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ghsrc-freshness-'));
+    const fx = makeFixture();
+    const fetchImpl = buildFetch(fx);
+    const lastSync = async () => (await engine.executeRaw<{ last_sync_at: string | null }>(
+      `SELECT last_sync_at FROM sources WHERE id = 'ghsrc'`,
+    ))[0]!.last_sync_at;
+    try {
+      await insertSource(engine, dir);
+      await withEnv({ GH_TOKEN: 'test-token' }, async () => {
+        // Item 1 fails on every run, so no sweep ever completes.
+        fx.failDetailItems.add(1);
+        const partial = await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, fetchImpl);
+        expect(partial.status).toBe('partial');
+        expect(await lastSync()).toBeNull();
+
+        // A sweep that fully succeeds does stamp it.
+        fx.failDetailItems.delete(1);
+        const ok = await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, fetchImpl);
+        expect(ok.status).not.toBe('partial');
+        expect(await lastSync()).not.toBeNull();
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -706,6 +754,56 @@ describe('github-source materialize', () => {
         expect(await pageSlugs(engine)).toContain('gh/acme/two/7');
         const twoIssueLists = calls.filter((u) => u.includes('/repos/acme/two/issues?'));
         expect(twoIssueLists.some((u) => !u.includes('since='))).toBe(true);
+        const state2 = JSON.parse(readFileSync(join(dir, '.github-source.json'), 'utf-8')) as { repos: string[] };
+        expect(state2.repos).toEqual(['acme/one', 'acme/two']);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('#9968: a repo whose first sweep stops at the deadline is not state-listed and bootstraps on the next run', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ghsrc-deadline-repo-'));
+    const calls: string[] = [];
+    const deadline = new AbortController();
+    const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), {
+      status,
+      headers: { 'x-ratelimit-remaining': '4900', 'x-ratelimit-reset': '9999999999' },
+    });
+    const issue = { number: 7, title: 'Historical issue', state: 'open', updated_at: '2026-08-01T00:00:00Z', body: 'Listed before the deadline.',
+      html_url: 'https://github.com/acme/two/issues/7', created_at: '2026-07-01T00:00:00Z', labels: [], assignees: [], milestone: null, user: { login: 'alice' } };
+    const fetchImpl = async (url: string, init?: RequestInit): Promise<Response> => {
+      init?.signal?.throwIfAborted();
+      const u = new URL(url);
+      const path = u.pathname;
+      calls.push(url);
+      if (path === '/repos/acme/one/issues' || path === '/repos/acme/one/pulls') return json([]);
+      if (path === '/repos/acme/one') return json({ full_name: 'acme/one', private: false, archived: false, default_branch: 'main', description: null });
+      if (path === '/repos/acme/two') return json({ full_name: 'acme/two', private: false, archived: false, default_branch: 'main', description: null });
+      if (path === '/repos/acme/two/issues') {
+        return json(u.searchParams.has('since') ? [] : [issue]);
+      }
+      if (path === '/repos/acme/two/pulls') {
+        if (!u.searchParams.has('since')) deadline.abort();
+        return json([]);
+      }
+      if (path === '/repos/acme/two/issues/7') return json({ ...issue, state_reason: null, closed_at: null });
+      if (path === '/repos/acme/two/issues/7/comments') return json([]);
+      return json({ message: 'unexpected ' + path }, 404);
+    };
+    const cfg = { ...makeCfg(dir), repos: ['acme/one', 'acme/two'] };
+    try {
+      await insertSource(engine, dir);
+      await withEnv({ GH_TOKEN: 'test-token' }, async () => {
+        await runGitHubSync(engine, 'ghsrc', { ...cfg, repos: ['acme/one'] }, { sourceId: 'ghsrc', full: true, noExtract: true, noEmbed: true }, fetchImpl);
+        const stopped = await runGitHubSync(engine, 'ghsrc', cfg, { sourceId: 'ghsrc', noExtract: true, noEmbed: true, signal: deadline.signal }, fetchImpl);
+        expect(stopped.status).toBe('partial');
+        expect(await pageSlugs(engine)).not.toContain('gh/acme/two/7');
+        const state1 = JSON.parse(readFileSync(join(dir, '.github-source.json'), 'utf-8')) as { repos: string[] };
+        expect(state1.repos).toEqual(['acme/one']);
+
+        await runGitHubSync(engine, 'ghsrc', cfg, { sourceId: 'ghsrc', noExtract: true, noEmbed: true }, fetchImpl);
+        expect(await pageSlugs(engine)).toContain('gh/acme/two/7');
         const state2 = JSON.parse(readFileSync(join(dir, '.github-source.json'), 'utf-8')) as { repos: string[] };
         expect(state2.repos).toEqual(['acme/one', 'acme/two']);
       });

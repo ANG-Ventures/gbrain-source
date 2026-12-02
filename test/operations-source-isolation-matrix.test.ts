@@ -24,6 +24,7 @@
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { installFixtureChunks } from './helpers/page-projection.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { readOps } from './helpers/ops-registry.ts';
@@ -104,22 +105,40 @@ const MATRIX: Row[] = [
   { name: 'entity', mode: 'skip', reason: 'MEMORY_VERBS conformance suite owns it; LLM-shaped output' },
   { name: 'synthesize', mode: 'skip', reason: 'LLM-dependent; keyless envs cannot run it — verbs conformance owns the error path' },
   { name: 'think', mode: 'skip', reason: 'LLM-dependent; think-source-isolation-pglite e2e owns its scoping' },
+  { name: 'list_write_conflicts', mode: 'skip', reason: 'needs source_changed conflict receipts from a bound canonical checkout; test/maintenance-file-drift-6643.test.ts owns its out-of-grant refusal, source-scoped window and slug-fence filtering' },
   { name: 'search_by_image', mode: 'skip', reason: 'needs image-embedding infra; cross-modal suites own it' },
   { name: 'volunteer_context', mode: 'skip', reason: 'session/reflex machinery; volunteer-context suites own scoping' },
   { name: 'context_pack', mode: 'skip', reason: 'verbs conformance owns it; budget-packed composite of scoped reads' },
   { name: 'delta', mode: 'skip', reason: 'session-cursor verb; conformance suite owns it — page-delta arm is session-coupled (probe: fresh writes not listed)' },
+  { name: 'learned', mode: 'skip', reason: 'ledger rows exist only after the learning_derive phase runs; test/learning-ledger.test.ts owns its source and remote scoping' },
   { name: 'find_trajectory', mode: 'skip', reason: 'typed-claim/event rows come from the extraction pipeline; eval-trajectory + facts suites own it (probe: hand-seeded claim rows do not surface)' },
   { name: 'ontology_conflicts', mode: 'skip', reason: 'conflict rows need the ontology merge pipeline cross-observation shape; D7 ontology-merge parity suite owns conflicts' },
   { name: 'get_skill', mode: 'skip', reason: 'skills catalog + brain-resident packs; skill-catalog confinement suites own it' },
+  { name: 'get_skill_asset', mode: 'skip', reason: 'Exact-revision approved asset isolation is exercised over real authenticated HTTP in test/shared-skills-transports.test.ts and test/e2e/shared-skills-transports.test.ts.' },
+  { name: 'join_brain', mode: 'skip', reason: 'Own-principal source/policy-bound enrollment requires an explicit member grant; test/shared-skills-membership.test.ts and real shared-skills transport suites prove isolation.' },
+  { name: 'sync_brain_skills', mode: 'skip', reason: 'Issued delivery batches and narrowed grants are tested against real PGLite/Postgres in test/shared-skills-membership.test.ts and the authenticated shared-skills transport suites.' },
+  { name: 'leave_brain', mode: 'skip', reason: 'Principal-bound leave/epoch races and foreign installation denial are tested in test/shared-skills-membership.test.ts.' },
   { name: 'list_brain_skillpack', mode: 'skip', reason: 'brain-resident skillpack surface; skillpack suites own it' },
   { name: 'advisor', mode: 'skip', reason: 'aggregate advisory over full stack; advisor suites own it' },
+  { name: 'questions_list', mode: 'skip', reason: 'owner-private (C4): a caller that cannot read private pages is refused question_owner_only; test/helpers/pinned-questions-scenarios.ts owns source confinement and the leakage matrix' },
+  { name: 'questions_status', mode: 'skip', reason: 'owner-private (C4): refused question_owner_only for restricted grants; ids outside the read scope answer question_not_found (test/helpers/pinned-questions-scenarios.ts)' },
   { name: 'open_loops', mode: 'skip', reason: 'loop rows need the Gmail detector pipeline; test/ops-loops.test.ts owns its remote posture (no-scope denial, grant confinement, redacted evidence)' },
+  { name: 'storage_find', mode: 'skip', reason: 'reads only the storage source, which is not federated: a remote caller reads cards only when its grant names storage; test/storage-manifest.test.ts pins the bound, unbound and granted cases' },
+  { name: 'storage_get', mode: 'skip', reason: 'reads only the storage source, which is not federated: a remote caller reads cards only when its grant names storage; test/storage-manifest.test.ts pins the bound, unbound and granted cases' },
+  { name: 'storage_list', mode: 'skip', reason: 'reads only the storage source, which is not federated: a remote caller reads cards only when its grant names storage; test/storage-manifest.test.ts pins the bound, unbound and granted cases' },
+  { name: 'reveal_secret', mode: 'skip', reason: 'returns one secret store entry, never page data; a remote caller needs reveal_secret named in its grant and a readable page holding the marker, which test/secret-store.test.ts pins' },
   { name: 'list_skills', mode: 'skip', reason: 'bundled skills catalog from the install tree; skills suites own it (throws outside an installed skills dir)' },
 
   // Deliberately brain-wide (config / registry / identity — not source data).
   { name: 'search_modes', mode: 'brainwide', args: {}, rationale: 'reports search config knobs, no page data' },
   { name: 'get_brain_identity', mode: 'brainwide', args: {}, rationale: 'brain-level identity document by design' },
+  { name: 'get_brain_health', mode: 'skip', reason: 'returns count bands with no slug or source identity, so the beta-marker scan here would pass vacuously; test/doctor-ops-remote-6696.test.ts seeds per-source write failures and pins the handler to the scalar and federated grant' },
   { name: 'whoami', mode: 'brainwide', args: {}, rationale: 'caller identity/transport echo, no page data' },
+  { name: 'policy_check', mode: 'brainwide', args: { verb: 'send' }, rationale: 'derived decision from the owner-approved agent policy (rule id, revision, state); no page data from any source' },
+  { name: 'agent_policy', mode: 'brainwide', args: {}, rationale: 'the owner-approved agent policy rules (brain-wide by design, company-only for member credentials); no page data from any source' },
+  { name: 'capabilities', mode: 'brainwide', args: {}, rationale: 'per-op served/listed/callable flags for this connection; no page data' },
+  { name: 'ledger', mode: 'brainwide', args: {}, rationale: 'derived totals over the agent_action pages the caller can read (default source; a member reads its own, a guest none); no page text' },
+  { name: 'get_memory_settings', mode: 'brainwide', args: {}, rationale: 'brain-wide memory writeback config and its rule text; no page data' },
   { name: 'sources_list', mode: 'brainwide', args: {}, rationale: 'listing sources is its purpose; exposes ids/names only' },
   { name: 'request_tools', mode: 'brainwide', args: { tools: ['get_page'] }, rationale: 'tool registry surface, no page data' },
   { name: 'list_link_sources', mode: 'brainwide', args: {}, rationale: 'distinct link-origin kinds; enumerates kinds not content' },
@@ -144,8 +163,19 @@ const MATRIX: Row[] = [
     expectScoped: r => { expect(r === null || leakToken(r) === null).toBe(true); } },
   { name: 'entity_identity_list', mode: 'isolated', args: {} },
   { name: 'list_pages', mode: 'isolated', args: { limit: 100 } },
+  { name: 'onboarding_status', mode: 'skip', reason: 'reads only the install receipt and the first-session record (state, counts, a reason code), never a page or a source; test/first-session-suggestion.test.ts pins its states' },
+  { name: 'propose_jobs', mode: 'skip', reason: 'answers only the install owner (propose_owner_only for every token this matrix mints); its source scope is federatedSearchScope and test/propose-jobs.test.ts pins the owner gate and the caller read filter' },
+  { name: 'household_due', mode: 'skip', reason: 'reads only type household pages, which this fixture does not seed; test/household-remote.test.ts pins its source posture (a token granted another source reads no record, an out-of-grant source_id is refused) and member scoping' },
+  { name: 'find_pages', mode: 'isolated', args: { pattern: '*', limit: 100 } },
   { name: 'search', mode: 'isolated', args: { query: 'BETAMARKER', limit: 20 } },
+  // check_claims cites an allowed-claims line only from a source the caller reads (C3).
+  { name: 'check_claims', mode: 'isolated', args: { text: 'We have 77 widgets.' } },
   { name: 'query', mode: 'isolated', args: { query: 'BETAMARKER', limit: 20 } },
+  // search_exact echoes its phrase, so the probe reads the matches and the unreadable-page sample.
+  { name: 'search_exact', mode: 'isolated', args: { phrase: 'BETAMARKER' },
+    controlSees: r => leakToken((r as any).matches) !== null,
+    expectScoped: r => { expect(leakToken({ matches: (r as any).matches, unreadable: (r as any).unreadable })).toBeNull(); } },
+  { name: 'assemble_evidence', mode: 'isolated', args: { hits: [{ source_id: 'srcbeta', slug: 'notes/beta-note', chunk_id: 0 }], return_unit: 'page' } },
   { name: 'get_tags', mode: 'isolated', args: { slug: 'notes/beta-note' } },
   { name: 'get_links', mode: 'isolated', args: { slug: 'notes/beta-note' } },
   { name: 'get_backlinks', mode: 'isolated', args: { slug: 'people/beta-person' } },
@@ -154,14 +184,21 @@ const MATRIX: Row[] = [
   { name: 'get_versions', mode: 'isolated', args: { slug: 'notes/beta-note' } },
   { name: 'get_raw_data', mode: 'isolated', args: { slug: 'notes/beta-note' } },
   { name: 'resolve_slugs', mode: 'isolated', args: { partial: 'beta' } },
+  // whois echoes its query, so the probe reads the matches.
+  { name: 'whois', mode: 'isolated', args: { query: 'BETAMARKER Person' },
+    controlSees: r => leakToken((r as any).matches) !== null,
+    expectScoped: r => { expect(leakToken((r as any).matches)).toBeNull(); } },
   { name: 'get_chunks', mode: 'isolated', args: { slug: 'notes/beta-note' } },
   { name: 'get_ingest_log', mode: 'isolated', args: { limit: 50 } },
   { name: 'find_orphans', mode: 'isolated', args: {} },
+  { name: 'rank_entities', mode: 'isolated', args: {} },
+  { name: 'wanted_pages', mode: 'isolated', args: {} },
   { name: 'takes_list', mode: 'isolated', args: { limit: 50 } },
   { name: 'takes_search', mode: 'isolated', args: { query: 'BETAMARKER', limit: 20 } },
   { name: 'get_recent_salience', mode: 'isolated', args: { limit: 50 } },
   { name: 'find_anomalies', mode: 'isolated', args: {} },
   { name: 'recall', mode: 'isolated', args: { query: 'BETAMARKER', limit: 20 } },
+  { name: 'memory_recall', mode: 'isolated', args: { query: 'BETAMARKER works' } },
   { name: 'find_contradictions', mode: 'isolated', args: {} },
   { name: 'find_experts', mode: 'isolated', args: { topic: 'BETAMARKER', limit: 10 } },
   { name: 'chronicle_day', mode: 'isolated', args: { date: TODAY } },
@@ -194,6 +231,7 @@ const MATRIX: Row[] = [
     expectScoped: () => {
       throw new Error('sources_status must fail closed (not_found) for out-of-scope ids under any untrusted ctx');
     } },
+  { name: 'sources_resolve_path', mode: 'skip', reason: 'needs a Git checkout of the source; the not_found confinement of an out-of-scope id (assertSourceInCallerScope, as sources_status) is pinned in test/sources-resolve-path.test.ts' },
   { name: 'schema_stats', mode: 'isolated', args: {} },
   { name: 'schema_review_orphans', mode: 'isolated', args: { limit: 50 } },
 
@@ -227,6 +265,11 @@ beforeAll(async () => {
       type: 'note', title: `${MARK} Note`, compiled_truth: `${name}-secret-content ${MARK}`,
       timeline: `- ${TODAY}: ${MARK} timeline entry`, frontmatter: { marker: MARK },
     }, { sourceId: src });
+    if (name === 'beta') {
+      await engine.putPage('facts/beta-claims', {
+        type: 'facts', title: `${MARK} Facts`, compiled_truth: `- 2026-01-01: 77 ${MARK} widgets.`, frontmatter: { claims: 'allowed' },
+      }, { sourceId: src });
+    }
     // Typeless page: schema_review_orphans lists pages with NULL/empty type.
     await engine.putPage(`misc/${name}-orphan`, {
       type: 'note', title: `${MARK} Orphan`, compiled_truth: `${MARK} orphan`, frontmatter: {},
@@ -245,9 +288,10 @@ beforeAll(async () => {
     await engine.addTag(`notes/${name}-note`, `${name}-topic`, { sourceId: src });
     await engine.addTag(`people/${name}-person`, `${name}-topic`, { sourceId: src });
     await engine.addLink(`notes/${name}-note`, `people/${name}-person`, `${MARK} ctx`, 'mentions', 'markdown', undefined, undefined, { fromSourceId: src, toSourceId: src });
-    await engine.upsertChunks(`notes/${name}-note`, [{
-      chunk_index: 0, chunk_text: `${MARK} chunk text ${name}-secret-content`, chunk_source: 'compiled_truth', token_count: 5,
-    }], { sourceId: src });
+    // Wanted page: an unresolved link from the note to a missing marker-named target.
+    await engine.executeRaw(`INSERT INTO wanted_links (origin_page_id, source_id, producer, ref_kind, target_source_id, target_ref, checked_at)
+      SELECT id, $1, 'body', 'slug', $1, $2, now() FROM pages WHERE slug = $3 AND source_id = $1`,
+    [src, `people/${name}-missing-${MARK.toLowerCase()}`, `notes/${name}-note`]);
     await engine.createVersion(`notes/${name}-note`, { sourceId: src });
     await engine.putRawData(`notes/${name}-note`, 'crm', { owner: MARK }, { sourceId: src });
     await engine.logIngest({
@@ -280,6 +324,15 @@ beforeAll(async () => {
         page_id: (page as any).id, row_num: 1, claim: `${MARK} take claim`,
         kind: 'view', holder: `${name}-holder`, weight: 0.8,
       }] as any);
+    }
+    // Publish the final synthetic page state after every fixture mutation so
+    // positive controls exercise eligible retrieval in both sources.
+    for (const slug of [`people/${name}-person`, `notes/${name}-note`, `misc/${name}-orphan`, `stubs/${name}-stub`]) {
+      const fixturePage = await engine.getPage(slug, { sourceId: src });
+      await installFixtureChunks(engine, slug, [{
+        chunk_index: 0, chunk_text: fixturePage!.compiled_truth,
+        chunk_source: 'compiled_truth', token_count: 5,
+      }], { sourceId: src });
     }
   }
   // Contradictions probe report (both-endpoints-beta finding).

@@ -69,6 +69,7 @@ function buildMockEngine(opts: {
     },
     async executeRaw<T>(sql: string, params?: unknown[]): Promise<T[]> {
       captured.push({ sql, params: params ?? [] });
+      if (sql.includes('FROM persistence_brain')) return [{ enabled: false } as unknown as T]; // #6482: the strict mode reader needs one well-formed unmanaged row.
       if (sql.includes('SELECT verdict, confidence, applied FROM take_grade_cache')) {
         const [takeId, pv, model, sig] = params ?? [];
         const key = `${takeId}|${pv}|${model}|${sig}`;
@@ -77,8 +78,19 @@ function buildMockEngine(opts: {
       }
       return [];
     },
+    // The strict mode reader is a typed method; it answers from the same fake rows as executeRaw.
+    async readManagedModeRows() {
+      return engine.executeRaw('SELECT enabled FROM persistence_brain WHERE singleton=1');
+    },
+    // The write-attribution settings are typed reads and writes; the fake has no settings to restore.
+    async readTransactionSettings(names: readonly string[]) { return names.map(() => null); },
+    async applyTransactionSettings() {},
     async resolveTake(pageId: number, rowNum: number, resolution: TakeResolution): Promise<void> {
       resolves.push({ pageId, rowNum, resolution });
+    },
+    // The resolution runs in a maintenance transaction; the mock is its own transaction engine.
+    async transaction<T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
+      return fn(engine);
     },
   } as unknown as BrainEngine;
 
@@ -156,6 +168,24 @@ describe('parseJudgeOutput', () => {
   test('returns null on garbage input', () => {
     expect(parseJudgeOutput('not json at all')).toBeNull();
     expect(parseJudgeOutput('')).toBeNull();
+  });
+
+  // W6 dev round: Sonnet 5.5 answered twice in 9 of 118 calls (an object, then
+  // "Correction: here is the output in the required format." and a second
+  // object), and prose after the object also failed the parse, so the take was
+  // re-graded and re-billed every cycle and never got a verdict.
+  test('a corrected second answer that agrees parses, keeping the lower confidence', () => {
+    const raw = '{"verdict":"correct","confidence":0.85,"reasoning":"first","note":null}\n\nCorrection: here is the output in the required format.\n\n{"verdict":"correct","confidence":0.9,"reasoning":"second {braces} in a string"}';
+    expect(parseJudgeOutput(raw)).toEqual({ verdict: 'correct', confidence: 0.85, reasoning: 'second {braces} in a string' });
+  });
+
+  test('prose before and after the object parses', () => {
+    const raw = 'The later document is the more direct evidence.\n\n{"verdict":"incorrect","confidence":0.7,"reasoning":"missed \\"the target\\""}\n\nDone.';
+    expect(parseJudgeOutput(raw)).toEqual({ verdict: 'incorrect', confidence: 0.7, reasoning: 'missed "the target"' });
+  });
+
+  test('two answers that disagree are no verdict', () => {
+    expect(parseJudgeOutput('{"verdict":"correct","confidence":0.9,"reasoning":"a"} {"verdict":"incorrect","confidence":0.9,"reasoning":"b"}')).toBeNull();
   });
 
   test('truncates reasoning longer than 400 chars', () => {
@@ -288,8 +318,8 @@ describe('runPhaseGradeTakes — phase integration', () => {
 
   test('cache hit: (take, prompt, judge, evidence_sig) match → skip', async () => {
     const takes = [buildTake({ id: 1, sinceDate: '2023-01-01' })];
-    const sig = evidenceSignature('mock evidence body', 'claude-sonnet-4-6');
-    const cached = new Set([`1|${GRADE_TAKES_PROMPT_VERSION}|claude-sonnet-4-6|${sig}`]);
+    const sig = evidenceSignature('mock evidence body', 'claude-sonnet-5-5');
+    const cached = new Set([`1|${GRADE_TAKES_PROMPT_VERSION}|claude-sonnet-5-5|${sig}`]);
     const { engine } = buildMockEngine({ takes, cachedGrades: cached });
     let judgeCalls = 0;
     const judge: JudgeFn = async () => {

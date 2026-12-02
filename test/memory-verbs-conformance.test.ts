@@ -52,18 +52,20 @@ import {
 } from '../src/core/ai/gateway.ts';
 import { __setUsageLogPathForTests } from '../src/core/verbs/usage-log.ts';
 import { emptyHome, withEnv } from './helpers/with-env.ts';
+import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
 
 let engine: PGLiteEngine;
 let home: string;
 
 beforeAll(async () => {
+  configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
   // Sidecar writes go to a temp file via the test seam — no global env mutation.
   home = mkdtempSync(join(tmpdir(), 'gbrain-verbs-test-'));
   __setUsageLogPathForTests(join(home, 'usage.jsonl'));
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
-});
+}, 60_000);
 
 afterAll(async () => {
   await engine.disconnect();
@@ -78,10 +80,14 @@ afterAll(async () => {
   __setChatTransportForTests(null);
   __setEmbedTransportForTests(null);
   try { rmSync(home, { recursive: true, force: true }); } catch { /* best-effort */ }
-});
+}, 60_000);
 
 beforeEach(async () => {
   await resetPgliteState(engine);
+  // This suite's default contract is keyless. A previous file (or one of the
+  // deterministic-embedder cases below) must not leave fake credentials active
+  // after the transport seam is cleared. Individual cases opt in explicitly.
+  configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
   __setChatTransportForTests(null);
   __setEmbedTransportForTests(null);
 });
@@ -220,6 +226,14 @@ describe('remember — contract behavior', () => {
     expect(typeof body.suggestion).toBe('string');
     expect(body.suggestion.length).toBeGreaterThan(0);
     expect(body.protocol_version).toBe(1);
+  });
+
+  it('an argument-less remember (a tool call cut off at the output limit) stays invalid_params and says so', async () => {
+    const { isError, body } = await callRemote('remember', {});
+    expect(isError).toBe(true);
+    expect(body.error).toBe('invalid_params');
+    expect(body.suggestion).toContain('output-token limit');
+    expect(body.suggestion).toContain('items');
   });
 
   it('rejects ISO-8601 duration ttl (P30D) with a self-correcting suggestion', async () => {
@@ -676,6 +690,11 @@ describe('writeSingleFact — supersession rule [X1] + degraded dedup', () => {
 
   it('near-duplicate with changed text and same kind SUPERSEDES; identical text is a duplicate', async () => {
     installDeterministicEmbedder();
+    // Calibrate the deterministic test embedder: an uncalibrated model never supersedes by cosine (supersession-threshold.ts).
+    await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 0.95 }));
+    // #5504: an entity the resolver can only slugify is stored with entity_slug NULL, and a NULL-entity fact dedups
+    // by exact fingerprint only (candidate lookup is entity-keyed), so the supersession rule needs a live entity page.
+    await seedEntityPage('people/supersede-test', 'Supersede Test');
     const a = await writeSingleFact(engine, 'default', {
       fact: 'SUPERSEDE-PAIR alice works at acme-example',
       provenance: 'test', entity: 'people/supersede-test', kind: 'fact',

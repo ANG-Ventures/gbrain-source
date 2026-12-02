@@ -12,36 +12,9 @@ file, the workflow pins, and the affected assertions together.
   version stamp; CI installs the RELEASE TAG `v2026.8.3` = commit `3c27eb62` — the two
   differ by post-release main commits, same declared version. If a CI door run ever
   diverges from these notes, re-observe against the tag checkout.)
-- Installer sha256: `45f589461248c7a6ec3aecd7522a69dd49c5c8dbf4798ba1296af5c0c5e7ccd3` —
-  since 2026-11-27 CI fetches the installer from the PAYLOAD commit itself
-  (`raw.githubusercontent.com/NousResearch/hermes-agent/<HERMES_GIT_COMMIT>/scripts/install.sh`),
-  not from the site URL. The site copy changed on 2026-11-08 (served digest
-  `c73dad4d…` on 2026-11-27, a 1,320-line rewrite) and held the nightly red
-  for 19 days; a commit-addressed file cannot drift, and it is the installer
-  that shipped with the pinned release. Observed 2026-11-27 on Linux (ci-box,
-  isolated HOME, door flags minus `--skip-computer-use`): rc 0 in 156 s,
-  checkout HEAD `3c27eb62`, `Hermes Agent v0.20.0 (2026.8.3)`. That installer
-  has no computer-use stage and exits 1 on unknown flags, so the job no longer
-  passes `--skip-computer-use`. Outbound hosts in it: github, nousresearch,
-  astral/uv, nodejs.org, pypi, npmmirror, a duckduckgo probe.
-  History, superseded: site installer `2017ddf0…` (re-pinned 2026-09-24 after the nightly digest-drift red, run 36006448561;
-  the served `scripts/install.sh` matched byte-for-byte against the upstream
-  repo at `c7d2985ae3e2`). Delta review vs the previous pin (`2076946e…`,
-  upstream `a071fc80d`, +370/-84 lines): no new outbound hosts, no
-  eval/base64, door flags + unknown-flag `exit 1` unchanged. Changes:
-  Termux Python upper bound + TUR fallback (Termux-only); a NON-Termux host
-  with a supported system Python (`>=3.11,<3.14`, via `uv python find
-  --system`) now REUSES it instead of downloading 3.11 — so the door venv
-  can be the runner's system 3.12, which the tag-pinned payload's
-  `requires-python` accepts; Node pre-release rejection + step-down to older
-  LTS lines, and a best-effort `sudo apt-get install libatomic1` on
-  Debian/Ubuntu (distro package, same sudo class as before); HTTPS clone
-  retry + blobless partial-clone fallback on GitHub 429s; a rescue ref
-  before `reset --hard` on managed re-installs; `uv venv` failure is now
-  fatal; CLI `npm install` scoped to the `ui-tui`/`web` workspaces (+root)
-  so apps/desktop's node-pty is never built (both exist at the pinned tag);
-  root-lockfile protection for dirty workspace manifests; desktop-only
-  Rolldown binding repair. Previous-pin review notes, still accurate for
+- Installer sha256: `5854b15670b51a8daae8f59ddfa917062de9f74be261eb73b4b8d719710f8968`
+  (observed 2026-09-09; the served `scripts/install.sh` matched byte-for-byte
+  against the upstream repo at `95d426560`). Full-script review notes for
   this pin: the door flags (`--skip-setup`/`--non-interactive`/`--skip-browser`/
   `--skip-computer-use`/`--branch`/`--commit`/`--force-commit`) are intact
   and unknown flags hard-fail (`exit 1`, so a dropped flag can never silently
@@ -50,7 +23,7 @@ file, the workflow pins, and the affected assertions together.
   duckduckgo connectivity probe); no eval/base64 obfuscation; sudo limited to
   distro package installs (the one setuid chrome-sandbox sudo is
   desktop-build-only, never in the door path); the Node support gate is
-  24.11+; the `run_locked_uv_sync` helper runs the Tier-0 `uv sync --locked`
+  22.22+/24.11+/26+; the `run_locked_uv_sync` helper runs the Tier-0 `uv sync --locked`
   with PROJECT `[tool.uv]` config discovery enabled in a subshell while
   user/system uv config is redirected to an empty XDG dir, so the sync is
   hash-verified instead of falling through to the non-hash-verified PyPI
@@ -63,12 +36,13 @@ file, the workflow pins, and the affected assertions together.
   `/usr/local/lib/hermes-agent`; the door's runners are non-root); npm-dep
   failures abort the install, absorbed by the door's 3-attempt retry;
   managed Node is v26.
-  Re-pin: download `https://raw.githubusercontent.com/NousResearch/hermes-agent/<new HERMES_GIT_COMMIT>/scripts/install.sh`
-  to a file, review its delta, `sha256sum` it, then run it. Never re-pin from the site URL
-  (`hermes-agent.nousresearch.com/install.sh`): it is a moving file, not the installer of the pinned commit.
+  CI downloads these reviewed bytes from the immutable upstream URL
+  `https://raw.githubusercontent.com/NousResearch/hermes-agent/95d42656021a22f20201c618a67da07a618d16f3/scripts/install.sh`,
+  then verifies the digest before execution. The public install.sh endpoint is
+  mutable and must not be used with this historical digest. Installer and
+  payload pins remain separate; changing either requires review.
 - Installer flags used: `--skip-setup --non-interactive`; binary lands at `~/.local/bin/hermes`
-- Python 3.11.15 via uv (as observed 2026-08-12; since the 2026-09-24 installer pin a host with
-  a supported system Python 3.11-3.13 reuses it, so CI runners may report their system 3.12)
+- Python 3.11.15 via uv
 
 ## HERMES_HOME — HONORED (verified)
 Installer (`HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"`) AND runtime both honor it:
@@ -146,15 +120,15 @@ non-interactive. `hermes cron tick` = run due jobs once and exit. `hermes cron l
   `git -C ~/.hermes/hermes-agent rev-parse HEAD` and loud-fails on any mismatch, so an
   installer that silently ignores unknown flags (or a moved checkout layout) can never
   run unpinned upstream code on a runner that later holds secrets.
-- `HERMES_INSTALL_SHA256: "45f589461248c7a6ec3aecd7522a69dd49c5c8dbf4798ba1296af5c0c5e7ccd3"` —
-  `scripts/install.sh` at `HERMES_GIT_COMMIT`; re-pin it together with the tag/commit.
+- `HERMES_INSTALL_SHA256: "5854b15670b51a8daae8f59ddfa917062de9f74be261eb73b4b8d719710f8968"`
 - Door test asserts `hermes --version` output contains `v$HERMES_VERSION` when the env var is set.
 - `hermes --version` output shape: `Hermes Agent v0.20.0 (2026.8.3)` + install dir + python lines.
-- A missing secret is a VISIBLE SKIP on every trigger (warning + job summary;
-  installer digest, payload, and version pins still verified). Schedule and
-  dispatch used to stay loud-fail, which held the nightly red from 2026-11-08
-  for a secret this repo does not have; `gh secret set ANTHROPIC_API_KEY`
-  turns the paid leg back on unchanged.
+- Missing-secret posture is SPLIT by trigger: on `pull_request` the paid leg is
+  a VISIBLE SKIP (warning + job summary; installer digest, payload, and version
+  pins still verified — neither a fork nor a branch PR author can fix repo
+  secrets, and a permanently-red door trains reviewers to ignore it). The
+  nightly schedule and `workflow_dispatch` stay loud-fail so the owner sees red
+  until `gh secret set ANTHROPIC_API_KEY` runs.
 
 ## Multi-provider 401 gotcha (door hermeticity)
 With `model.default` pinned to `anthropic/*` but a SECOND provider key visible (env or

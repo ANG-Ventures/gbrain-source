@@ -37,6 +37,10 @@
  *     response, and an old serve answers `unknown_kind:sync_start` so the
  *     client degrades to the documented stop-the-serve refusal.
  *
+ *   sync_nudge (secret-gated, protocol:2, versioned) — GBRA-133 PR 2a: record a
+ *     wanted marker (sync trigger, a busy delegated sync) and nudge the serve's
+ *     commit notifier; acknowledged with the marker. Wire shapes in sync-ipc.ts.
+ *
  *   sweep_start / sweep_status (secret-gated, protocol:2) — #677:
  *     serve-delegated maintenance sweep, the same start+poll shape as the
  *     sync kinds (no abort — a sweep is a bounded run). Wire shapes in
@@ -52,7 +56,6 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   existsSync,
   unlinkSync,
-  statSync,
   chmodSync,
   mkdirSync,
   readFileSync,
@@ -60,6 +63,7 @@ import {
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { configDir } from '../config.ts';
+import { claimLocalIpcBinding, isWindowsIpcPipe, localIpcSocketPath, prepareLocalIpcPath, unixSocketProbeState } from './ipc-path.ts';
 import type { EntityCandidate } from './entity-salience.ts';
 import type { WindowTurn } from './entity-salience.ts';
 import type { PointerBlock } from './retrieval-reflex.ts';
@@ -67,6 +71,8 @@ import type { TurnContextResult } from './turn-context.ts';
 import type {
   SyncAbortRequest,
   SyncAbortResponse,
+  SyncNudgeRequest,
+  SyncNudgeResponse,
   SyncStartRequest,
   SyncStartResponse,
   SyncStatusRequest,
@@ -219,6 +225,33 @@ export interface ContextPackRequest {
    * OpenClaw assemble poll.
    */
   manifestOnly?: boolean;
+  /**
+   * Always-loaded core (additive, read-only): return only the core block for
+   * the session source — no assembly, no cursor advance, no banking. Used by
+   * the OpenClaw assemble lane. An older serve ignores it and assembles.
+   */
+  coreOnly?: boolean;
+  /**
+   * #5575 ENG-11 (additive, coreOnly companion): the trust cache identity of
+   * the client's memoized core block. When the serve's current identity
+   * matches, it answers `coreTrust.unchanged` without assembling. An older
+   * serve ignores it and returns the full block without an identity.
+   */
+  coreIdentity?: string;
+  /**
+   * Onboarding PR 2 (additive): the named SessionStart sections this client composes and acknowledges itself
+   * (session-start-sections.ts). With it the serve returns them in `block.sections` instead of folding nightly
+   * learning into the text, and may add the first-session section. An older serve ignores it; a client without it
+   * (an older hook) never gets the first-session section, because it could not acknowledge one.
+   */
+  sections?: string[];
+  /** Onboarding PR 2 (additive): the harness whose hook asks (claude-code, codex), for the import the section names. */
+  harness?: string;
+  /**
+   * Onboarding PR 2 (additive, bankOnly companion): the emission receipt for a section the hook's final payload
+   * still held after trimming and wrote. An older serve ignores it.
+   */
+  sectionAck?: { section: string; receipt: string };
 }
 
 export type IpcRequest =
@@ -228,6 +261,7 @@ export type IpcRequest =
   | SyncStartRequest
   | SyncStatusRequest
   | SyncAbortRequest
+  | SyncNudgeRequest
   | SweepStartRequest
   | SweepStatusRequest;
 
@@ -257,11 +291,16 @@ export interface ContextPackResponse {
 
 export type ResolveHandler = (req: ResolveRequest) => Promise<PointerBlock | null>;
 export type TurnContextHandler = (req: TurnContextRequest) => Promise<TurnContextResult | null>;
-export type ContextPackHandler = (req: ContextPackRequest) => Promise<TurnContextResult | null>;
+/**
+ * `progress.assembled` is set by a handler once its pack is assembled; the transport's backstop returns that pack
+ * (marked `server_budget`) instead of nothing when the handler's later work (core, session state, brief) runs past it.
+ */
+export type ContextPackHandler = (req: ContextPackRequest, progress?: { assembled?: TurnContextResult | null }) => Promise<TurnContextResult | null>;
 
 export type SyncStartIpcHandler = (req: SyncStartRequest) => SyncStartResponse | Promise<SyncStartResponse>;
 export type SyncStatusIpcHandler = (req: SyncStatusRequest) => SyncStatusResponse | Promise<SyncStatusResponse>;
 export type SyncAbortIpcHandler = (req: SyncAbortRequest) => SyncAbortResponse | Promise<SyncAbortResponse>;
+export type SyncNudgeIpcHandler = (req: SyncNudgeRequest) => SyncNudgeResponse | Promise<SyncNudgeResponse>;
 export type SweepStartIpcHandler = (req: SweepStartRequest) => SweepStartResponse | Promise<SweepStartResponse>;
 export type SweepStatusIpcHandler = (req: SweepStatusRequest) => SweepStatusResponse | Promise<SweepStatusResponse>;
 
@@ -273,6 +312,7 @@ export interface IpcHandlers {
   sync_start?: SyncStartIpcHandler;
   sync_status?: SyncStatusIpcHandler;
   sync_abort?: SyncAbortIpcHandler;
+  sync_nudge?: SyncNudgeIpcHandler;
   sweep_start?: SweepStartIpcHandler;
   sweep_status?: SweepStatusIpcHandler;
 }
@@ -297,6 +337,12 @@ export interface IpcServerOpts {
    */
   onTurnContextDelivered?: (result: TurnContextResult, req: TurnContextRequest) => void;
   /**
+   * context_pack sibling of onTurnContextDelivered (wave 5 D5): fired ONLY
+   * after an ok context_pack response with a non-empty block was written —
+   * the SessionStart brief's delivery seam (telemetry + repeat ledger).
+   */
+  onContextPackDelivered?: (result: TurnContextResult, req: ContextPackRequest) => void;
+  /**
    * The server's registered source [CX2-10]. turn_context requests naming a
    * DIFFERENT sourceId are rejected with 'source_mismatch'; the handler always
    * assembles against the bound source regardless.
@@ -312,7 +358,7 @@ export interface IpcServerOpts {
 
 /** Canonical socket path for a PGLite data dir. */
 export function resolveSocketPath(dataDir: string): string {
-  return join(dataDir, SOCK_NAME);
+  return localIpcSocketPath(join(dataDir, SOCK_NAME));
 }
 
 // -- Engine-uniform paths (#4245, TODOS "engine-uniform IPC listener") --
@@ -333,15 +379,16 @@ function hash12(value: string): string {
 
 /** Minimal config slice the engine-uniform path resolvers key on (loadConfig's shape). */
 export interface IpcPathConfig {
-  engine?: 'postgres' | 'pglite';
+  /** `rust` keys like PGLite: one store directory, sockets inside it (rust-engine/owner-ipc/). */
+  engine?: 'postgres' | 'pglite' | 'rust';
   database_path?: string;
   database_url?: string;
 }
 
 /**
  * Canonical socket path for a brain CONFIG (engine-uniform, #4245).
- * PGLite keeps the data-dir socket (wire location unchanged — old serves
- * and hooks keep pairing); Postgres gets
+ * PGLite keeps the data-dir socket when it fits the Unix byte budget;
+ * longer paths use the shared private fallback. Postgres gets
  * `~/.gbrain/run/resolve-<hash12(database_url)>.sock` so two brains on one
  * machine never share a socket. Returns null when the config carries no
  * keying material (no config at all, thin-client remote, or a postgres
@@ -351,18 +398,48 @@ export interface IpcPathConfig {
  * database_path must not key off the path — there is no PGLite brain (and
  * no serve) behind it (v0.45.7 gate, preserved).
  *
- * Multi-serve note: on Postgres several serves for the SAME database_url
- * share this path; the newest bind wins (same last-serve-wins posture as
- * the PGLite socket after a stale-socket cleanup). Bound-source rejection
- * [CX2-10] still applies per request.
+ * Multi-serve note (#5042): on Postgres every serve binds the resolve
+ * socket of its own bound source (`sourceId` → `resolve-<hash12(url)>-
+ * <hash12(source)>.sock`), so serves for different sources of one database
+ * coexist. Without `sourceId` this returns the legacy URL-only path, which a
+ * serve also binds when it is free (first LIVE provider wins; a later serve
+ * defers instead of unlinking it, #4896). The persistence socket ignores
+ * `sourceId`: it routes to the single resident owner, so it stays
+ * brain-keyed. Bound-source rejection [CX2-10] still applies per request.
+ *
+ * #7612: `read` is the socket a lean serve (a read-only stdio serve on
+ * Postgres, which registers no delegated sync, nudge or sweep kind) binds
+ * instead of the two above, keyed like the source socket. It answers only
+ * resolve, turn_context and context_pack, so it never takes the
+ * delegation-capable sockets from a read-write serve. PGLite has none (a
+ * PGLite serve is never lean).
  */
-export function resolveSocketPathForConfig(cfg: IpcPathConfig | null | undefined): string | null {
+export function resolveSocketPathForConfig(cfg: IpcPathConfig | null | undefined, kind: 'resolve' | 'persistence' | 'read' = 'resolve', sourceId?: string): string | null {
   if (!cfg) return null;
-  if (cfg.engine === 'pglite' && cfg.database_path) return resolveSocketPath(cfg.database_path);
+  if ((cfg.engine === 'pglite' || cfg.engine === 'rust') && cfg.database_path) return kind === 'read' ? null : localIpcSocketPath(join(cfg.database_path, `.gbrain-${kind}.sock`));
   if (cfg.engine === 'postgres' && cfg.database_url) {
-    return join(ipcRunDir(), `resolve-${hash12(cfg.database_url)}.sock`);
+    const sourceKey = kind !== 'persistence' && sourceId ? `-${hash12(sourceId)}` : '';
+    return localIpcSocketPath(join(ipcRunDir(), `${kind}-${hash12(cfg.database_url)}${sourceKey}.sock`));
   }
   return null;
+}
+
+/**
+ * The resolve socket a hook calls (#5042): its own source's socket
+ * (`GBRAIN_SOURCE`, else `default`) when a serve listens there, then a lean
+ * serve's read socket for that source (#7612), else the legacy URL-only
+ * socket (an older serve, or a serve bound to a source the hook does not
+ * name). A delegation client (`delegation: true`) skips the read socket: a
+ * lean serve registers no delegated kind. PGLite has a single path (one
+ * serve per data dir).
+ */
+export async function hookResolveSocketForConfig(cfg: IpcPathConfig | null | undefined, sourceId: string | undefined, opts: { delegation?: boolean } = {}): Promise<string | null> {
+  const legacy = resolveSocketPathForConfig(cfg);
+  const keyed = resolveSocketPathForConfig(cfg, 'resolve', sourceId || 'default');
+  if (!legacy || !keyed || keyed === legacy) return legacy;
+  if (await socketHasLiveListener(keyed)) return keyed;
+  const read = opts.delegation ? null : resolveSocketPathForConfig(cfg, 'read', sourceId || 'default');
+  return read && (await socketHasLiveListener(read)) ? read : legacy;
 }
 
 /**
@@ -469,8 +546,9 @@ function secretMatches(candidate: unknown, expected: string): boolean {
 export async function resolveViaIpc(
   socketPath: string,
   req: ResolveRequest,
+  opts: { timeoutMs?: number } = {},
 ): Promise<PointerBlock | null | typeof IPC_UNAVAILABLE> {
-  const resp = await roundTrip(socketPath, JSON.stringify(req), CLIENT_TIMEOUT_MS);
+  const resp = await roundTrip(socketPath, JSON.stringify(req), opts.timeoutMs ?? CLIENT_TIMEOUT_MS);
   if (resp === IPC_UNAVAILABLE) return IPC_UNAVAILABLE;
   if (resp && (resp as ResolveResponse).ok) return (resp as ResolveResponse).block ?? null;
   return IPC_UNAVAILABLE;
@@ -594,6 +672,8 @@ export type SyncAbortClientRequest = Omit<SyncAbortRequest, 'kind' | 'protocol'>
 export type SyncStartIpcResult = SyncStartResponse | TurnContextStaleServe | typeof IPC_UNAVAILABLE;
 export type SyncStatusIpcResult = SyncStatusResponse | TurnContextStaleServe | typeof IPC_UNAVAILABLE;
 export type SyncAbortIpcResult = SyncAbortResponse | TurnContextStaleServe | typeof IPC_UNAVAILABLE;
+export type SyncNudgeClientRequest = Omit<SyncNudgeRequest, 'kind' | 'protocol'>;
+export type SyncNudgeIpcResult = SyncNudgeResponse | TurnContextStaleServe | typeof IPC_UNAVAILABLE;
 
 /**
  * Delegated-sync clients: same fail-soft ladder as requestTurnContext —
@@ -628,6 +708,16 @@ export async function requestSyncAbort(
 ): Promise<SyncAbortIpcResult> {
   const line = JSON.stringify({ kind: 'sync_abort', protocol: 2, ...req } satisfies SyncAbortRequest);
   return syncRoundTrip<SyncAbortResponse>(socketPath, line, opts.timeoutMs ?? SYNC_ABORT_CLIENT_TIMEOUT_MS);
+}
+
+/** GBRA-133 PR 2a: record a wanted marker through the serve (same fail-soft ladder; an older serve reads stale_serve). */
+export async function requestSyncNudge(
+  socketPath: string,
+  req: SyncNudgeClientRequest,
+  opts: { timeoutMs?: number } = {},
+): Promise<SyncNudgeIpcResult> {
+  const line = JSON.stringify({ kind: 'sync_nudge', protocol: 2, ...req } satisfies SyncNudgeRequest);
+  return syncRoundTrip<SyncNudgeResponse>(socketPath, line, opts.timeoutMs ?? SYNC_START_CLIENT_TIMEOUT_MS);
 }
 
 // ── Delegated-sweep clients (#677) — same fail-soft ladder as sync ─────────
@@ -675,10 +765,12 @@ function roundTrip(
   requestLine: string,
   timeoutMs: number,
 ): Promise<unknown | typeof IPC_UNAVAILABLE> {
+  try { socketPath = prepareLocalIpcPath(socketPath); }
+  catch { return Promise.resolve(IPC_UNAVAILABLE); }
   // POSIX fast-path only: a Unix domain socket is a real filesystem entry, so
   // existsSync() lets the common "no server running" case skip a syscall.
-  // On win32, net.createServer()/createConnection() silently translate a
-  // plain path into \\.\pipe\<name> — no file is ever created on disk, so
+  // On win32, Bun binds a plain path as a real AF_UNIX socket (afunix.sys
+  // reparse-point file) that Bun's existsSync()/statSync() cannot see, so
   // existsSync() is always false here even while a live server is listening
   // and a real connection would succeed. Gating on it on Windows made every
   // IPC call fail closed unconditionally (verified: a listen()+connect()
@@ -725,9 +817,12 @@ function roundTrip(
 // ── Server ────────────────────────────────────────────────────────────────
 
 /**
- * Server: start an IPC listener on `socketPath`. Cleans up a stale socket
- * left by a dead owner first, hardens the parent dir to 0700, and chmods the
- * socket 0600 BEFORE announcing readiness [S3#6]. Returns the net.Server
+ * Server: start an IPC listener on `socketPath`. Probes the path for an owner
+ * first — unless the connect is hard-refused (nothing listens), returns null
+ * and leaves the socket untouched: a serve that accepts, or one too busy to
+ * accept within the probe budget, is the IPC provider (#4896). Only a dead
+ * owner's leftover entry is cleaned up; then hardens the parent dir to 0700, and chmods
+ * the socket 0600 BEFORE announcing readiness [S3#6]. Returns the net.Server
  * (caller closes on shutdown). Errors are swallowed (best-effort feature) —
  * returns null if the socket can't be bound.
  *
@@ -758,16 +853,23 @@ export async function startResolveIpcServer(
       ? { onDelivered: onDeliveredOrOpts }
       : onDeliveredOrOpts ?? {};
 
-  // [S3#6] Parent dir 0700 (create if missing, tighten if present) so an
-  // unrelated local user can't even see the socket / secret names.
-  try {
-    const dir = dirname(socketPath);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    chmodSync(dir, 0o700);
-  } catch { /* best effort */ }
+  const binding = await claimLocalIpcBinding(socketPath).catch(() => null);
+  if (!binding) return null;
+  socketPath = binding.socketPath;
 
-  // Remove a stale socket file if present (a previous serve that didn't clean up).
-  cleanupStaleSocket(socketPath);
+  // Only a provably dead owner is displaced (#4896 — a transient serve used
+  // to unlink the long-lived one's socket and take the pathname with it on
+  // exit). 'live' AND 'unknown' (probe timed out: a serve whose event loop
+  // is busy) both defer — this serve runs without IPC rather than risk it.
+  // The native claim serializes this probe and stale cleanup with binding.
+  if ((await probeSocketOwner(socketPath)) !== 'dead') { await binding.release(); return null; }
+  // Bun 1.3.11 cannot stat a stale Windows AF_UNIX reparse point. The native
+  // binding verifies its exact tag and deletes through that same handle.
+  // A denied or unexpected leaf never authorizes stale cleanup.
+  if (binding.removeStaleWindowsSocket) {
+    try { binding.removeStaleWindowsSocket(); }
+    catch { await binding.release(); return null; }
+  } else if (!isWindowsIpcPipe(socketPath)) try { unlinkSync(socketPath); } catch { /* nothing stale, or not ours to remove */ }
 
   return new Promise((resolve) => {
     const server = net.createServer((conn) => {
@@ -790,6 +892,7 @@ export async function startResolveIpcServer(
         let resp: string;
         let delivered: { block: PointerBlock; req: ResolveRequest } | null = null;
         let deliveredTurnContext: { result: TurnContextResult; req: TurnContextRequest } | null = null;
+        let deliveredPack: { result: TurnContextResult; req: ContextPackRequest } | null = null;
         try {
           const parsed = JSON.parse(line) as IpcRequest;
           const kind = (parsed as { kind?: unknown }).kind ?? 'resolve';
@@ -818,9 +921,10 @@ export async function startResolveIpcServer(
               deliveredTurnContext = { result: tcResp.block, req };
             }
           } else if (kind === 'context_pack') {
-            resp = JSON.stringify(
-              await handleContextPack(parsed as ContextPackRequest, handlers, opts),
-            );
+            const req = parsed as ContextPackRequest;
+            const cpResp = await handleContextPack(req, handlers, opts);
+            resp = JSON.stringify(cpResp);
+            if (cpResp.ok && cpResp.block && cpResp.block.text) deliveredPack = { result: cpResp.block, req };
           } else if (kind === 'sync_start') {
             resp = JSON.stringify(
               await handleSyncKind(parsed as SyncStartRequest, handlers.sync_start, opts),
@@ -832,6 +936,10 @@ export async function startResolveIpcServer(
           } else if (kind === 'sync_abort') {
             resp = JSON.stringify(
               await handleSyncKind(parsed as SyncAbortRequest, handlers.sync_abort, opts),
+            );
+          } else if (kind === 'sync_nudge') {
+            resp = JSON.stringify(
+              await handleSyncKind(parsed as SyncNudgeRequest, handlers.sync_nudge, opts),
             );
           } else if (kind === 'sweep_start') {
             resp = JSON.stringify(
@@ -857,17 +965,31 @@ export async function startResolveIpcServer(
           if (deliveredTurnContext && opts.onTurnContextDelivered) {
             try { opts.onTurnContextDelivered(deliveredTurnContext.result, deliveredTurnContext.req); } catch { /* telemetry only */ }
           }
+          if (deliveredPack && opts.onContextPackDelivered) {
+            try { opts.onContextPackDelivered(deliveredPack.result, deliveredPack.req); } catch { /* telemetry only */ }
+          }
         } catch { /* client gone — do NOT log undelivered pointers */ }
         conn.end();
       });
       conn.on('error', () => { try { conn.destroy(); } catch { /* noop */ } });
     });
-    server.on('error', () => resolve(null));
-    server.listen(socketPath, () => {
-      // Mode set BEFORE readiness is announced (the resolve() below) [S3#6].
-      try { chmodSync(socketPath, 0o600); } catch { /* best effort */ }
-      resolve(server);
+    let listened = false;
+    server.once('close', () => { void binding.release(); });
+    server.on('error', (e: NodeJS.ErrnoException) => {
+      if (process.env.GBRAIN_DEBUG === '1') {
+        process.stderr.write(`[resolve-ipc] listen failed (${e.code ?? 'unknown'}) at ${socketPath}\n`);
+      }
+      if (server.listening) server.close();
+      else if (!listened) void binding.release();
+      resolve(null);
     });
+    try { server.listen(socketPath, () => {
+      listened = true;
+      // Mode set BEFORE readiness is announced (the resolve() below) [S3#6].
+      try { if (process.platform !== 'win32') chmodSync(socketPath, 0o600); }
+      catch { server.close(); resolve(null); return; }
+      resolve(server);
+    }); } catch { if (!listened) void binding.release(); resolve(null); }
   });
 }
 
@@ -941,9 +1063,10 @@ async function handleContextPack(
       const t = setTimeout(() => r('__budget__'), CONTEXT_PACK_SERVER_BUDGET_MS + 200);
       t.unref?.();
     });
-    const result = await Promise.race([handlers.context_pack(req), budget]);
+    const progress: { assembled?: TurnContextResult | null } = {};
+    const result = await Promise.race([handlers.context_pack(req, progress), budget]);
     if (result === '__budget__') {
-      return { ok: true, protocol: 2, block: null, degradedReason: 'server_budget' };
+      return { ok: true, protocol: 2, block: progress.assembled ?? null, degradedReason: 'server_budget' };
     }
     return {
       ok: true,
@@ -979,16 +1102,58 @@ async function handleSyncKind<Req extends { protocol: number; secret: string }, 
   }
 }
 
-/** Remove a socket file whose owning process is gone (or any leftover file). */
-export function cleanupStaleSocket(socketPath: string): void {
-  try {
-    if (existsSync(socketPath)) {
-      // A unix socket shows up as a socket file; unlink unconditionally — if a
-      // live server holds it, listen() below would fail and we return null.
-      const st = statSync(socketPath);
-      if (st.isSocket() || st.isFIFO() || st.isFile()) unlinkSync(socketPath);
-    }
-  } catch {
-    /* best effort */
-  }
+/**
+ * Is something listening at `socketPath`? The same owner probe the pre-bind
+ * check uses: a leftover socket FILE (dead owner) is not a live provider, so
+ * callers must use this rather than existsSync() to decide "a serve is
+ * here". 'unknown' (probe timed out) counts as live — the conservative
+ * reading, identical to the bind path's "never displace on a timeout".
+ */
+export async function socketHasLiveListener(socketPath: string): Promise<boolean> {
+  try { socketPath = prepareLocalIpcPath(socketPath, false, true); }
+  catch { return true; } // Unsafe or inaccessible paths never authorize takeover.
+  return (await probeSocketOwner(socketPath)) !== 'dead';
+}
+
+/**
+ * Who owns `socketPath`? 'live' — something accepted the connect (a serve).
+ * 'dead' — the connect was hard-refused (ENOENT / ECONNREFUSED / ENOTSOCK:
+ * nothing listens; the entry is a dead owner's leftover the caller may
+ * remove). 'unknown' — the CLIENT_TIMEOUT_MS budget lapsed with the connect
+ * neither accepted nor refused (a live serve too busy to accept). The caller must
+ * never clean up on 'unknown': a timeout read as "dead" let a transient
+ * serve displace a long-lived one, the very #4896 symptom. The server side
+ * tolerates the data-less probe: one-request-per-connection means a
+ * connection that closes before its first line is just destroyed.
+ */
+type SocketOwner = 'live' | 'dead' | 'unknown';
+function probeSocketOwner(socketPath: string): Promise<SocketOwner> {
+  const unix = process.platform !== 'win32';
+  if (unix && unixSocketProbeState(socketPath) === 'unknown') return Promise.resolve('unknown');
+  return new Promise((resolve) => {
+    let settled = false;
+    const probe = new net.Socket();
+    const finish = (owner: SocketOwner) => {
+      if (settled) return;
+      settled = true;
+      try { probe.destroy(); } catch { /* noop */ }
+      resolve(owner);
+    };
+    // Listeners BEFORE connect(): under `bun test` Bun can emit the ENOENT
+    // for an absent path synchronously inside connect(), which would be an
+    // unhandled 'error' if attached afterwards.
+    probe.once('connect', () => finish('live'));
+    const failed = (error: unknown) => {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      const entry = unix ? unixSocketProbeState(socketPath) : undefined;
+      // Bun can report ENOENT for an existing socket denied by permissions.
+      // Recheck after connect as permissions may have changed during the probe.
+      if (entry === 'unknown') { finish('unknown'); return; }
+      finish(['ENOENT', 'ECONNREFUSED', 'ENOTSOCK'].includes(code) ? 'dead' : 'unknown');
+    };
+    probe.once('error', failed);
+    probe.once('timeout', () => finish('unknown'));
+    probe.setTimeout(CLIENT_TIMEOUT_MS);
+    try { probe.connect(socketPath); } catch (error) { failed(error); }
+  });
 }

@@ -5,6 +5,11 @@ import type { EngineConfig, EmbeddingColumnConfig } from './types.ts';
 import { applyDbPlaneReadSideMerge, type DbPlaneEngineReader } from './config-db-merge.ts';
 import { loadConfigSnapshot } from './config-snapshot.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
+import { dotenvValuesForKey } from './env-trust.ts';
+import { REMOTE_PRIVATE_PAGES_KEY } from './search/private-visibility.ts';
+import { RUNTIME_READER_CONFIG_KEYS } from './config-runtime-keys.ts';
+import { mergeServeCliSocket, mergeServeVectorPrewarm } from './published-config.ts';
+export { MERGED_CONFIG_BY_ENGINE } from './published-config.ts';
 
 /**
  * Where is the active DB URL coming from? Pure introspection, no connection
@@ -29,11 +34,17 @@ function getConfigDir() { return configDir(); }
 function getConfigPath() { return configPath(); }
 
 export interface GBrainConfig {
-  engine: 'postgres' | 'pglite';
+  engine: 'postgres' | 'pglite' | 'rust';
   /** File-plane hook-lane keys (read by engine-free hook/push children).
    * `gbrain config set` routes these two dotted keys here, not to the DB. */
   push?: { allow_unverified_remote?: boolean };
   hooks?: { stop_push_debounce_min?: number | string };
+  /** GST-2988: what a publish does with secrets in unpushed commits (file plane: engine-free publishers read it); default redact. */
+  secrets?: { on_push?: 'redact' | 'refuse'; on_write?: 'off' | 'redact' | 'block' };
+  /** #7242 terminal hook (minions/terminal-hook.ts): file plane only, read by `gbrain jobs work`. */
+  minions?: { terminal_hook?: string[] | { argv: string[]; timeout_ms?: number } };
+  /** GST-3849 Google token socket (core/google-socket/config.ts): file plane only, read engine-free by both start paths. */
+  google?: { mint_socket?: boolean; broker_act?: boolean; broker_allow_root_gateway?: boolean; socket_peers?: number[]; broker_joint_probe?: number };
   /** Ambient-writeback MIRROR of the DB-plane `memory.*` keys — `gbrain
    * config set memory.*` dual-writes both planes so the engine-free Stop-hook
    * child and the stdio boot resolve see the same truth the serve does. The
@@ -65,23 +76,20 @@ export interface GBrainConfig {
    * memorableGateAllowed in core/context/hook-heartbeat.ts.
    */
   integrations?: { memorable?: { enabled?: boolean } };
-  /** Monthly backup-coverage check (src/core/backup/). File-plane: read by
-   * engine-free render sites (hook children, the cli.ts startup rail). */
+  /** L1: whether the brain-first block carries the agent-policy line (on|off); written only owner-confirmed (commands/config/reserved-keys.ts). */
+  brain_first?: { policy_line?: string };
+  /** Monthly backup-coverage check. File-plane for engine-free hook children. */
   backup?: { check_enabled?: boolean | string; check_interval_days?: number | string };
+  /** #5232: CLI write wait in ms (file plane; persistence/write-wait.ts). */
+  persistence?: { write_wait_ms?: number | string };
+  migrate?: { graduation?: boolean }; // `migrate.graduation false`: legacy copier instead of graduation (file plane, read pre-connect)
+  doctor?: { default_budget_ms?: number | string }; // #6803: non-interactive CLI doctor --json check-run cap (file plane, read pre-connect; 0 off)
+  /** A4 user preapprovals (file plane only; set by the trusted local CLI; read by core/consent.ts). */
+  consent?: { preapprove?: { paid?: { max_usd_per_run?: number }; persistent_install?: boolean } };
   database_url?: string;
   database_path?: string;
   openai_api_key?: string;
   anthropic_api_key?: string;
-  /**
-   * ZeroEntropy API key. v0.37 fix wave (CDX2-5+6): ZE became the default
-   * embedding + reranker provider in v0.36 but lacked a file-plane config
-   * slot. `gbrain config set zeroentropy_api_key X` wrote DB plane,
-   * `loadConfig` only merged OpenAI/Anthropic, and `buildGatewayConfig`
-   * at cli.ts:1401 only mapped those two — so the key never reached the
-   * embed pipeline. Now wired through: file plane → loadConfig env
-   * merge → buildGatewayConfig env dict → recipe reads ZEROENTROPY_API_KEY.
-   */
-  zeroentropy_api_key?: string;
   /**
    * OpenRouter API key. File-plane slot so `gbrain config set
    * openrouter_api_key X` (or config.json) reaches the openrouter recipe:
@@ -89,19 +97,7 @@ export interface GBrainConfig {
    * reads OPENROUTER_API_KEY.
    */
   openrouter_api_key?: string;
-  /**
-   * Voyage AI API key (#2662). File-plane slot so `~/.gbrain/config.json`'s
-   * `voyage_api_key` reaches the voyage recipe the same way
-   * zeroentropy_api_key/openrouter_api_key do: file plane →
-   * buildGatewayConfig env dict → recipe reads VOYAGE_API_KEY. Before this,
-   * launchd/daemon/MCP contexts without a process-env export silently
-   * failed multimodal embeds despite config.json looking complete.
-   *
-   * NOTE: `gbrain config set voyage_api_key X` routes to the FILE plane
-   * (FILE_PLANE_API_KEYS in src/commands/config.ts); a value that landed in
-   * the DB plane anyway is still honored via the #2119 read-side merge
-   * (DB_MERGED_PROVIDER_KEY_FIELDS, env > file > DB).
-   */
+
   voyage_api_key?: string;
   /**
    * Alibaba DashScope API key (#3500). File-plane slot so config.json's
@@ -111,6 +107,7 @@ export interface GBrainConfig {
    * voyage_api_key above.
    */
   dashscope_api_key?: string;
+  deepseek_api_key?: string;
   /**
    * LiteLLM proxy API key. File-plane slot folded into the gateway env as
    * LITELLM_API_KEY (optional in the litellm recipe — proxies may run
@@ -142,13 +139,12 @@ export interface GBrainConfig {
    * auth alternative to the Entra flow below.
    */
   azure_openai_api_key?: string;
-  /** Azure OpenAI (keyless/Entra). Non-secret endpoint + deployment + Entra opt-in,
-   * folded into the gateway env so the azure-openai recipe works in any shell.
-   * The bearer token is minted at request time via `az` — no secret stored here. */
+  /** Azure OpenAI (keyless/Entra). Non-secret endpoint/deployment + Entra opt-in;
+   * bearer token is minted at request time via `az` — no secret stored here. */
   azure_openai_endpoint?: string;
   azure_openai_deployment?: string;
   azure_openai_use_entra?: string;
-  /** AI gateway config (v0.14+). v0.36+ default: "zeroentropyai:zembed-1" / 1280 / "anthropic:claude-haiku-5-5". */
+
   embedding_model?: string;
   embedding_dimensions?: number;
   /**
@@ -163,15 +159,17 @@ export interface GBrainConfig {
   expansion_model?: string;
   /**
    * Default chat model for `gateway.chat()` callers (v0.27+).
-   * Default: "anthropic:claude-sonnet-4-6" (dateless per Anthropic's v0.31.12+ model-ID format).
+   * Default: "anthropic:claude-sonnet-5-5" (dateless per Anthropic's v0.31.12+ model-ID format).
    */
   chat_model?: string;
   /**
-   * Optional silent-refusal fallback chain for `chatWithFallback()` (v0.27+).
-   * Each entry is a "provider:modelId" string. Blocked from critic/judge/
-   * synthesize flows in their respective handlers (per D13 review decision).
+   * Optional chat fallback chain for `chatWithFallback()` (v0.27+): tried in
+   * order when a chat call fails (or refuses, with chat_fallback_on_refusal true). Each entry is a "provider:modelId"
+   * string. Judge, critic and eval call sites pin their model (allowFallback).
    */
   chat_fallback_chain?: string[];
+  /** `true`: the chain also forwards a refused request to the next model. Default false (env, file, DB): errors only. */
+  chat_fallback_on_refusal?: boolean;
   /** Optional base URL overrides for openai-compatible providers (keyed by recipe id). */
   provider_base_urls?: Record<string, string>;
   /** Optional chat request providerOptions overrides keyed by recipe id or "recipe:modelId". */
@@ -215,8 +213,8 @@ export interface GBrainConfig {
       /** Enable the nightly probe in the autopilot loop. Defaults to false. */
       enabled?: boolean;
       /**
-       * Cost cap (USD) per probe invocation. Defaults to 5.
-       * Worst case: 5 × 30 nights ≈ $150/month per brain.
+       * Run-level cap (USD) over every paid call of one probe run (LongMemEval
+       * and judges). Default 5; a set value is a user cap (unpriced → no_pricing).
        */
       max_usd?: number;
     };
@@ -247,14 +245,13 @@ export interface GBrainConfig {
       max_usd_per_day?: number;
     };
     /**
-     * v0.42 — keep frontmatter links fresh on the incremental cycle. The cycle's
-     * extract phase re-extracts only the slugs a sync changed, but `extractForSlugs`
-     * extracts BODY links only — frontmatter (`sources:`/`related:` etc.) link edges
-     * silently drift stale when a page's YAML is edited externally and synced in.
-     * Set true to also extract frontmatter links per changed page each cycle, keeping
-     * externally-edited YAML edges fresh without a full rescan. Default false
-     * (preserves current behavior). Read via the file/env/DB plane in the cycle's
-     * extract dispatch. Disable/enable with
+     * v0.42 — extract frontmatter (`sources:`/`related:` etc.) link edges too, not
+     * just body links, on every extraction path: the incremental cycle, sync's
+     * inline extract, the GitHub/Google source inline extracts, the extract_stale
+     * minion, `gbrain maintain`, and a flagless stale extract sweep
+     * (src/core/extract-frontmatter.ts resolves it once for all of them).
+     * Keeps externally-edited YAML edges fresh without a full rescan. Default
+     * false (body links only). Read via the file/DB plane, file wins. Enable with
      * `gbrain config set autopilot.incremental_extract_include_frontmatter <bool>`.
      */
     incremental_extract_include_frontmatter?: boolean;
@@ -264,6 +261,24 @@ export interface GBrainConfig {
     capture?: boolean;
     /** false disables PII scrubbing before insert. Defaults to true. */
     scrub_pii?: boolean;
+  };
+  /**
+   * Adaptive return-sizing (search/return-policy.ts, default OFF). DB-plane
+   * `search.adaptive_return*` rows nest here via loadConfigWithEngine (file > DB).
+   */
+  search?: {
+    adaptive_return?: boolean;
+    adaptive_return_entity_max?: number;
+    adaptive_return_other_max?: number;
+    adaptive_return_min_keep?: number;
+    /** #5824 rollback switch (search/vector-legacy-guard.ts); file > DB, env wins over both. */
+    vector_legacy_guard?: boolean;
+    /** #6132 pgvector iterative scan mode (search/hnsw-iterative-scan.ts); file > DB, env wins over both. */
+    hnsw_iterative_scan?: string;
+    /** #5989 CJK keyword arm deadline in ms (search/cjk-keyword-deadline.ts); file > DB. */
+    cjk_keyword_deadline_ms?: number;
+    /** #6495 Postgres keyword/title statement_timeout in ms (postgres-engine/keyword-statement-timeout.ts); file > DB, resolved per connection. */
+    keyword_statement_timeout_ms?: number;
   };
 
   /**
@@ -275,6 +290,7 @@ export interface GBrainConfig {
    */
   self_upgrade?: {
     mode?: 'auto' | 'notify' | 'off';
+    channel?: 'stable' | 'alpha' | 'latest';
     /** Set true once the upgrade-time consent prompt has been shown. */
     mode_prompted?: boolean;
     /** Quiet-hours window for the autopilot silent channel. */
@@ -286,6 +302,11 @@ export interface GBrainConfig {
     /** Epoch ms of the last auto-channel check (24h throttle). */
     last_check_ts?: number;
     last_applied_version?: string;
+    /** #8776: a launcher outside gbrain's service starts autopilot again when it exits (`gbrain upgrade` hands it over). */
+    autopilot_launcher?: 'external';
+    /** #9483: a launcher outside gbrain's serve service starts serve again when it exits (`gbrain upgrade` stops serve and waits for it, or restarts the systemd unit serve runs in). */
+    serve_launcher?: 'external';
+    worker_launcher?: 'external';
   };
 
   /**
@@ -301,6 +322,10 @@ export interface GBrainConfig {
   embedding_multimodal?: boolean;
   /** Model override for multimodal embeddings (e.g. "voyage:voyage-multimodal-3"). */
   embedding_multimodal_model?: string;
+  /** DB-plane `serve.cli_socket`: the serve opens the warm CLI socket without `--cli-socket` (see published-config.ts). */
+  serve_cli_socket?: boolean;
+  /** DB-plane `serve.vector_prewarm`: the serve prewarms the HNSW indexes into shared_buffers once at start (core/vector-prewarm.ts), default off. */
+  serve_vector_prewarm?: boolean;
 
   /**
    * v0.42 (#1981) — Retrieval Reflex. The context engine's deterministic
@@ -363,19 +388,6 @@ export interface GBrainConfig {
    * set time and on hybridSearch entry.
    */
   search_embedding_column?: string;
-
-  /**
-   * P2 cloud zembed generation routing. Absent/disabled is deliberately
-   * identical to the legacy OpenAI read path. The two timestamps are the
-   * post-dual-write fallback clock; fallback refuses after 30 hours.
-   */
-  zembed?: {
-    enabled?: boolean;
-    current_generation?: 'openai' | 'zembed';
-    dual_write_active?: boolean;
-    openai_last_write_at?: string;
-    p6_cutover_at?: string;
-  };
 
   /**
    * v0.41 content-sanity tunables. Read via file/env/DB plane (D1: lint
@@ -524,6 +536,8 @@ export interface GBrainConfig {
      * the initialize response byte-identical to the canonical contract.
      */
     instructions?: string;
+    /** I1: the profile `gbrain setup` registers per harness (full, or starter listing verbs); unset = shipped default (core/mcp-registration.ts). */
+    default_surface_claude_code?: 'full' | 'starter'; default_surface_codex?: 'full' | 'starter'; default_surface_hermes?: 'full' | 'starter';
     /**
      * Gate for `list_skills` / `get_skill` over a REMOTE transport. Runtime
      * default is OFF (absent key → OFF) so an upgrade never silently grants
@@ -570,6 +584,12 @@ export interface GBrainConfig {
      * over this file slot. Always bounded by the server ceiling (D2).
      */
     default_surface_dcr?: 'verbs' | 'starter' | 'full';
+    /** Tools listed to agents (callable set unchanged; request_tools reaches the rest). Dual-plane, DB > file. */
+    advertised_surface?: 'verbs' | 'starter' | 'full';
+    /** Search/query row shape for remote MCP callers: 'lean' (default) | 'full'. Dual-plane, DB > file. */
+    result_rows?: 'lean' | 'full';
+    /** Stdio `request_tools {surface}` widens the session's tool surface (default true). Dual-plane, DB > file. */
+    allow_session_widen?: boolean | string;
   };
 }
 
@@ -648,63 +668,18 @@ export function loadConfigFileOnly(): GBrainConfig | null {
  * #427 guard — DATABASE_URL hijack via Bun's cwd .env auto-load.
  *
  * Bun merges `.env` files from the process cwd into process.env before any
- * user code runs. For a globally-installed tool that is a footgun: running
- * gbrain inside any checkout whose `.env` defines DATABASE_URL (Next.js,
- * Hono, Supabase, most web apps) silently retargets the brain at that app's
- * database. Reads hit the wrong DB; `apply-migrations` can write gbrain's
- * schema — including its DDL event trigger — into a production app database
- * (see the v0.42.8 report on #427).
- *
- * Bun gives no way to ask which vars came from a .env file (the merge
- * happens before module load), so we re-parse the .env files Bun auto-loads
- * from cwd and treat DATABASE_URL as "not operator-provided" when its value
- * matches one of them. Deliberate overrides still work two ways:
- *   - GBRAIN_DATABASE_URL: namespaced to this tool, never auto-ignored;
- *   - exporting DATABASE_URL in the shell: exported vars win over .env in
- *     Bun, and a deliberate export that happens to EQUAL the cwd .env value
- *     would have selected the same database anyway — ignoring it changes
- *     the outcome only by honoring the brain config, which is the safe
- *     reading of ambiguous intent.
- *
- * The file list is a superset of Bun's auto-load set across NODE_ENV values
- * so the guard doesn't depend on replicating Bun's exact selection logic.
+ * user code runs, so running gbrain inside any checkout whose `.env` defines
+ * DATABASE_URL (Next.js, Hono, Supabase, most web apps) would silently
+ * retarget the brain at that app's database — `apply-migrations` could write
+ * gbrain's schema into a production app database (the v0.42.8 report on #427).
+ * The cwd-.env parser (`CWD_DOTENV_FILES`, `dotenvValuesForKey`) lives in
+ * env-trust.ts beside the key-presence security quarantine; both symbols are
+ * re-exported here so import sites never chase the move. This guard keeps
+ * VALUE-match semantics: a DATABASE_URL equal to a cwd-.env assignment is
+ * file-origin; a deliberate export that happens to EQUAL it would have chosen
+ * the same database anyway, and GBRAIN_DATABASE_URL is never auto-ignored.
  */
-const CWD_DOTENV_FILES = ['.env', '.env.local', '.env.development', '.env.production', '.env.test'];
-
-/**
- * All values assigned to `key` across the .env files in `dir`. Collecting
- * every assignment (rather than emulating override order) keeps the guard
- * independent of dotenv precedence rules — a match against ANY assignment
- * means the value is file-origin. Exported for tests.
- */
-export function dotenvValuesForKey(key: string, dir: string = process.cwd()): Set<string> {
-  const values = new Set<string>();
-  const assignment = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/;
-  for (const name of CWD_DOTENV_FILES) {
-    let content: string;
-    try {
-      content = readFileSync(join(dir, name), 'utf-8');
-    } catch {
-      continue; // missing/unreadable file — nothing to guard against
-    }
-    for (const rawLine of content.split('\n')) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith('#')) continue;
-      const m = line.match(assignment);
-      if (!m || m[1] !== key) continue;
-      let v = m[2].trim();
-      if ((v.startsWith('"') && v.endsWith('"') && v.length >= 2) ||
-          (v.startsWith("'") && v.endsWith("'") && v.length >= 2)) {
-        v = v.slice(1, -1);
-      } else {
-        const hash = v.indexOf(' #');
-        if (hash !== -1) v = v.slice(0, hash).trim();
-      }
-      if (v) values.add(v);
-    }
-  }
-  return values;
-}
+export { CWD_DOTENV_FILES, dotenvValuesForKey } from './env-trust.ts';
 
 let warnedCwdEnvDbUrlIgnored = false;
 
@@ -768,6 +743,8 @@ export function loadConfig(): GBrainConfig | null {
   const dbUrl = effectiveEnvDatabaseUrl();
 
   if (!fileConfig && !dbUrl) return null;
+  // GBRA-377: a file holding only skills.resolver settings (or GST-2988's secrets.on_push) is no brain; every other file keeps its file-plane reads.
+  if (!dbUrl && fileConfig && Object.keys(fileConfig).every((k) => k === 'skills' || k === 'secrets')) return null;
 
   // Infer engine type. A DATABASE_URL-style env var is always a Postgres
   // connection target and must override a file-backed PGLite engine
@@ -775,7 +752,7 @@ export function loadConfig(): GBrainConfig | null {
   // the local PGLite brain while claiming to use the env URL. The PGLite
   // database_path is also cleared when dbUrl is set so toEngineConfig
   // doesn't pass a stale path through alongside the URL.
-  const inferredEngine: 'postgres' | 'pglite' = dbUrl
+  const inferredEngine: 'postgres' | 'pglite' | 'rust' = dbUrl
     ? 'postgres'
     : fileConfig?.engine || (fileConfig?.database_path ? 'pglite' : 'postgres');
 
@@ -787,7 +764,6 @@ export function loadConfig(): GBrainConfig | null {
     ...(dbUrl ? { database_path: undefined } : {}),
     ...(process.env.OPENAI_API_KEY ? { openai_api_key: process.env.OPENAI_API_KEY } : {}),
     ...(process.env.ANTHROPIC_API_KEY ? { anthropic_api_key: process.env.ANTHROPIC_API_KEY } : {}),
-    ...(process.env.ZEROENTROPY_API_KEY ? { zeroentropy_api_key: process.env.ZEROENTROPY_API_KEY } : {}),
     ...(process.env.OPENROUTER_API_KEY ? { openrouter_api_key: process.env.OPENROUTER_API_KEY } : {}),
     ...(process.env.GBRAIN_EMBEDDING_MODEL ? { embedding_model: process.env.GBRAIN_EMBEDDING_MODEL } : {}),
     ...(process.env.GBRAIN_EMBEDDING_DIMENSIONS ? { embedding_dimensions: parseInt(process.env.GBRAIN_EMBEDDING_DIMENSIONS, 10) } : {}),
@@ -795,6 +771,9 @@ export function loadConfig(): GBrainConfig | null {
     ...(process.env.GBRAIN_CHAT_MODEL ? { chat_model: process.env.GBRAIN_CHAT_MODEL } : {}),
     ...(process.env.GBRAIN_CHAT_FALLBACK_CHAIN
       ? { chat_fallback_chain: process.env.GBRAIN_CHAT_FALLBACK_CHAIN.split(',').map(s => s.trim()).filter(Boolean) }
+      : {}),
+    ...(process.env.GBRAIN_CHAT_FALLBACK_ON_REFUSAL?.trim()
+      ? { chat_fallback_on_refusal: !isEnvDisabled(process.env.GBRAIN_CHAT_FALLBACK_ON_REFUSAL) }
       : {}),
     ...(process.env.GBRAIN_EMBEDDING_MULTIMODAL
       ? { embedding_multimodal: process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true' }
@@ -872,6 +851,25 @@ export function loadConfig(): GBrainConfig | null {
 // #2119 read-side merge list re-exported so callers keep one config surface.
 export { DB_MERGED_PROVIDER_KEY_FIELDS } from './config-db-merge.ts';
 
+/**
+ * DB-plane rows for the vector/keyword scan knobs nested under `search` (file
+ * plane wins): the #5824 legacy guard, the #6132 iterative scan mode and the
+ * #5989 CJK keyword deadline.
+ */
+async function mergeSearchScanKnobs(
+  mergedSearch: NonNullable<GBrainConfig['search']>,
+  dbStr: (key: string) => Promise<string | undefined>,
+  dbBoolStrict: (key: string) => Promise<boolean | undefined>,
+): Promise<void> {
+  const dbVectorLegacyGuard = await dbBoolStrict('search.vector_legacy_guard');
+  if (mergedSearch.vector_legacy_guard === undefined && dbVectorLegacyGuard !== undefined) mergedSearch.vector_legacy_guard = dbVectorLegacyGuard;
+  const dbHnswIterativeScan = await dbStr('search.hnsw_iterative_scan');
+  if (mergedSearch.hnsw_iterative_scan === undefined && dbHnswIterativeScan !== undefined) mergedSearch.hnsw_iterative_scan = dbHnswIterativeScan;
+  const dbCjkDeadline = Number(await dbStr('search.cjk_keyword_deadline_ms'));
+  if (mergedSearch.cjk_keyword_deadline_ms === undefined && Number.isFinite(dbCjkDeadline) && dbCjkDeadline > 0) mergedSearch.cjk_keyword_deadline_ms = dbCjkDeadline;
+  const dbKeywordTimeout = Number(await dbStr('search.keyword_statement_timeout_ms'));
+  if (mergedSearch.keyword_statement_timeout_ms === undefined && Number.isFinite(dbKeywordTimeout) && dbKeywordTimeout > 0) mergedSearch.keyword_statement_timeout_ms = dbKeywordTimeout;
+}
 /**
  * v0.27.1 — async config loader that overlays DB-plane config on top of the
  * file/env config. Used by `gbrain` CLI's connectEngine() AFTER engine.connect()
@@ -1209,6 +1207,26 @@ export async function loadConfigWithEngine(
     merged.eval = mergedEval;
   }
 
+  // #4605 — search.adaptive_return* DB-plane merge, same class as #1475: the
+  // keys are registered and stored, but return-policy.ts reads the NESTED
+  // `cfg.search.*` of THIS merged object (via hybrid.ts), so without this the
+  // row was accepted, echoed by `config get`, and never read. Strict bool;
+  // caps must be finite numbers (return-policy clamps); file > DB; no empty container.
+  const mergedSearch: NonNullable<GBrainConfig['search']> = { ...(merged.search ?? {}) };
+  const dbAdaptiveReturn = await dbBoolStrict('search.adaptive_return');
+  if (mergedSearch.adaptive_return === undefined && dbAdaptiveReturn !== undefined) {
+    mergedSearch.adaptive_return = dbAdaptiveReturn;
+  }
+  for (const cap of ['adaptive_return_entity_max', 'adaptive_return_other_max', 'adaptive_return_min_keep'] as const) {
+    if (mergedSearch[cap] !== undefined) continue;
+    const n = Number(await dbStr(`search.${cap}`));
+    if (Number.isFinite(n)) mergedSearch[cap] = n;
+  }
+  await mergeSearchScanKnobs(mergedSearch, dbStr, dbBoolStrict);
+  if (Object.keys(mergedSearch).length > 0) {
+    merged.search = mergedSearch;
+  }
+
   // #2119-class read-side merge (also #2137/#4297): provider credentials,
   // chat/expansion pins, chat_fallback_chain, flat cycle.* (env > file > DB).
   // Served from the SAME snapshot as the reads above when available (zero
@@ -1226,7 +1244,7 @@ export async function loadConfigWithEngine(
       : engine,
   );
 
-  return merged;
+  return mergeServeVectorPrewarm(mergeServeCliSocket(merged, snapshot), snapshot);
 }
 
 /**
@@ -1251,10 +1269,10 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'database_path',
   'openai_api_key',
   'anthropic_api_key',
-  'zeroentropy_api_key',
   'openrouter_api_key',
   'voyage_api_key',
   'dashscope_api_key',
+  'deepseek_api_key',
   'litellm_api_key',
   'together_api_key',
   'google_api_key',
@@ -1268,29 +1286,28 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'expansion_model',
   'chat_model',
   'chat_fallback_chain',
+  'chat_fallback_on_refusal',
   'provider_base_urls',
   // Integration gates (file-plane, hook-lane)
   'integrations.memorable.enabled',
   // MEMORY_VERBS v1 (Cathedral 1)
   'mcp_surface',
+  'mcp.default_surface_claude_code', 'mcp.default_surface_codex', 'mcp.default_surface_hermes', // I1: setup's per-harness default (file plane)
   'protocol_installed_at',
   'provider_chat_options',
   'storage',
+  'schema_pack',
   'eval',
   'eval.capture',
   'eval.scrub_pii',
   'embedding_multimodal',
   'embedding_multimodal_model',
+  // #5691: per-brain query instruction (DB plane; read by search/query-prefix.ts).
+  'embedding_query_prefix',
   'embedding_image_ocr',
   'embedding_image_ocr_model',
   'embedding_columns',
   'search_embedding_column',
-  'zembed',
-  'zembed.enabled',
-  'zembed.current_generation',
-  'zembed.dual_write_active',
-  'zembed.openai_last_write_at',
-  'zembed.p6_cutover_at',
   'remote_mcp',
   'sync',
   'sync.repo_path',
@@ -1307,34 +1324,81 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'agent.use_gateway_loop',
   // #2778: per-turn output-token cap for the subagent loop (default 8192).
   'agent.max_output_tokens',
+  // #4921: subagent per-turn chat timeout (minions/handler-timeouts.ts, default 30 min).
+  'ai.chat.per_turn_timeout_ms',
+  'context.proactive_brief', // DB-plane, default off: wave 5 D5 brief (src/core/context/proactive-brief.ts)
   // File-plane bootstrap hook-lane keys (routed to ~/.gbrain/config.json by
   // `config set` — engine-free hook/push children read loadConfigFileOnly).
   'push.allow_unverified_remote',
   'hooks.stop_push_debounce_min',
+  'secrets.on_push', // GST-2988 file plane: redact (default) or refuse secrets in unpushed commits at publish (git/redact-unpushed.ts)
+  'secrets.on_write', // file plane: off (default), redact or block secrets in remote page writes (persistence/write-secrets.ts)
   // File-plane backup-check keys (routed to ~/.gbrain/config.json by `config
   // set` — the engine-free render sites read loadConfigFileOnly). Default ON /
   // 30 days; interval clamps to >=1 day at read time (backup/status-file.ts).
   'backup.check_enabled',
   'backup.check_interval_days',
-  // DB-plane (v0.32.3 search modes + related)
+  'backup.remote_timeout_ms', // #6907: DB plane, read by the backup coverage compute (backup/repository.ts); 500-30000, default 2000
+  // DB-plane search-mode knobs: one row per key mode.ts reads (its
+  // KNOB_CONFIG_KEY, hand-mirrored so this module stays import-light; pinned
+  // equal by test/config-search-registry.test.ts). camelCase where the code
+  // reads camelCase (#4605 — snake_case rows here had no reader).
   'search.mode',
   'search.cache.enabled',
   'search.cache.similarity_threshold',
   'search.cache.ttl_seconds',
-  'search.token_budget',
+  'search.intentWeighting',
+  'search.keywordOrFallback',
+  'search.tokenBudget',
   'search.expansion',
-  'search.intent_weighting',
-  'search.limit_default',
-  'search.mode_upgrade_notice_shown',
+  'search.searchLimit',
+  'search.reranker.enabled',
+  'search.reranker.model',
+  'search.reranker.top_n_in',
+  'search.reranker.top_n_out',
+  'search.reranker.timeout_ms',
+  // W3: confidence-gated reranking (mode.ts reads; `off` | `shadow`, and δ in [0, 1]).
+  'search.reranker.gate',
+  'search.reranker.gate_min_gap',
+  'search.floor_ratio',
+  'search.title_boost',
+  'search.evidence_cosine_floor',
+  'search.cross_modal.both_mode_text_weight',
+  'search.cross_modal.both_mode_image_weight',
+  'search.image_query.text_refinement_weight',
+  'search.image_query.image_refinement_weight',
   'search.unified_multimodal',
   'search.unified_multimodal_only',
   'search.cross_modal.llm_intent',
+  'search.graph_signals',
+  'search.contextual_retrieval',
+  'search.contextual_retrieval_disabled',
+  'search.relational_retrieval',
+  'search.relational_retrieval_depth',
+  // DB-plane search.* singletons read directly via engine.getConfig
+  // (commands/upgrade.ts, ops/image.ts, ops/search.ts, private-visibility.ts,
+  // last-retrieved.ts).
+  'search.mode_upgrade_notice_shown',
+  'search.mode_source',
   'search.image_query.max_bytes',
-  'search.reranker.enabled',
+  'search.image_query.daily_budget_usd_per_client',
+  'search.image_query.remote_max_bytes',
+  'search.mcp_keyword_only',
+  'search.remote_page_cap', // GBRA-156: distinct-page cap of a remote search/query without limit (search/remote-page-cap.ts)
+  REMOTE_PRIVATE_PAGES_KEY,
   'search.track_retrieval',
+  // Retrieval feedback (feedback/settings.ts).
+  'feedback.enabled', 'feedback.learn', 'feedback.influence', 'feedback.implicit', 'feedback.alpha',
+  'feedback.max_ratings_per_hour', 'feedback.event_retention_days', 'feedback.rating_prompt', 'feedback.notice_shown',
   // #4415: per-brain query-intent pattern extensions (JSON bank→regex[]),
   // merged over the shipped banks in src/core/search/query-intent.ts.
   'search.intent_patterns',
+  // Per-brain source-boost map (`prefix:factor,...`; `none` drops the
+  // defaults), read by search/mode.ts loadSearchModeConfig and ops/search.ts.
+  'search.source_boosts',
+  // #5428 opt-in single-token alias hop (`true` enables), read by
+  // search/mode.ts loadSearchModeConfig.
+  'search.alias_token_hop',
   // 2026-08 fix wave (E5a): the adaptive-return / autocut / CRAG knobs were
   // read by the search path but never registered — `gbrain config set`
   // rejected them, making the documented config plane a no-op. Read sites:
@@ -1347,6 +1411,12 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // weak-graded query), and unlike crag_think it is reachable by remote
   // callers — attacker-shaped weak queries drive that spend (ship security
   // review). See docs/operations/spend-controls.md.
+  // #5824 one-release rollback, latched per engine (search/vector-legacy-guard.ts).
+  'search.vector_legacy_guard',
+  'search.hnsw_iterative_scan',
+  'search.cjk_keyword_deadline_ms',
+  'search.keyword_statement_timeout_ms',
+  'search.keyword_timeout_negative_cache_seconds', // #6495: the longest skip in seconds, default 600, 0 = off; #7082: a serve's background re-run ends it sooner (postgres-engine/keyword-timeout-cache.ts)
   'search.adaptive_return',
   'search.adaptive_return_entity_max',
   'search.adaptive_return_other_max',
@@ -1355,8 +1425,49 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.autocut_jump',
   'search.autocut_min_keep',
   'search.autocut_min_top',
+  // Ranker wave: shared RRF weight budget for expansion variant lists (mode.ts reads; `legacy` | (0, 4]).
+  'search.expansion_variant_budget',
+  // Ranker wave (R1): relational-arm rows re-pinned above reranked text rows (mode.ts reads; `off` | 0..10).
+  'search.relational_rerank_pin',
+  // Multi-hop planner (mode.ts reads; boolean) and typed one-hop orientation (boolean; unset follows the planner).
+  'search.relational_planner',
+  'search.relational_orient_onehop',
+  // Multi-hop chain slots: chain rows leading page 1 when a chain fired (mode.ts reads; 0..10).
+  'search.relational_chain_slots',
+  'search.collapse', // result-time collapse of twins, redirect stubs and document copies (mode.ts reads; boolean)
+  'search.rank_priors', // rank priors after the reranker (mode.ts reads; boolean)
+  'search.keyword_phrase', // keyword phrase factor, #7175 (mode.ts reads; boolean)
+  'search.qualified_aliases', // qualified alias hop (mode.ts reads; boolean)
+  'search.title_qualified', // qualified title boost (mode.ts reads; boolean)
+  'search.diverse_pool_depth', // session-diverse pool before the reranker (mode.ts reads; `off` | 0..100; 0 = off)
+  // Ranker wave (Phase E2): keyword-arm confidence floor — weak keyword arm fuses at half weight (mode.ts reads; `off` | (0, 1]).
+  'search.keyword_arm_confidence_floor',
+  // Ranker wave (Phase E3): metadata boost gate — `lexical` skips post-fusion metadata boosts when the vector arm was the only voter (mode.ts reads; `always` | `lexical`).
+  'search.metadata_boost_gate',
   'search.crag_escalation',
   'search.crag_think',
+  // Evidence delivery (search/evidence-delivery.ts): default unit (auto),
+  // window radius, default/auto/remote-max token budgets; think reads its own unit.
+  'search.return_unit',
+  'search.return_window',
+  'search.return_budget_default',
+  'search.return_budget_conversation',
+  'search.return_budget_max_remote',
+  'search.auto_packing',
+  'search.long_page_unit', 'search.long_page_min_chars', // F2: delivery unit for long (rendered body >= min_chars, default 20000) non-conversation hits under an implied auto: off | window | section (default) | page (search/evidence-delivery.ts)
+  'search.evidence_date_header', // C1: one-line date header per delivered block (default off; search/evidence-date.ts)
+  'search.evidence_titles', 'search.query_budget_unit', // GBRA-205, default off: titles on page date headers and think <page> tags (search/evidence-date.ts); query token_budget as the delivery hard cap, chunk | auto (search/evidence-packing.ts)
+  'search.evidence_tail_trim', // GBRA-156: protected top-3 tail trim of auto conversation blocks (default off; search/evidence-tail-trim.ts)
+  'search.entity_anchoring', // entity-anchored retrieval for entity-scoped current-state query/search (default off; search/entity-anchor.ts)
+  'search.query_facts_arm', // query adds matching active facts as rows in spare capacity (default on; search/facts-arm.ts)
+  'search.saved_facts_supersede', // search saved_facts: a newer fact with a correction cue goes ahead of the fact it corrects, labelled corrected_by (default on; search/saved-facts-match.ts)
+  'search.temporal_fact_reserve', // temporal-cue queries reserve up to 15% of the token budget for question-ranked dated facts (default off; search/facts-arm.ts)
+  'search.query_facts_block', 'search.fact_source_pages', // GBRA-205: a dated facts block (up to 22% of a query budget) ahead of the pages, default on; matched facts' source conversations join the hits, default off (search/facts-arm.ts)
+  'search.page_rank_cut', // W5: whole_pages (default) | off — page unit + caller token_budget stops adding pages once their whole pages fill factor x the budget (search/page-rank-cut.ts)
+  'search.page_rank_cut_factor', // W5: whole_pages target = factor x the budget (default 1.5)
+  'think.return_unit',
+  'think.pages_budget_chars', // #5461: total chars for the synthesize pages block (4000-200000, default 12000; soft: the 600-char floor wins); think/pages-budget.ts
+  'think.excerpt_ceiling_chars', // #5461: per-page excerpt cap for the synthesize pages block (600-200000, default 2400); think/pages-budget.ts
   // Models tier system (v0.31.12)
   'models.default',
   'models.tier.utility',
@@ -1367,6 +1478,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'models.dream.synthesize',
   'models.dream.extract_atoms',
   'cycle.extract_atoms.budget_usd',
+  // #4907: synthesize_concepts phase budget (finite USD > 0, default 1.5); cycle/phase-config-values.ts.
+  'cycle.synthesize_concepts.budget_usd',
   'cycle.extract_atoms.max_source_chars',
   'cycle.extract_atoms.page_discovery_budget',
   // #4540: per-item extractor caps (defaults 50000 chars / 4096 tokens) plus
@@ -1382,14 +1495,17 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'models.dream.triage',
   'models.drift',
   'models.auto_think',
-  'models.think',
+  'models.standing_questions',
+  'models.think', 'models.fence_repair', // models.fence_repair: #6188 Tier 3 fence repair model (fence-repair/llm.ts), tier deep
   'models.subagent',
   'models.expansion',
   'models.contextual_synopsis',
   'models.chat',
   'models.brainstorm.judge',
-  'models.eval.longmemeval',
+  'models.eval.longmemeval', 'models.eval.cross_modal.slot_a', 'models.eval.cross_modal.slot_b', 'models.eval.cross_modal.slot_c', // #5872 D12 probe judge slots
   'facts.extraction_model',
+  'recall.question_admission', // recall `question` admission rule: reserve (default) | facts_arm (facts/question-recall.ts)
+  'recall.confidence_weighting', 'recall.group_by_entity', // #2941/#2953 switches, on | off, default off (facts/recall-config.ts)
   // Brain-wide kill switch for fact extraction, read by
   // src/core/facts/extract.ts:isFactsExtractionEnabled and honored by
   // sweep.ts, operations.ts and transcripts/ingest-facts.ts. That function's
@@ -1401,8 +1517,19 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // google-source email pages (default ON for google sources; deterministic
   // thread detection is unaffected). `gbrain config set loops.extraction_enabled false`.
   'loops.extraction_enabled',
+  // #5445: brain-wide Gmail labels (names or ids, comma/JSON list) whose threads
+  // never enter paid loop extraction; a source's g_loops_exclude_labels wins.
+  'loops.extraction_exclude_labels',
+  // W14 P4.6b: USD per UTC day that loops_extract jobs may spend, brain-wide
+  // (default 2.00; 0 = no paid loop extraction). Validated in google/loops-spend.ts.
+  'loops.extraction_max_usd_per_day',
+  // #5012: boolean, default false (off). On, Gmail Updates mail opens a reply-owed loop only for a sender the owner wrote to.
+  'loops.updates_require_reciprocity',
   // #2113: output-token cap for the per-turn facts extractor (default 4000).
   'facts.extraction_max_tokens',
+  // Automatic facts drain caps (src/core/facts/drain.ts FACTS_DRAIN_KEYS).
+  'facts.drain_budget_usd', 'facts.drain_daily_budget_usd', 'facts.drain_max_jobs',
+  'facts.absorb_retry.max_resubmits', // C-9: re-submits per dead page-write facts-absorb job (default 3; 0 disables; facts/dead-absorb-retry.ts)
   // #3852: operator-set system-prompt appendix for the facts extractor (e.g.
   // a durable-vs-ephemeral rubric for agent work-session transcripts).
   // Composes with BOTH honest-notability prompt variants.
@@ -1410,10 +1537,20 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // #3852: kill-switch for the deterministic junk gate on extracted fact text
   // (plan narration / provider error strings / meta-chatter). Default on.
   'facts.extraction_junk_filter',
+  // B-16: confidence stored for an extracted candidate whose confidence is
+  // missing or non-numeric (a number in 0..1). Unset keeps the legacy 1.0.
+  'facts.extraction_missing_confidence',
+  'extraction.date_grounding', 'facts.attribution', // extraction prompt variants (facts/extract.ts getExtractorVariant)
   // [ENG-8] Brain-level default visibility for facts writes when the caller
   // didn't specify one: 'private' (default) | 'world'. Resolved by
   // src/core/facts/visibility.ts; explicit caller values always win.
   'facts.default_visibility',
+  'storage.git_lfs', // G7a: a git-canonical door commit under a Git LFS rule commits the LFS pointer; default off refuses it (persistence/git-declared.ts)
+  'visibility.honor_aliases', // remote page reads honor `access`/`confidentiality` aliases on pages without `visibility`; default on, false opts out (search/private-visibility.ts)
+  'facts.entity_inference', 'facts.unbacked_entity_keys', // #5836 subject inference kill switch (subject-infer.ts); GBRA-574 conversation name keys (entities/resolve-on-save.ts)
+  'facts.candidate_fusion', // C2: 'rrf_free' (default, cosine arm) | 'interleave' (cosine + keyword; facts/single-prepare.ts)
+  'facts.supersession_thresholds', // JSON {"provider:model@dims": number | "off"} (facts/supersession-threshold.ts)
+  'facts.page_write_notability_filter', // #6231: tiers page-write extraction keeps (facts/notability-filter.ts)
   // Ambient memory writeback (opt-in, default OFF): 'off' | 'salient' | 'all'.
   // DUAL-PLANE: `gbrain config set` writes the DB plane (authoritative — the
   // serve-side harvest gate re-checks it) AND mirrors into the file plane's
@@ -1427,6 +1564,11 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // Fire-once sentinel for the ambient-writeback consent nudge (WP8):
   // stamped 'true' after the init/post-upgrade ask has been shown once.
   'memory.auto_writeback_notice_shown',
+  'memory.agent_writeback', // GBRA-219: DB-only override of what AGENTS are told (inherit|off|salient|all); never the capture lanes (facts/writeback-settings.ts)
+  // Always-loaded core memory + context-pressure notice (docs/guides/core-memory.md#configuration).
+  'memory.core.enabled', 'memory.core.max_chars', 'memory.core.remote_edit',
+  'memory.pressure.enabled', 'memory.pressure.warn_ratio', 'memory.pressure.context_window',
+  'learning.note.push', // nightly learning's session-start count line (default on; false turns it off); learning/push.ts
   // Declared brain audience: 'personal' | 'shared'. Set by the operator, by
   // company-brainify's Phase-5 handoff (shared), or from the bootstrap
   // interview. Declaration beats the conservative client-count heuristic in
@@ -1434,11 +1576,11 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // personal brains and never auto-enables anything.
   'brain.audience',
   // Conversation parser LLM fallback. Deliberately register the exact key,
-  // not a conversation_parser.* prefix: fallback is the only live opt-in
-  // consumer, while the polish scaffold remains unwired.
+  // not a conversation_parser.* prefix: fallback is the only opt-in consumer.
   'conversation_parser.llm_fallback_enabled',
   // Dream cycle config
-  'dream.synthesize.session_corpus_dir',
+  'dream.synthesize.session_corpus_dir', 'dream.synthesize.conversation_pages', // #4419 conversation pages feed synthesis
+  'dream.synthesize.since',
   'dream.synthesize.meeting_transcripts_dir',
   'dream.synthesize.last_completion_ts',
   'dream.synthesize.verdict_model',
@@ -1459,6 +1601,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'dream.synthesize.mode',
   'dream.synthesize.link_manifest',
   'dream.synthesize.quote_verify',
+  'dream.quote_verify',
+  'think.quote_verify', 'dream.attribution_checks', // #5425 [UC4] mechanical attribution checks, default off (cycle/attribution-checks.ts)
   'dream.synthesize.inline_concurrency',
   // #4152 triage knobs. The triage model's preferred key is
   // `models.dream.triage` (models.* prefix, registered via the models.dream.*
@@ -1476,12 +1620,20 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // inside maxTokens, so the hardcoded defaults truncated every dense page.
   'dream.propose_takes.max_tokens',
   'dream.propose_takes.retry_max_tokens',
+  // #5958: per-call extractor timeout (whole ms 1000..300000; unset scales with the output cap); cycle/phase-config-values.ts.
+  'dream.propose_takes.call_timeout_ms',
   'dream.patterns.lookback_days',
   'dream.patterns.min_evidence',
   // #2782-family: patterns-phase subagent timeouts (mirror of the
   // dream.synthesize.* pair from #1594).
   'dream.patterns.subagent_timeout_ms',
   'dream.patterns.subagent_wait_timeout_ms',
+  'dream.patterns.min_interval_hours', 'dream.patterns.child_read_budget_kb', // #6297: hours (default 6) / KB (default 200), 0 = off; cycle/phase-config-values.ts
+  'dream.claim_conflicts.mode', 'dream.claim_conflicts.max_pairs', // GBRA-216: propose | off (default propose) / pairs per source per run (default 500); facts/claim-conflicts.ts
+  // Paid-loop breaker: dead submissions of one dream key within 24h before
+  // it is refused (default 3; 0 disables). `gbrain dream reset-key` clears one.
+  'dream.breaker.max_dead_submissions',
+  'dream.write_deferral.enabled', 'embed.restamp.enabled', // GBRA-224 W3 self-heal switches, default on (heal-audit.ts healEnabled)
   // Emotional weight (v0.29)
   'emotional_weight.high_tags',
   'emotional_weight.user_holder',
@@ -1489,10 +1641,22 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // #4348: IANA timezone that owns the dream-cycle calendar day (summary
   // bucketing). Unset → host timezone → UTC. Validated at set time.
   'cycle.timezone',
+  'cycle.consolidate.enabled', // #6667: default on; read in cycle/phases/consolidate.ts
+  'cycle.consolidate.cluster_threshold', // #5363: (0, 1], default 0.85; read + validated in cycle/phases/consolidate.ts
+  // A11: IANA timezone for offset-less frontmatter datetimes in effective_date.
+  // Unset → UTC (date-only values are always UTC calendar dates). Validated at set time.
+  'brain.timezone',
+  'rules.session_start', // C2 (opt-in, off until the cross-harness eval passes): the session-start standing-rules section
+  // A12 (opt-in, default off): undated new pages in git-backed sources take the
+  // file's git first-commit date as their effective-date fallback on full import.
+  'sync.git_first_commit_dates',
   'cycle.grade_takes.write_gstack_learnings',
   // #4102: off switch for the propose_takes LLM phase (default ON; the
   // phase ships in the default list). Read by src/core/cycle/propose-takes.ts.
   'cycle.propose_takes.enabled',
+  'cycle.propose_takes.types', // #5213: JSON array of page types propose_takes scans (unset = every type); read in cycle/propose-takes.ts
+  'cycle.lint.enabled', // #6369: default on; an explicit falsy value skips the cycle's lint phase (cycle/lint-fix-setting.ts; `dream --phase lint --once` bypasses)
+  'autopilot.git_pull', // #6451: default on; an explicit falsy value stops automatic sync from pulling remote sources (persistence/automatic-sync-policy.ts)
   // Content sanity (v0.41)
   'content_sanity.bytes_warn',
   'content_sanity.bytes_block',
@@ -1505,6 +1669,12 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // #4702: per-pattern opt-out (JSON array or comma-separated names) —
   // finer than junk_patterns_enabled (all patterns) / disabled (kill-switch).
   'content_sanity.disabled_patterns',
+  // #5575 write gate (local-only): quarantine|flag|reject|off and flag|off; read by import-screen.ts. orphan_sweep (default on) is read by write-gate-recheck.ts.
+  'write_gate.external_mode',
+  'write_gate.agent_mode', 'write_gate.orphan_sweep',
+  // #5575 read side (local-only): label|filter and suppress|allow; read by eligibility/policy.ts.
+  'trust.read_policy',
+  'trust.agent_activation',
   // MCP skill-catalog publishing (PR1)
   'mcp.publish_skills',
   'mcp.publish_skills_prompted',
@@ -1513,19 +1683,29 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // the advisor exposes operational diagnostics (version/jobs/key presence),
   // not prose skills. Default OFF; read-only over MCP.
   'mcp.publish_advisor',
+  'mcp.publish_memory_settings', // GBRA-219: operator grant for set_memory_writeback over MCP (admin scope too); default off
   // WP3 — unknown tool-call argument posture ('warn' default | 'reject').
   // Read dual-plane by src/mcp/validate-params.ts (DB > file > 'warn').
   'mcp.strict_params',
+  'mcp.result_rows', // C1 row shape, read dual-plane by src/mcp/result-rows.ts
+  'mcp.allow_session_widen', // stdio request_tools session widening (default on), read dual-plane by src/mcp/surface.ts
+  'entity.name_variants', // #7160 entity card name-variant arm and possible_duplicates (default on; verbs/entity-variants.ts)
+  'entity.names_references', 'entity.record_types', 'entity.row_page_status', // names-row referenced_by_count + card `next` (default on); canonical page types listed as `records` (default empty); F3 page_status on context_pack/get_backlinks rows (default on); src/core/entity-references-config.ts
+  'mcp.instructions_governing_rule', // instruction 7: in_effect (default: the record in effect on the date asked about governs) | newest (the earlier recency sentence); src/mcp/instructions.ts
   // Skill-nag suppression (#2180): brain-resident pack install nag off-switch.
   'skillpack.nag_disabled',
   // Self-upgrade (v0.42; file plane, read on the hot path)
   'self_upgrade.mode',
+  'self_upgrade.channel',
   'self_upgrade.mode_prompted',
   'self_upgrade.quiet_hours',
   'self_upgrade.failed_versions',
   'self_upgrade.attempting_version',
   'self_upgrade.last_check_ts',
   'self_upgrade.last_applied_version',
+  'self_upgrade.autopilot_launcher',
+  'self_upgrade.serve_launcher',
+  'self_upgrade.worker_launcher',
   // Misc
   'artifacts_sync_mode',
   'cross_project_learnings',
@@ -1538,38 +1718,80 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // set` accepts them directly. See docs/operations/spend-controls.md.
   'spend.posture',
   'pricing.overrides',
-  // Life Chronicle (v0.42.56.0, #2390). The release notes' enable command is
-  // `gbrain config set auto_chronicle true`, but the key was never registered
-  // — so the documented command failed with "Unknown config key" and the
-  // operator had to discover --force by reading source. Same class as the
-  // spend-controls registration above.
+  // Life Chronicle (#2390, #5876): automatic event extraction, on by default
+  // (unset = on). The documented opt-out is `gbrain config set auto_chronicle
+  // false`; read by core/chronicle/config.ts.
   'auto_chronicle',
   // Auto-link toggle read by the put_page post-hook (link-extraction.ts),
   // reconcile-links, and sweep. The documented off-switch is `gbrain config
   // set auto_link false` — same unregistered-key class as auto_chronicle.
   'auto_link',
-  // v0.46.3: the provider_sunset doctor check's own suppression escape hatch
-  // (doctor.ts) and docs/guides/embedding-migration.md both document
-  // `gbrain config set doctor.suppress_provider_sunset true`, but the key was
-  // never registered — the documented command exited 1 with "Unknown config
-  // key". Same class as auto_chronicle above. Deliberately an exact key, not
-  // a blanket 'doctor.' prefix (unbounded namespaces defeat the typo gate).
-  'doctor.suppress_provider_sunset',
+  // Entity mention index (core/mentions/policy.ts): off switch, +type/-type linkable types, names never linked, pages never linked (#5829),
+  // aliases never derived, multi-word declared aliases, identity siblings; search's alias fan-out cap and generated-page demotion.
+  'mentions.auto_link', 'mentions.entity_types', 'mentions.ignore', 'mentions.exclude_slugs', 'mentions.alias_deny', 'mentions.multiword_aliases',
+  'mentions.sibling_merge', 'search.alias_fanout_max', 'search.demote_generated',
+  // #4987: the write-path timeline extractor's off switch (read by
+  // isAutoTimelineEnabled); registered so `gbrain config set auto_timeline off`
+  // works without --force, as the compiled-truth guide documents.
+  'auto_timeline',
+  // Wanted pages: record unresolved authored links and wake their origins
+  // when the target appears (src/core/wanted-links.ts). On by default; the
+  // off switch is `gbrain config set wanted_pages.enabled false`.
+  'wanted_pages.enabled',
+  // Remote writes (the persistence `links` effect) record missing mention targets too. On by default (held-out verdict H8).
+  'wanted_pages.remote',
+  // context_pack cards list the newest pages dated after the entity page that mention it (src/core/mentions/newer-mentions.ts). On by default.
+  'mentions.newer_on_cards',
+  // Line grammar (src/core/line-grammar.ts): typed relation lines, off by default
+  // (held-out verdict H3); undeclared relation types fall back to inference unless allowed.
+  'line_grammar.enabled',
+  'line_grammar.allow_undeclared_types',
+  // Validity ranges on typed relation lines stored as dated edge transitions
+  // (core/link-effective.ts). On by default (held-out verdict H7); applies while line_grammar.enabled is on.
+  'line_grammar.effective_ranges',
+  // put_page "did you mean an existing page?" advisory on creates (core/similar-pages.ts). Off by default (held-out verdict H5b).
+  'put_page.similar_pages',
+  // #5584: skillopt optimizer output cap (default 32000 thinking / 4096 otherwise).
+  'skillopt.reflect_max_tokens',
+  // #5585: skillopt strict model provenance (true|1|yes|on; other values count as on).
+  'skillopt.models_strict',
   // #2606: chronicle judge output-token cap (default 4000). Event-dense
   // pages overflowed the old hardcoded 1500 and were misrecorded as
   // no_events; the cap is now configurable and truncation is surfaced.
   'chronicle.judge_max_tokens',
+  'chronicle.job_budget_usd', 'chronicle.auto_daily_limit', 'chronicle.auto_recent_days', 'chronicle.auto_settle_seconds', // #5876 rails (chronicle/config.ts validates)
+  'chronicle.max_events_per_page', // #5329: events published per page extraction (default 25); the surplus is counted over_cap
   // Takes bootstrap (v0.41.18.0, A12). The onboard remediation's two-gate
   // consent reads this key, and enabling it is the documented path to
   // `gbrain takes extract --from-pages` — same unregistered-key class.
   'takes.bootstrap_enabled',
+  // #5885: `embed --stale` (cycle embed phase, migration drain) also embeds
+  // stale takes; `false` turns that off (GBRAIN_EMBED_TAKES=0 overrides).
+  'takes.auto_embed',
+  // B-14: USD cap for one takes-bootstrap run's classifier calls (default 5.0;
+  // 0 disables). Read by src/core/extract-takes-from-pages.ts.
+  'takes.bootstrap_budget_usd',
   // Orphan reporting scope. These are consumed by core/orphan-policy.ts and
   // documented there as the per-brain override path.
   'orphans.exclude_prefixes',
   'orphans.exclude_slugs',
   'sync.cost_gate_min_usd',
+  'sync.admission', // #6712 PR 4b: normal | imports_only | classify_only, what a managed pass admits (persistence/sync-admission.ts)
+  'sync.max_deletes', 'sync.max_delete_ratio', 'sync.apply_held_deletions', // #7130 delete caps (sync-reconcile.ts), GBRA-133 held-deletion switch (persistence/sync-held-deletions.ts); per source: <key>.source.<id>
+  'purge.retention_hours', // #7130: hours a soft-deleted page waits before the autopilot purge phase may purge it (default 72)
+  'cycle.purge.mcp_request_log_retention_days', // #6770: opt-in request-log retention, 30-3650 days (mcp-request-log-retention.ts)
   'sync.federated_v2',
   'sync.include_working_tree',
+  'sync.metafile_pages', // GBRA-150: typed (default) | off, whether a nested folder-scaffolding file with type:/title: frontmatter is a page (core/sync.ts)
+  'sync.level_reuse', // GBRA-133 wave 4: true (default) | false, whether a resident pass patches the tree listing its last pass read (persistence/sync-tree-reuse.ts)
+  // #5984: managed Postgres sync publishes pages in bulk groups (on by default; each page keeps its own request).
+  'sync.bulk',
+  'sync.bulk_size',
+  // #6858 ask 6: on-commit sync in the resident serve and its freshness target (src/core/sync-config-keys.ts).
+  'sync.on_commit', 'sync.freshness_target_seconds', 'sync.on_commit.sources', // GBRA-133 PR 2a: notifier exclusions (notifier/resident.ts)
+  // #6712 PR 2: rollback keys (src/core/sync-config-keys.ts; windows in wire-skew.ts): readable and honored, not tunables.
+  'sync.job_drain', 'sync.waive_batch', 'sync.foreground_priority',
+  'sync.lanes', 'persistence.single_write_group', 'persistence.preadmit_cache', // the last two: write-path kill switches (persistence/switches.ts)
   // Persisted indexing scope (comma/newline-separated glob list; trailing '/'
   // normalizes to a '/**' subtree glob). Read best-effort at the top of
   // performSyncInner and UNIONED with any per-call --exclude so internal
@@ -1577,6 +1799,19 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // Registering it here is what makes `gbrain config set sync.exclude ...`
   // work — the operator path to the feature (unregistered-key class).
   'sync.exclude',
+  // #4901: the dot-directory WAIVER's persisted twin (unioned with the per-call
+  // include-hidden flag, which bulk sync refuses); registered so `config set` accepts it.
+  'sync.include_hidden',
+  // #5988: Git sync holds (read by readSyncHoldPolicy). `sync.holds=fail`
+  // restores fail-closed blocking. Detail, escalation and the parser-regression
+  // stop are tuned by GBRAIN_SYNC_* env since #6712 PR 2 (RETIRED_SYNC_KEYS).
+  'sync.holds', 'sync.slug_conflicts.auto_remove', // #6865: sync-time removal of a stray slug: line naming no page (repair/slug-autoheal.ts); default on
+  'sync.origin_twins.auto_resolve', // #6948: sync-time merge of verified duplicate-origin twins (repair/origin-twins-heal.ts); default on
+  'fences.normalize', // #6188: inline Tier 1 fence normalization (fence-repair/config.ts); default on
+  'fences.repair.enabled', 'fences.repair.llm', // #6188: the fence_repair cycle phase and its Tier 3 model step (fence-repair/config.ts); default on
+  'fences.repair.max_usd_per_page', 'fences.repair.max_usd_per_day', // #6188: Tier 3 fence repair caps; 0 = no model spend
+  // GBRA-161: the generation primitive's restore window, shrink floor, item cap and retirement valve (generations/config.ts); PR 4 (#7065): synthesis retire_previous, default on
+  'generations.restore_days', 'generations.shrink_floor', 'generations.max_items', 'generations.valve.max_per_run', 'generations.valve.max_ratio', 'generations.synthesis.retire_previous',
   // #2179: clamp window for DCR-requested per-client token TTLs. Read by
   // `gbrain serve --http` at startup; unset min defaults to 300s, unset max
   // defaults fail-closed to max(--token-ttl, min).
@@ -1585,6 +1820,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'embed.backfill_cooldown_min',
   'embed.backfill_max_usd_per_source_24h',
   'embed.backfill_max_usd',
+  // GBRA-438: free unattended upkeep on/off and its daily embedding cap (core/maintenance/run.ts).
+  'maintenance.auto', 'maintenance.embed_daily_usd',
   // Brain-level default source. Read by source-resolver.ts tier 5
   // (`engine.getConfig('sources.default')`) and written by
   // `gbrain sources default <id>`. Listed here so `gbrain config set`
@@ -1595,6 +1832,33 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // Read by performSync + runImport summary aggregation; 'false'/'0'/'off'
   // silences both surfaces (schema lint rules stay active).
   'schema.type_warnings',
+  // #4795 reindex-search-vector marker (doctor fts_reindex_incomplete reads it); `config unset` is the escape hatch.
+  'fts.reindex_in_progress',
+  // #5470: managed-write journal caps + receipt retention, read by
+  // persistence/limits.ts (JOURNAL_CONFIG_KEYS; drift-guarded by test).
+  'persistence.limits.principal_outstanding', 'persistence.limits.brain_outstanding',
+  'persistence.limits.principal_intent_bytes', 'persistence.limits.brain_intent_bytes',
+  'persistence.limits.principal_lifetime_ids', 'persistence.limits.brain_lifetime_ids',
+  'persistence.limits.principal_terminal_bytes', 'persistence.limits.brain_terminal_bytes',
+  'persistence.limits.brain_recovery_bytes', 'persistence.limits.worktree_recovery_bytes', 'persistence.limits.principal_staged_bytes', 'persistence.limits.brain_staged_bytes', 'persistence.limits.principal_uploads', 'persistence.limits.upload_idle_seconds', 'persistence.limits.upload_max_seconds',
+  'persistence.receipt_retention_days', 'persistence.housekeeping.receipt_target_bytes', 'persistence.unbound_write', 'persistence.max_claim_ms', // #5254: persistence/unbound-source.ts; #6176: persistence/claim-phase.ts
+  'persistence.sync_preparation_ms', 'persistence.maintenance_preparation_ms', 'persistence.preparation_ceiling_ms', 'persistence.max_preparation_attempts', 'persistence.preparation_deadlines', 'persistence.max_transient_retries', // #6278: persistence/preparation-budget.ts, switches.ts; transient-retry.ts
+  'persistence.publication_ceiling_ms', 'persistence.terminal_failures.window_days', 'persistence.terminal_failures.spike_factor', 'persistence.terminal_failures.spike_min', // #6405: persistence/sync-drain.ts (in-pass publication ceiling); #6650: persistence/terminal-failures.ts
+  'persistence.capacity.warn_days', 'persistence.capacity.fail_days', 'persistence.capacity.background_pause_pct', // #6696: persistence/capacity-forecast.ts, admission-origin.ts
+  'persistence.maintenance.compaction_stale_hours', // #6696 (A11): persistence/compaction-pass.ts, doctor persistence_compaction
+  'persistence.maintenance.refusal_breaker_threshold', // #6696 (A12): persistence/refusal-breaker.ts
+  'persistence.single_consumer', // #6317: persistence/switches.ts, consumer-election.ts (one full consumer per host; off by default)
+  // shared-skills migration inventory bounds (src/core/shared-skills/inventory-limits.ts)
+  'shared_skills.inventory.max_files', 'shared_skills.inventory.max_total_bytes', 'shared_skills.inventory.max_file_bytes', 'shared_skills.inventory.max_entries', 'shared_skills.migration.enabled', // #6466: false declines the 0.53.0 migration (commands/migrations/opt-out.ts)
+  'persistence.write_wait_ms', // #5232: file plane, persistence/write-wait.ts
+  'migrate.graduation', // file plane, src/commands/migrate-graduation.ts (engine graduation opt-out)
+  'doctor.default_budget_ms', 'doctor.entry_budget_ms', 'doctor.orphan_ratio.full_scan_max_pages', 'doctor.background_refresh', // #6803: file plane (commands/doctor/default-budget.ts); DB plane (doctor/budget.ts, checks/orphan-estimate.ts)
+  'consent.preapprove.paid.max_usd_per_run', 'consent.preapprove.persistent_install', // A4: file plane, core/consent.ts
+  // F4b: PGLite row-delta ANALYZE (src/core/planner-stats.ts); F4a: get_health memo TTL (src/core/health-memo.ts, 0 disables).
+  'planner.auto_analyze', 'planner.first_read_budget_ms', 'import.analyze_every_pages', 'health.cache_ttl_ms',
+  // Wave B segmented page storage (src/core/page-body/limits.ts PAGE_BODY_CONFIG_KEYS; switch defaults off).
+  'pages.segmented_storage', 'pages.max_bytes', 'pages.flip_retire_max_rows', 'versions.segmented_max_per_page', 'versions.segmented_max_pinned_bytes',
+  ...RUNTIME_READER_CONFIG_KEYS, // #6780: getConfig() runtime knobs (config-runtime-keys.ts)
 ];
 
 /**
@@ -1603,17 +1867,18 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
  * Levenshtein suggestion in `gbrain config set`.
  */
 export const KNOWN_CONFIG_KEY_PREFIXES: readonly string[] = [
-  'search.',           // search.* (mode, cache.*, etc.)
+  'search.',           // search.* (mode, cache.*, etc.); config set refuses unregistered leaves (commands/config/enumerated-keys.ts)
+  'graph.',            // graph.edge_validity (temporal typed-edge read policy, src/core/link-validity.ts)
   'models.',           // models.* (tier, aliases, per-task)
   'dream.',            // dream.synthesize.*, dream.patterns.*
   'cycle.',            // cycle.<phase>.*
   'embedding_columns.', // per-column overrides
   'provider_base_urls.', // per-provider base URL overrides
   'provider_chat_options.', // per-provider / per-model chat providerOptions
-  'content_sanity.',    // v0.41 content-sanity tunables
+  'content_sanity.',    // v0.41 content-sanity tunables; enumerated like search.
   'mcp.',               // mcp.publish_skills, mcp.skills_dir (PR1 skill catalog)
   'autopilot.',         // autopilot.nightly_quality_probe.*, autopilot.auto_drain.* (#1685)
-  'chronicle.',         // chronicle.tz + future Life Chronicle knobs (#2390)
+  'chronicle.',         // Life Chronicle knobs; config set refuses leaves outside CHRONICLE_CONFIG_KEYS (#5876)
   'self_upgrade.',      // v0.42 self-upgrade (mode, quiet_hours, state)
   // Queue admission control (per-name sub-keys):
   //   minions.coalesce_params.<name>, minions.ttl_waiting_hours.<name>,
@@ -1622,6 +1887,9 @@ export const KNOWN_CONFIG_KEY_PREFIXES: readonly string[] = [
   //   parser; numeric 0 disables.
   'minions.',
   'pace.',              // pace.mode + PACE_MODE_CONFIG_KEYS (src/core/pace-mode.ts)
+  'decide.',            // System One decide.* (validated by src/core/ai/decide/config.ts DECIDE_CONFIG_KEYS)
+  'sync.max_deletes.source.', 'sync.max_delete_ratio.source.', 'sync.apply_held_deletions.source.', 'persistence.adopt_local_edits.source.', // #7130 per-source delete caps, GBRA-133 per-source held-deletion switch, GST-1601 per-source local-edit adoption
+  'sources.auto_reconcile.source.', // GST-2250: per-source opt-out of automatic publishing by git-reconcile and refresh (false keeps local commits unpublished; sync goes on)
   'connectors.',        // chat-connectors: source_id, sync_floor_min, embed_kickoff_min_pages, doctor_stale_hours, <provider>.{auto_sync,last_sync_at,auth_error_at,watermark_iso} (no secrets — creds are file-plane)
 ];
 
@@ -1721,6 +1989,7 @@ export function toEngineConfig(config: GBrainConfig): EngineConfig {
     engine: config.engine,
     database_url: config.database_url,
     database_path: config.database_path,
+    keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms,
   };
 }
 

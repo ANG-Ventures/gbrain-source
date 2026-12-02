@@ -88,6 +88,13 @@ function makeStubEngine(): { engine: BrainEngine; calls: RecordedCall[]; getTxCo
       calls.push({ method: 'executeRaw', onTx: this.isTx, sql, params });
       return [];
     },
+    async readTransactionSettings(names: readonly string[]) {
+      calls.push({ method: 'readTransactionSettings', onTx: this.isTx, params: [...names] });
+      return names.map(() => null);
+    },
+    async applyTransactionSettings(names: readonly string[], values: readonly string[]) {
+      calls.push({ method: 'applyTransactionSettings', onTx: this.isTx, params: [...names, ...values] });
+    },
     async getPage(_slug: string, _opts?: unknown) {
       calls.push({ method: 'getPage', onTx: this.isTx });
       return null; // desired slug is free — fast path, no disambiguation
@@ -133,8 +140,10 @@ describe('createEntity advisory lock — transaction scope + key routing', () =>
 
     // Every statement in the TOCTOU window (lock, registry getPage probe,
     // putPage) flowed through the tx engine — the xact lock spans them all.
-    expect(calls.length).toBeGreaterThanOrEqual(3);
-    for (const c of calls) expect(c.onTx).toBe(true);
+    // The maintenance principal lookup runs before the transaction opens.
+    const inWindow = calls.filter((c) => !c.sql?.includes('FROM persistence_brain'));
+    expect(inWindow.length).toBeGreaterThanOrEqual(3);
+    for (const c of inWindow) expect(c.onTx).toBe(true);
     expect(calls.map((c) => c.method)).toContain('putPage');
   });
 

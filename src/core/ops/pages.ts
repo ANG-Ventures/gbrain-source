@@ -1,3 +1,8 @@
+import { alsoPrefixes } from './slug-params.ts';
+import { funnelPassThrough } from '../funnel.ts';
+import { suffixedSlugDryRun } from '../persistence/suffixed-slug.ts';
+import { AGENT_CONTENT_PARAMS, PAGE_MUTATION_PARAMS, CAPTURE_EVENT_PARAMS, CAPTURE_CLI_PROVENANCE_PARAMS, REASON_PARAM, WRITE_WAIT_PARAM } from '../persistence/params.ts';
+import { assertPurgeParams } from '../persistence/purge-params.ts';
 /**
  * Page CRUD operation cluster — pure move from operations.ts (v0.46.x
  * tranche 1). Op consts stay module-private; `pagesOperations` below lists
@@ -7,63 +12,58 @@
  * (cycle); shared contract/context helpers come from the ops/ foundation.
  */
 
-import type { BrainEngine } from '../engine.ts';
-import { clampSearchLimit } from '../engine.ts';
-import type { Page, PageType } from '../types.ts';
-import { importFromContent } from '../import-file.ts';
+import { clampSearchLimit, type BrainEngine } from '../engine.ts';
+import type { Page } from '../types.ts';
+import { decodeDeepResearchAnchor, decodeDeepResearchId, deepResearchPageUrl } from '../deep-research-id.ts';
+import { PageSnapshotAmbiguousError, type PageSnapshot } from '../page-state/types.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { writePageThrough, deletePageThrough, resolvePageWriteTarget, type WriteThroughResult } from '../write-through.ts';
-import { extractPageLinks, isAutoLinkEnabled, isAutoTimelineEnabled, isGlobalBasenameEnabled, parseTimelineEntries, makeResolver, type UnresolvedFrontmatterRef } from '../link-extraction.ts';
-// #3190: pack-aware link typing on the put_page auto-link path.
-import { loadActivePackForLocalEngine } from '../schema-pack/best-effort.ts';
-import { isFactsBackstopEligible } from '../facts/eligibility.ts';
-import { stripTakesFence } from '../takes-fence.ts';
-import type { WriterLintPayload } from '../output/post-write.ts';
-import { stripFactsFence } from '../facts-fence.ts';
+import { neutralizesBody, pageTrustForRead, projectFetchText, projectGetPage, quotedPageMeta, quotesBody, readQuarantined, unverifiedOriginNotice } from './get-page-projection.ts';
+import { assertLargePageAdmission } from '../persistence/large-page-guard.ts';
+import { assertFullReadFits, bodyBytes, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, inlineBodyBytes, parseBodyRequest, partialBodyStrips, readPartialBody, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
+import { keepRoomBody } from '../access/page-items.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { MIN_TRUST_PARAM } from '../eligibility/policy.ts';
+import { getPageKnownAsOf, KNOWN_AS_OF_PARAM } from './known-as-of.ts';
+import { AS_OF_PARAM, getPageAsOf } from './valid-time-read.ts';
+import { currentValidTime } from '../valid-time.ts';
+import { stampRowTrust } from '../eligibility/stamp.ts';
+import { quoteTimelineRows } from './timeline-quote.ts';
+import { isAutoLinkEnabled } from '../link-extraction.ts';
+import { sanitizeRemoteBody } from '../remote-body.ts';
 import { getContentFlag } from '../quarantine.ts';
+import { fileHeldField, readHeldPages } from '../persistence/held-reads.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
-import { resolveExcludePrivatePages, isPrivatePage, findPrivateOnlySlugs } from '../search/private-visibility.ts';
+import { callerIsOwner, ownerFenceView, resolveExcludePrivatePages, isPrivatePage, findPrivateOnlySlugs, isPrivatePageForCaller } from '../search/private-visibility.ts';
+import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
+import { unquoteAnyTranscriptText } from '../search/transcript-quote.ts';
+import { withIgnoredPrivacyLabelNotice } from '../search/ignored-privacy-labels.ts';
+import { withImplicitPlacement } from '../access/implicit-placement.ts';
 import { LIST_PAGES_DESCRIPTION, CAPTURE_DESCRIPTION } from '../operations-descriptions.ts';
-import { OperationError } from './contract.ts';
-import type { Operation, OperationContext } from './contract.ts';
+import { listPagesPagination, listingTruncatedNotice, unusedTypeNotice } from './list-pages-pagination.ts';
+import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
+import { invalidParam, readFix } from './op-fix.ts';
+import { WHERE_PARAM, whereOpParam } from './where-param.ts';
+import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
+import { isDatetimeInputError, normalizeSlug } from '../utils.ts';
+import { rethrowNamingRevisionSource } from './put-page-revision-source.ts';
+import { guardUnsourcedPutEarly, noteSuppressedSourceFlip } from '../persistence/unsourced-put-fork.ts';
 import {
+  assertExplicitSourceLive,
   enforceSubagentSlugFence,
   slugOutsideCallerFence,
   enforceClientSlugFence,
   federatedSearchScope,
   normalizeSlugPrefix,
   parseSourceIdParam,
-  validatePageSlug,
+  readHolders,
+  readPolicyOpts,
+  validatePageSlug, pageNotFoundError,
 } from './context.ts';
 
-// --- Page CRUD ---
+/** The write path (journal, persistence service, sync), loaded by the mutating handlers only: a cold `gbrain get` never needs it (#7147). */
+const pageMutations = () => import('../persistence/page-mutations.ts');
 
-/**
- * #4329 (S1-tightened): write-authority gate for a per-call source_id on the
- * destructive page ops. Trusted local callers (ctx.remote === false) own the
- * brain and may target any source (slug fences still apply). EVERY other
- * caller — authenticated HTTP MCP, unauthenticated transports (stdio MCP,
- * subagent dispatch), unset trust — may target ONLY its write authority:
- * `ctx.auth.sourceId` when auth exists (falling back to `ctx.sourceId` for
- * legacy tokens that predate the v0.34.1 source grant), else `ctx.sourceId`.
- *
- * `ctx.auth.allowedSources` is the READ-federation grant (see contract.ts:
- * "array of source ids this OAuth client may READ from") and plays NO role
- * in writes — mirroring put_page, which writes only to ctx.sourceId
- * (`localFederatedSourceIds` is likewise consumed exclusively by
- * federatedSearchScope, a read path). Fail-closed permission_denied
- * otherwise, never a silent retarget.
- */
-function assertSourceInWriteGrant(ctx: OperationContext, sourceId: string): void {
-  if (ctx.remote === false) return;
-  const writeAuthority = ctx.auth?.sourceId ?? ctx.sourceId;
-  if (sourceId === writeAuthority) return;
-  throw new OperationError(
-    'permission_denied',
-    `source '${sourceId}' is outside your write authority`,
-    'Omit source_id (or pass your write source) to target your write source. Federated read grants do not confer delete/restore access.',
-  );
-}
+// --- Page CRUD ---
 
 /**
  * #4352 remediation — filter fuzzy-resolution candidates so get_page's
@@ -93,37 +93,47 @@ async function dropPrivateSlugs(
  * split boundary), which get_page/fetch_page returned verbatim, unstripped.
  * A private fact fence misplaced there was fully readable by any remote MCP
  * caller. Same stripping rule as compiled_truth: takes fence dropped
- * entirely, facts fence keeps only `world`-visibility rows.
+ * entirely, facts fence keeps only `world`-visibility rows, less those held from a world-only caller (GST-2891).
+ * GST-3058 (R94): a caller bound to the brain owner speaking for itself keeps the facts fence as stored, and the takes
+ * fence too when it reads every holder (ownerFenceView), the way the local CLI reads the page.
  */
-function stripPrivacyFencesForRemoteReader(page: Page): Page {
-  return {
-    ...page,
-    compiled_truth: stripFactsFence(
-      stripTakesFence(page.compiled_truth),
-      { keepVisibility: ['world'] },
-    ),
-    timeline: stripFactsFence(
-      stripTakesFence(page.timeline ?? ''),
-      { keepVisibility: ['world'] },
-    ),
-  };
+export async function stripPrivacyFencesForRemoteReader(ctx: OperationContext, page: Page): Promise<Page> {
+  const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId: page.source_id, slug: page.slug, compiled_truth: page.compiled_truth, timeline: page.timeline });
+  const opts = { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: ownerFenceView(readHolders(ctx)) }; // #5567: markers round-trip remote edits
+  return { ...page, compiled_truth: sanitizeRemoteBody(page.compiled_truth, opts), timeline: sanitizeRemoteBody(page.timeline ?? '', opts) };
 }
 
 const get_page: Operation = {
   name: 'get_page',
-  description: 'Read a page by slug (supports optional fuzzy matching). Slug aliases left by renames redirect to the canonical page in the source that owns the alias (archived sources excluded); a redirected read reports `resolved_slug`. To edit a page, pass include_content: true — the returned `content` field is the canonical full markdown (frontmatter + body + timeline sentinel); edit THAT and pass it back to put_page to round-trip losslessly. Reassembling compiled_truth/timeline by hand risks dropping sections. Soft-deleted pages are hidden by default; pass include_deleted: true to surface them with deleted_at populated (see v0.26.5 recovery window).',
+  idempotent: true,
+  outputRedaction: { exempt: 'explicit page read by slug/id; governed by page visibility, not output redaction (CEO-17 raw-read exception)' },
+  description: 'Read a page; `section`/`grep` reads one part. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep). Edit: include_content:true, `content` to put_page, or edit_page. >256 KB: outline+window, then `next`.',
   params: {
-    slug: { type: 'string', required: true, description: 'Page slug' },
-    fuzzy: { type: 'boolean', description: 'Enable fuzzy slug resolution (default: false)' },
-    include_content: { type: 'boolean', description: '#2225: include the canonical serialized `content` field (frontmatter + body + timeline sentinel) for lossless get→edit→put_page round-trips. Default false — it roughly duplicates compiled_truth + timeline, so read-only callers should not pay for it.' },
-    include_deleted: { type: 'boolean', description: 'v0.26.5: surface soft-deleted pages with deleted_at populated (default: false). Used by restore workflows.' },
-    source_id: { type: 'string', description: "#4329: scope the lookup to a single source (a multi-source brain can hold the same slug in several sources). Defaults to ctx.sourceId / the caller's grant. '__all__' spans every source for trusted local callers, your granted sources for remote callers." },
+    slug: { type: 'string', description: 'Page slug.', required: true },
+    fuzzy: { type: 'boolean', description: 'Fuzzy match.', fullSurfaceOnly: true },
+    include_content: { type: 'boolean', description: 'Markdown + revision.' },
+    content_only: { type: 'boolean', description: 'Round-trip fields.', fullSurfaceOnly: true },
+    ...GET_PAGE_BODY_PARAMS,
+    include_deleted: { type: 'boolean', description: 'Soft-deleted too.', fullSurfaceOnly: true },
+    include_timeline_entries: { type: 'boolean', description: 'Timeline rows.', fullSurfaceOnly: true },
+    grammar_diagnostics: { type: 'boolean', description: 'Also return every line-grammar finding for the page.', fullSurfaceOnly: true },
+    source_id: { type: 'string', description: "One source, or '__all__'." },
+    include_quarantined: { type: 'boolean', description: 'Admin: quarantined body.', fullSurfaceOnly: true },
+    min_trust: MIN_TRUST_PARAM,
+    known_as_of: KNOWN_AS_OF_PARAM,
+    as_of: AS_OF_PARAM,
   },
   handler: async (ctx, p) => {
+    if (p.as_of !== undefined) return getPageAsOf(ctx, p);
+    if (p.known_as_of !== undefined) return getPageKnownAsOf(ctx, p);
     const slug = p.slug as string;
     const fuzzy = (p.fuzzy as boolean) || false;
     const includeDeleted = (p.include_deleted as boolean) === true;
-    const includeContent = (p.include_content as boolean) === true;
+    // Large pages: resolve the body mode first, so a malformed selector fails before any read.
+    const bodyRequest = parseBodyRequest(ctx, p);
+    const contentOnly = p.content_only === true;
+    const includeContent = p.include_content === true;
+    const includeTimelineEntries = (p.include_timeline_entries as boolean) === true;
     // #4329: honor a per-call source_id (pre-fix it was silently dropped).
     // resolveRequestedScope (inside federatedSearchScope) enforces the remote
     // caller's grant on the explicit value.
@@ -137,6 +147,8 @@ const get_page: Operation = {
     // #3242: federatedSearchScope (not bare sourceScopeOpts) so an unqualified
     // read sees pages in `federated: true` sources, matching search/query.
     const sourceOpts = federatedSearchScope(ctx, sourceIdParam);
+    // #4620: an explicit source_id must name a live source (after the grant check).
+    await assertExplicitSourceLive(ctx, sourceIdParam);
     const fuzzyScope = sourceOpts;
 
     // #4352 remediation: untrusted callers never read `visibility: private`
@@ -146,87 +158,52 @@ const get_page: Operation = {
     // oracle), composing with — not replacing — the source-grant scope above.
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
 
-    let page = await ctx.engine.getPage(slug, { includeDeleted, ...sourceOpts });
-    if (page && excludePrivate && isPrivatePage(page.frontmatter)) page = null;
-    let resolved_slug: string | undefined;
-
-    // #4275: slug aliases are redirects — dedup/migration retires a slug and
-    // registers alias → canonical. Search and the wikilink resolver already
-    // follow them (resolveSlugWithAlias documents get_page as a consumer);
-    // the direct exact read 404ing on a retired slug made the surfaces
-    // disagree. Resolution runs ONLY on an exact-read miss, so a live page at
-    // the requested slug (or, with include_deleted, its recoverable shell —
-    // restore workflows need the shell, not a redirect) always wins, and it
-    // runs BEFORE fuzzy (the alias table is authoritative; fuzzy is a guess).
-    // Scope: federated grants consult only granted sources' alias rows, so an
-    // out-of-grant alias behaves exactly like a missing page; a scalar scope
-    // consults that source (the remote '__all__' literal matches no real
-    // source and fail-closes); the trusted UNSCOPED read consults every LIVE
-    // source (archived sources are excluded everywhere else in the ladder; their
-    // alias rows count only when include_deleted asks for retired material).
-    // The canonical is then read in the source that OWNS the alias row: a
-    // federated getPage prefers the anchor source, so an unrelated live page at
-    // the canonical slug in another granted source would otherwise shadow it.
-    // No catch here: a pre-v104 brain (no slug_aliases table) is the ENGINE's
-    // contract to absorb (resolveSlugWithAliasDetailed → null); anything else
-    // (connection reset, timeout) must surface, not degrade to page_not_found.
-    if (!page) {
-      const aliasScope: string | readonly string[] = sourceOpts.sourceIds?.length
-        ? sourceOpts.sourceIds
-        : sourceOpts.sourceId !== undefined
-          ? sourceOpts.sourceId
-          : (await ctx.engine.listAllSources({ includeArchived: includeDeleted })).map(s => s.id);
-      const hit = await ctx.engine.resolveSlugWithAliasDetailed(slug, aliasScope);
-      if (hit) {
-        const aliasPage = await ctx.engine.getPage(hit.canonical_slug, { includeDeleted, sourceId: hit.source_id });
-        if (aliasPage && !(excludePrivate && isPrivatePage(aliasPage.frontmatter))) {
-          page = aliasPage;
-          resolved_slug = hit.canonical_slug;
-        }
-      }
-    }
+    let snapshot = await ctx.engine.readPageSnapshot(slug, { includeDeleted, excludePrivate, ...sourceOpts, resolveAlias: true });
+    let page = snapshot?.page ?? null;
+    if (page && excludePrivate && isPrivatePageForCaller(page)) page = null;
+    let resolved_slug: string | undefined = page && page.slug !== slug ? page.slug : undefined;
 
     if (!page && fuzzy) {
-      let candidates = await ctx.engine.resolveSlugs(slug, fuzzyScope);
-      // #4352: the ambiguous_slug candidate list must not enumerate private slugs.
-      if (excludePrivate && candidates.length > 0) {
-        candidates = await dropPrivateSlugs(ctx.engine, candidates, fuzzyScope, includeDeleted);
-      }
-      if (candidates.length === 1) {
-        const fuzzyPage = await ctx.engine.getPage(candidates[0], { includeDeleted, ...sourceOpts });
-        // Multi-source backstop: the slug may still resolve to a private
-        // variant (same slug private in one source, world in another —
-        // getPage returns the first in-scope match).
-        if (fuzzyPage && !(excludePrivate && isPrivatePage(fuzzyPage.frontmatter))) {
-          page = fuzzyPage;
-          resolved_slug = candidates[0];
+      const fallback = await ctx.engine.transaction(async tx => {
+        await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        let candidates = await tx.resolveSlugs(slug, { ...fuzzyScope, excludePrivate });
+        if (excludePrivate && candidates.length > 0) {
+          candidates = await dropPrivateSlugs(tx, candidates, fuzzyScope, includeDeleted);
         }
-      } else if (candidates.length > 1) {
-        return { error: 'ambiguous_slug', candidates };
+        return { candidates, snapshot: candidates.length === 1
+          ? await tx.readPageSnapshot(candidates[0], { includeDeleted, excludePrivate, ...sourceOpts }) : null };
+      });
+      if (fallback.candidates.length > 1) return { error: 'ambiguous_slug', candidates: fallback.candidates };
+      if (fallback.snapshot && !(excludePrivate && isPrivatePageForCaller(fallback.snapshot.page))) {
+        snapshot = fallback.snapshot;
+        page = snapshot.page;
+        resolved_slug = page.slug;
       }
     }
 
     if (!page) {
-      let hint = includeDeleted ? 'Check the slug or use fuzzy: true' : 'Page may be soft-deleted; pass include_deleted: true to verify';
+      let elsewhereSource: string | undefined;
       // #4516: source scoping is by-design isolation, but the miss diagnostic
       // should say WHERE the slug actually lives. Trusted local callers only
       // (`ctx.remote === false`) — for a remote caller the probe would be a
       // cross-source existence oracle outside its grant. Only when the lookup
-      // was actually scoped (an unscoped read already spanned every source).
-      if (ctx.remote === false && (sourceOpts.sourceId !== undefined || sourceOpts.sourceIds !== undefined)) {
+      // was actually scoped (an unscoped read already spanned every source). GST-3747: never under --as, which answers as the member.
+      if (ctx.remote === false && !ctx.applyRemoteReadPolicy && (sourceOpts.sourceId !== undefined || sourceOpts.sourceIds !== undefined)) {
         try {
           // gbrain-allow-unscoped-getpage: read-only diagnostic existence probe —
           // deliberately spans all sources to name where the slug lives.
           const elsewhere = await ctx.engine.getPage(slug, { includeDeleted });
-          if (elsewhere && !(excludePrivate && isPrivatePage(elsewhere.frontmatter))) {
-            hint = `Page exists in source '${elsewhere.source_id}' — pass --source ${elsewhere.source_id} (source_id: '${elsewhere.source_id}' over MCP). ${hint}`;
+          if (elsewhere && !(excludePrivate && isPrivatePage(elsewhere))) {
+            elsewhereSource = elsewhere.source_id;
           }
         } catch {
           // Diagnostic only — a probe failure must never mask the real error.
         }
       }
-      throw new OperationError('page_not_found', `Page not found: ${slug}`, hint);
+      throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam, elsewhereSource });
     }
+    const readable = await pageTrustForRead(ctx, page, p.min_trust); // #5575: below the read floor reads as missing
+    if (!readable) throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam });
 
     // v0.37.0 (D11): op-layer write-back for the `last_retrieved_at` stale
     // signal. Fire-and-forget — caller does NOT await. Internal callers
@@ -235,45 +212,22 @@ const get_page: Operation = {
     // inside bumpLastRetrievedAt (D2).
     bumpLastRetrievedAt(ctx.engine, [page.id]);
 
-    // #2200: resolve tags against the concrete page's source. `sourceOpts` may
-    // be { sourceIds:[...] } (federated) with no scalar sourceId, which getTags
-    // would otherwise fall back to 'default' for — the wrong source for a
-    // non-default page. We already hold the resolved page, so its source is
-    // unambiguous.
-    const tags = await ctx.engine.getTags(page.slug, { sourceId: page.source_id });
-    // Privacy boundary for the per-token allow-list (v0.28.6 for takes,
-    // v0.32.2 for facts).
-    //
-    // takes_list / takes_search / think.gather filter rows by holder at
-    // the SQL layer, but takes AND facts are also rendered as markdown
-    // tables inside the page body between fence markers. A read-only
-    // remote MCP caller could otherwise call `get_page <slug>` and
-    // recover every fence row verbatim.
-    //
-    // v0.32.2 (Codex R2-#5): the strip trigger is now `ctx.remote === true`
-    // rather than the takes-holders-allow-list flag (which subagent paths
-    // didn't set, leaving a pre-existing privacy hole). Subagent + remote
-    // MCP + scope-restricted-token callers all get the strip; local CLI
-    // (`ctx.remote === false`) sees the full fence. Closes the
-    // pre-existing takes hole as a bonus.
-    //
-    // Both fences are stripped:
-    //  - stripTakesFence: drops the entire takes table for untrusted
-    //    readers (per-token holder allow-list is the row-level surface
-    //    for trusted callers).
-    //  - stripFactsFence({keepVisibility: ['world']}): keeps world rows,
-    //    drops private. World facts are public knowledge by definition;
-    //    untrusted readers see them. Private facts never cross the boundary.
-    const isUntrustedReader = ctx.remote === true;
-    const visibleBody = isUntrustedReader
-      ? stripPrivacyFencesForRemoteReader(page)
-      : page;
+    // #2200: tags come from the concrete page's source: federated `sourceOpts` has no
+    // scalar sourceId, and getTags would fall back to 'default' (the wrong source).
+    const tags = snapshot!.tags;
+    // Only explicitly trusted local reads and the brain owner's own credential
+    // retain protected body sections (GST-3058). Holder grants and
+    // page-visibility opt-outs do not bypass this boundary.
+    const isUntrustedReader = ctx.remote !== false;
+    const visibleBody = isUntrustedReader && page.body_storage !== 'segmented' ? await stripPrivacyFencesForRemoteReader(ctx, page) : page;
     // v0.42 (#1699) agent-warning channel: surface the page's content_flag
     // marker as a top-level field (parallel to SearchResult.content_flag) so
     // an agent reading a page directly gets the same "this looks odd, examine
     // it" signal it would get from search. The marker is also in frontmatter;
     // this is the clean, documented accessor.
     const content_flag = getContentFlag(page.frontmatter as Record<string, unknown> | null);
+    // #5988: sync holds the page's newer file (one indexed lookup, fail-open).
+    const held = (await readHeldPages(ctx.engine, [page.id], ctx).catch(() => null))?.get(page.id);
     // #2225: `content` is the canonical serialized markdown (frontmatter +
     // compiled_truth + `<!-- timeline -->` sentinel + timeline). Clients that
     // edit-and-put_page this field round-trip losslessly; hand-concatenating
@@ -283,581 +237,161 @@ const get_page: Operation = {
     // Opt-in (include_content: true): get_page is the most-called read op, and
     // `content` roughly duplicates compiled_truth + timeline — always emitting
     // it would double every reader's payload for the round-trip minority.
-    return {
-      ...visibleBody,
-      tags,
-      ...(includeContent ? { content: serializePageToMarkdown(visibleBody as Page, tags) } : {}),
-      ...(resolved_slug ? { resolved_slug } : {}),
-      ...(content_flag ? { content_flag } : {}),
-    };
+    const timelineEntries = includeTimelineEntries
+      ? await quoteTimelineRows(ctx, page.slug, await stampRowTrust(ctx.engine, 'timeline_entries', await ctx.engine.getTimeline(page.slug, { ...await readPolicyOpts(ctx, { sourceId: page.source_id }), eligibility: readable.eligibility }), e => e.id)) : undefined;
+    // Read-only, over the same visibility-filtered body the reader gets.
+    const lineGrammar = p.grammar_diagnostics !== true ? undefined : await (await import('../line-grammar-report.ts')).grammarDiagnosticsForPage(ctx.engine, page, visibleBody);
+    const quarantined = readQuarantined(ctx, page, p.include_quarantined === true); // #6259
+    unverifiedOriginNotice(ctx, page, readable.trust);
+    const fenceHeld = (await (await import('../generations/fence.ts')).fenceHoldEntries(ctx.engine, [page.source_id], { slug: page.slug }).catch(() => [])).map(({ source_id: _s, slug: _g, ...hold }) => hold); const fileHeld = { ...(held ? { file_held: fileHeldField(held, isUntrustedReader) } : {}), ...(fenceHeld.length ? { fence_held: fenceHeld } : {}) };
+    const segmented = isSegmentedPage(page);
+    // GBRA-217 (B7): a current page not in force today says so; a page with no valid_from / valid_until reads as before.
+    const validTime = currentValidTime(page.frontmatter as Record<string, unknown> | null);
+    const pin = authorizedReadPin(ctx, page, snapshot!.bodyGeneration, p.min_trust, () => pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam }));
+    const whole = bodyRequest.mode === 'full'
+      || (bodyRequest.mode === 'auto' && !segmented && bodyBytes(visibleBody) <= await inlineBodyBytes(ctx));
+    if (!whole) {
+      const partial = await readPartialBody(ctx, { page, visibleBody, revision: snapshot!.revision, tags, quarantined, trust: readable.trust, pin, quote: quotesBody(ctx, page, readable.trust), neutralize: neutralizesBody(ctx, page),
+        extras: { ...(quarantined ? { quarantined } : {}), ...(timelineEntries ? { timeline_entries: timelineEntries } : {}), ...fileHeld,
+          ...(resolved_slug ? { resolved_slug } : {}), ...(content_flag ? { content_flag } : {}), ...(validTime ? { valid_time: validTime } : {}) } }, bodyRequest);
+      const strips = partialBodyStrips(ctx, { page, visibleBody, pin, revision: snapshot!.revision }, bodyRequest);
+      const out = lineGrammar ? { ...partial, line_grammar: lineGrammar } : partial;
+      return strips ? keepRoomBody(out, strips) : out;
+    }
+    if (segmented) throw await segmentedFullReadError(ctx, page, bodyRequest, { ...pin, revision: snapshot!.revision });
+    const projected = projectGetPage(visibleBody, {
+      revision: snapshot!.revision, tags, includeContent, contentOnly, resolved_slug, content_flag, quarantined, trust: readable.trust, quote: quotesBody(ctx, page, readable.trust), neutralize: neutralizesBody(ctx, page),
+      ...(timelineEntries ? { timeline_entries: timelineEntries } : {}),
+      ...fileHeld,
+    });
+    if (ctx.remote !== false) await assertFullReadFits(ctx, visibleBody, projected, bodyRequest);
+    const withValidTime = validTime ? { ...projected, valid_time: validTime } : projected;
+    return keepRoomBody(lineGrammar ? { ...withValidTime, line_grammar: lineGrammar } : withValidTime, bodyStripsFor(ctx, page, visibleBody));
   },
-  scope: 'read',
+  scope: 'read', mutating: false,
   cliHints: { name: 'get', positional: ['slug'] },
 };
 
-/**
- * #4039: OpenAI deep-research adapter. ChatGPT's deep research mode requires
- * an MCP server to expose a `search`/`fetch` PAIR with a fixed contract:
- * search results carry an `id`, and `fetch(id)` returns
- * `{ id, title, text, url, metadata }`. gbrain had `search` but no `fetch`,
- * so the connector worked in normal chat and failed in deep research. This
- * is a thin get_page adapter: id = slug (the `search` op stamps `id: slug`
- * on every result so the pair round-trips), same source scoping and
- * remote-reader privacy fences as get_page, no fuzzy resolution (deep
- * research always echoes back an id it was handed).
- */
 const fetch_page: Operation = {
   name: 'fetch',
-  description: "Fetch the full text of one search result by its `id` (OpenAI deep-research contract: the search/fetch pair). `id` is the page slug stamped on every `search` result. Returns { id, title, text, url, metadata } — `text` is the page's canonical markdown. For the richer gbrain-native read (fuzzy slugs, soft-delete recovery, lossless edit round-trips), use get_page.",
+  idempotent: true,
+  outputRedaction: { exempt: 'explicit page read by slug/id; governed by page visibility, not output redaction (CEO-17 raw-read exception)' },
+  description: "Fetch the full text of one search result by its opaque, source-qualified `id` (OpenAI deep-research contract: the search/fetch pair). Pass the id unchanged; it does not grant access. Legacy slug ids work only when unambiguous within your current read scope. Returns { id, title, text, url, metadata } — `text` is the page's canonical markdown; a page over 256 KB returns the window around the searched chunk instead, with metadata.total_bytes and metadata.next_id (fetch it to read on). For fuzzy slugs, soft-delete recovery, or lossless edit round-trips, use get_page.",
   params: {
-    id: { type: 'string', required: true, description: 'Result id from a prior `search` call (= the page slug).' },
+    id: { type: 'string', required: true, description: 'Opaque result id from a prior `search` call. Pass unchanged. Unambiguous legacy slugs are also accepted.' },
+    include_quarantined: { type: 'boolean', description: 'Admin: quarantined body.' },
+    min_trust: MIN_TRUST_PARAM,
   },
   handler: async (ctx, p) => {
     const id = p.id as string;
     if (typeof id !== 'string' || !id.trim()) {
-      throw new OperationError('invalid_params', 'fetch requires a non-empty id', 'Pass the `id` field from a `search` result.');
+      throw opError('invalid_params', 'fetch requires a non-empty id', 'Pass the `id` field from a `search` result. Search rows carry `id` only when `fetch` is callable on this connection, so a row from a search run before `fetch` was callable has none: re-run `search` now that `fetch` is callable, or pass the row\'s `slug` as `id` (accepted when it is unambiguous within your read scope).');
     }
-    const slug = id.trim();
-    // Same scope ladder as get_page's unqualified read: federated array >
-    // scalar > nothing — a remote caller only fetches what its grant spans.
-    const sourceOpts = federatedSearchScope(ctx);
-    let page = await ctx.engine.getPage(slug, sourceOpts);
-    // #4352 remediation: a `visibility: private` page reads as missing for
-    // untrusted callers (same resolveExcludePrivatePages gate as get_page —
-    // fetch is remote-facing by design, every MCP transport). Cheap row
-    // check first; the resolver short-circuits for trusted local callers.
-    if (page && isPrivatePage(page.frontmatter) && (await resolveExcludePrivatePages(ctx.engine, ctx.remote))) {
-      page = null;
+    let identity: ReturnType<typeof decodeDeepResearchId>;
+    try { identity = decodeDeepResearchId(id); }
+    catch { throw opError('invalid_params', 'Invalid fetch result id', 'Pass the unchanged `id` field from a `search` result.'); }
+    const slug = identity?.slug ?? id.trim();
+    const missing = () => opError('page_not_found', 'Page not found', 'Pass an id returned by a current `search` call.');
+    let sourceOpts: ReturnType<typeof federatedSearchScope>;
+    try { sourceOpts = federatedSearchScope(ctx, identity?.sourceId); }
+    catch (error) {
+      if (error instanceof OperationError && error.code === 'permission_denied') throw missing();
+      throw error;
     }
-    if (!page) {
-      throw new OperationError('page_not_found', `Page not found: ${slug}`, 'Pass an id returned by a `search` call.');
+    if (ctx.remote !== false && sourceOpts.sourceIds === undefined && sourceOpts.sourceId === undefined) throw missing();
+    if (identity) {
+      if (ctx.remote !== false && (sourceOpts.sourceIds !== undefined
+        ? !sourceOpts.sourceIds.includes(identity.sourceId)
+        : sourceOpts.sourceId !== undefined && sourceOpts.sourceId !== identity.sourceId)) throw missing();
+      sourceOpts = { sourceId: identity.sourceId };
     }
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    let snapshot: PageSnapshot | null;
+    try {
+      snapshot = await ctx.engine.readPageSnapshot(slug, {
+        ...sourceOpts, excludePrivate, resolveAlias: true, requireUnambiguous: identity === null, requireLiveSource: true, preserveExactIdentity: true,
+      });
+    } catch (error) {
+      if (error instanceof PageSnapshotAmbiguousError) {
+        throw opError('ambiguous_id', 'The legacy id matches multiple readable pages', 'Search again and pass the source-qualified result id.');
+      }
+      throw error;
+    }
+    const page = snapshot?.page;
+    if (!page || (excludePrivate && isPrivatePageForCaller(page))) throw missing();
+    const readable = await pageTrustForRead(ctx, page, p.min_trust); // #5575: below the read floor reads as missing
+    if (!readable) throw missing();
     bumpLastRetrievedAt(ctx.engine, [page.id]);
-    const tags = await ctx.engine.getTags(page.slug, { sourceId: page.source_id });
-    // Same privacy boundary as get_page: untrusted readers (ctx.remote ===
-    // true — every MCP transport) never see takes or private facts fences.
-    const visibleBody = ctx.remote === false
-      ? page
-      : stripPrivacyFencesForRemoteReader(page);
-    return {
-      id: page.slug,
-      title: page.title,
-      text: serializePageToMarkdown(visibleBody as Page, tags),
+    const tags = snapshot!.tags;
+    // Same boundaries as get_page: untrusted readers other than the owner's own credential (GST-3058) never see takes or private facts fences, nor a quarantined body (#6259).
+    const segmented = isSegmentedPage(page);
+    const visibleBody = ctx.remote === false || segmented ? page : await stripPrivacyFencesForRemoteReader(ctx, page);
+    const quarantined = readQuarantined(ctx, page, p.include_quarantined === true);
+    unverifiedOriginNotice(ctx, page, readable.trust);
+    if (!quarantined?.body_omitted && (segmented || (ctx.remote !== false && bodyBytes(visibleBody) > await inlineBodyBytes(ctx)))) {
+      const pin = authorizedReadPin(ctx, page, snapshot!.bodyGeneration, p.min_trust, missing);
+      return fetchWindowResult(ctx, { page, visibleBody: visibleBody as Page, revision: snapshot!.revision, tags, quarantined, trust: readable.trust, extras: {}, pin, quote: quotesBody(ctx, page, readable.trust), neutralize: neutralizesBody(ctx, page) }, id, identity ? decodeDeepResearchAnchor(id) : null);
+    }
+    const meta = quotedPageMeta(page, quotesBody(ctx, page, readable.trust), tags);
+    return { id: identity ? id : page.slug, title: meta.title,
+      text: projectFetchText(visibleBody as Page, tags, quarantined, readable.trust, quotesBody(ctx, page, readable.trust), neutralizesBody(ctx, page)),
       // Pages have no public http home; a stable brain-local URI satisfies
       // the contract's citation slot without inventing a fake web URL.
-      url: `gbrain://page/${page.source_id}/${page.slug}`,
+      url: deepResearchPageUrl(page.source_id, page.slug),
       metadata: {
+        revision: snapshot!.revision,
         type: page.type,
         source_id: page.source_id,
         updated_at: page.updated_at,
-        tags,
+        tags: meta.tags, ...(quarantined ? { quarantined } : {}), ...readable.trust, ...(quotesBody(ctx, page, readable.trust) ? { quoted: 'transcript' } : {}),
       },
     };
   },
-  scope: 'read',
+  scope: 'read', mutating: false,
   cliHints: { name: 'fetch', positional: ['id'] },
 };
 
 const put_page: Operation = {
   name: 'put_page',
-  description: 'Write or replace a page (markdown with frontmatter). REPLACES the entire page; this is not a partial edit. Before modifying an existing page, read its canonical content with `get_page include_content:true`, then submit the complete page. Chunks, embeds, reconciles tags, and (when auto_link/auto_timeline are enabled) extracts + reconciles graph links and timeline entries. Remote (MCP) callers: body wikilinks are NOT reconciled into the graph — auto_link/auto_timeline are skipped for untrusted writers (response reports auto_links: {skipped: "remote"}); use local capture/put_page for link extraction. For large content on Windows (pipe-buffer limit ~45KB) or any file-as-input workflow, use `gbrain capture --file PATH --slug SLUG` — capture reads the file as a Buffer with a binary-NUL guard and adds provenance write-through (v0.39.3.0).',
+  idempotent: true,
+  outputRedaction: 'no_stored_text',
+  description: 'Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3 pages: put_pages.',
   params: {
-    slug: { type: 'string', required: true, description: 'Page slug' },
-    content: { type: 'string', required: true, description: 'Complete markdown content with YAML frontmatter. REPLACES the entire page; this is not a partial edit. Read the canonical page first with `get_page include_content:true` before modifying it.' },
-    allow_empty: { type: 'boolean', required: false, description: 'Allow overwriting an existing non-empty page with empty/whitespace-only content (default: false). Without it, put_page rejects the empty overwrite — the empty-stdin failure class.' },
+    ...AGENT_CONTENT_PARAMS,
+    slug: { type: 'string', description: 'Page slug.', required: true },
+    content: { type: 'string', required: true, description: 'Complete markdown (get_page include_content:true).' },
+    allow_empty: { type: 'boolean', required: false, description: 'Allow an empty page.', fullSurfaceOnly: true },
+    allow_shrink: { type: 'boolean', required: false, description: 'Allow content under half a >256 KB page. To add text use append_page, not a re-put; a page over one request goes by begin_page_upload.', fullSurfaceOnly: true },
+    drop_timeline: { type: 'boolean', required: false, description: 'No Timeline in content: delete its entries.', fullSurfaceOnly: true },
+    wait_ms: WRITE_WAIT_PARAM, reason: REASON_PARAM,
     // v0.39.3.0 provenance write-through (WARN-8 + A1 + CV6). Optional fields
     // for trusted local callers (capture CLI, autopilot, dream cycle). Remote
     // MCP callers (ctx.remote !== false) have their values OVERRIDDEN with
     // server stamps below; the params are accepted on the wire only so the
     // op schema stays uniform across transports. Audit-trail spoofing is
     // closed structurally — clients cannot poison source_kind labels.
-    source_kind: { type: 'string', required: false, description: 'Ingestion channel taxonomy (capture-cli | put_page | webhook | …). Remote callers: SERVER-STAMPED, client value ignored.' },
-    source_uri: { type: 'string', required: false, description: 'Original URI/path/message-id the event carried. Remote callers: SERVER-STAMPED null.' },
-    ingested_via: { type: 'string', required: false, description: 'Richer label paired with source_kind. Remote callers: SERVER-STAMPED.' },
+    source_kind: { type: 'string', description: 'Server-set remotely.', required: false, fullSurfaceOnly: true },
+    source_uri: { type: 'string', description: 'Server-set remotely.', required: false, fullSurfaceOnly: true },
+    ingested_via: { type: 'string', description: 'Server-set remotely.', required: false, fullSurfaceOnly: true },
   },
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
-    const slug = p.slug as string;
-    validatePageSlug(slug);
-
-    // v0.39.3.0 CV6 trust gate for provenance write-through (WARN-8).
-    // Only trusted LOCAL callers (ctx.remote === false — capture CLI,
-    // autopilot, dream cycle, file watcher) may populate source_kind /
-    // source_uri / ingested_via from their own state. Anything else
-    // (HTTP MCP, stdio MCP, subagent) gets the server-stamped
-    // `mcp:put_page` regardless of what was passed.
-    //
-    // Closes the spoofing surface CV6 identified: pre-fix a write-scope
-    // OAuth token could send `source_kind: 'capture-cli'` to poison the
-    // audit trail. Fail-closed: `ctx.remote === false` is the ONLY truthy
-    // condition that admits client-supplied provenance.
-    let provenanceKind: string | null;
-    let provenanceUri: string | null;
-    let provenanceVia: string | null;
-    if (ctx.remote === false) {
-      // Trusted local caller: honor the client params (may be null/undefined
-      // for legacy local callers that don't set them).
-      provenanceKind = (p.source_kind as string | undefined) ?? null;
-      provenanceUri = (p.source_uri as string | undefined) ?? null;
-      provenanceVia = (p.ingested_via as string | undefined) ?? null;
-    } else {
-      // Remote caller or unset trust: server stamps. Mirrors the existing
-      // write-through stamping at the file-side (~:637).
-      provenanceKind = 'mcp:put_page';
-      provenanceUri = null;
-      provenanceVia = 'mcp:put_page';
-    }
-
-    // Subagent namespace enforcement (v0.15+). Runs BEFORE the dry-run
-    // short-circuit so preview calls surface the same rejection. See
-    // enforceSubagentSlugFence for the fail-closed policy.
-    enforceSubagentSlugFence(ctx, slug, 'put_page');
-    enforceClientSlugFence(ctx, slug, 'put_page');
-
-    if (ctx.dryRun) return { dry_run: true, action: 'put_page', slug: p.slug };
-
-    // Empty-overwrite guard: empty/whitespace-only content over an existing
-    // non-empty page is almost always an input-plumbing failure (e.g. a
-    // caller that meant file input — put has no --file flag — so the missing
-    // --content fell back to reading an empty non-interactive stdin), not an
-    // intentional write. Refuse loudly unless the caller opts in with
-    // allow_empty. The read is scoped to the exact (source_id, slug) row the
-    // write below targets (engine.putPage defaults to 'default' when
-    // sourceId is unset). New-slug creates and soft-deleted-page overwrites
-    // stay allowed — nothing recoverable is lost there.
-    if ((p.content as string).trim() === '' && p.allow_empty !== true) {
-      const existing = await ctx.engine.getPage(slug, { sourceId: ctx.sourceId ?? 'default' });
-      const existingBody = existing
-        ? `${existing.compiled_truth ?? ''}\n${existing.timeline ?? ''}`.trim()
-        : '';
-      if (existingBody !== '') {
-        throw new OperationError(
-          'invalid_params',
-          `Refusing to overwrite existing non-empty page '${slug}' with empty content.`,
-          'For file input use `gbrain capture --file PATH --slug SLUG` (put has no --file flag). To intentionally blank the page, pass allow_empty: true (CLI: --allow-empty).',
-        );
+    const { pageMutationSource, submitPageMutation } = await pageMutations();
+    const sourceId = pageMutationSource(ctx, p, 'put_page');
+    await guardUnsourcedPutEarly(ctx, sourceId, p); // a real put is checked in admission (after the write authority and a request_id replay)
+    if (ctx.dryRun) {
+      if (typeof p.slug === 'string') {
+        validatePageSlug(p.slug);
+        enforceClientSlugFence(ctx, p.slug, 'put_page');
+        enforceSubagentSlugFence(ctx, p.slug, 'put_page');
+        await suffixedSlugDryRun(ctx, sourceId, p.slug);
       }
+      return { dry_run: true, action: 'put_page', slug: p.slug };
     }
-
-    // Skip embedding when the AI gateway has no embedding provider configured.
-    // Checks all auth env vars for the resolved provider, not just OPENAI_API_KEY,
-    // so Gemini / Ollama / Voyage brains don't silently drop embeddings (Codex C2).
-    // #4216: ctx.deferEmbeds (server-side-only context field, set by the
-    // oneshot runner) also defers — chunks land `embedding IS NULL` and the
-    // standing embed machinery backfills them outside the model loop.
-    const { isAvailable } = await import('../ai/gateway.ts');
-    const noEmbed = ctx.deferEmbeds === true || !isAvailable('embedding');
-    // v0.31.8 (D7 / codex OV-1): thread ctx.sourceId so put_page on a
-    // multi-source brain lands in the intended source instead of the
-    // default-source clobber path. importFromContent already accepts
-    // opts.sourceId (PR #707/#757 engine work); previously the op handler
-    // just didn't pass it.
-    // v0.39 T1.5: load active pack ONCE per put_page invocation; thread to
-    // parseMarkdown via importFromContent so type inference honors user-defined
-    // page_types. Best-effort: pack load failure falls back to legacy inferType
-    // (parity gate preserved). Federated-read closure correction is T19's scope.
-    let activePack: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string> }> } | undefined;
-    try {
-      const { loadActivePack } = await import('../schema-pack/load-active.ts');
-      const { loadConfig } = await import('../config.ts');
-      const resolved = await loadActivePack({
-        cfg: loadConfig(),
-        remote: ctx.remote === false ? false : true,
-        sourceId: ctx.sourceId,
-      });
-      activePack = { page_types: resolved.manifest.page_types };
-    } catch {
-      // Pack load failed; fall through to legacy inferType behavior.
-      activePack = undefined;
-    }
-    const result = await importFromContent(ctx.engine, slug, p.content as string, {
-      noEmbed,
-      // v0.42 (#1699): untrusted callers can't smuggle gate-owned frontmatter
-      // markers (quarantine/content_flag/embed_skip). Fail-closed — anything
-      // not strictly local is remote (matches CV6 / v0.26.9 F7b posture).
-      remote: ctx.remote !== false,
-      ...(ctx.sourceId ? { sourceId: ctx.sourceId } : {}),
-      // v0.39.0.0 T1.5: pack-aware type inference (loaded above; legacy
-      // inferType behavior when undefined).
-      ...(activePack ? { activePack } : {}),
-      // v0.39.3.0 provenance write-through (WARN-8). Trust-filtered values
-      // computed above; ingested_at is server-stamped at the engine layer.
-      // Null-valued fields signal "no provenance write this call" and the
-      // engine's COALESCE-preserve UPDATE keeps the prior first-write
-      // record intact (CV12 audit-trail survival).
-      source_kind: provenanceKind,
-      source_uri: provenanceUri,
-      ingested_via: provenanceVia,
-      // Only an EXPLICIT allow_empty reaches the engine's empty-overwrite
-      // escape hatch; the default put_page path stays guarded end-to-end
-      // (including frontmatter-only content the raw-content check above
-      // can't see — the parsed body is blank even though content isn't).
-      ...(p.allow_empty === true ? { allowEmptyOverwrite: true } : {}),
-    });
-
-    // The dedup pre-check in importFromContent can resolve the write to a
-    // DIFFERENT page than the one requested (same content_hash, or the same
-    // `frontmatter.id`), and the disk write-through below runs against that
-    // RESOLVED slug. Fence it too: a bound client can read a victim page's
-    // frontmatter id over its federated grant, echo it back in an in-prefix
-    // put_page, and otherwise have write-through rewrite the victim's file
-    // with falsified provenance. Dedup returns status 'skipped' without
-    // touching the DB, so throwing here leaves nothing to roll back.
-    if (result.slug && result.slug !== slug) {
-      // Deliberately does NOT name the resolved slug: it belongs to a page
-      // outside the fence, and echoing it would turn frontmatter-id guessing
-      // into a slug-enumeration oracle.
-      if (slugOutsideCallerFence(ctx, result.slug)) {
-        ctx.logger.warn(`[put_page] dedup resolved '${slug}' to an out-of-fence page; refusing (client ${ctx.auth?.clientId ?? 'unknown'}, subagent ${ctx.subagentId ?? 'none'})`);
-        throw new OperationError(
-          'permission_denied',
-          `put_page: this content already exists on a page outside your write scope, so the write would have modified that page instead.`,
-          'Remove the `id:` frontmatter field (or change the content) to write a new page under your own prefix.',
-        );
-      }
-    }
-
-    // v0.39 T13 — auto-prompt on first unknown-type write.
-    //
-    // Contract (codex finding #8 honored — 7 cases covered):
-    //   - TTY callers: stderr prompt fires once per unique unknown type;
-    //     subsequent writes with the same type silently append to
-    //     candidate audit.
-    //   - Non-TTY callers: ALWAYS succeed; silently append to candidate
-    //     audit. NEVER block. Critical regression test:
-    //     test/put-page-unknown-type-prompt.test.ts pins this.
-    //   - Subagent / MCP / claw-test / autopilot all go through here;
-    //     non-TTY contract preserves their semantics.
-    //   - Pack-load failures (activePack undefined) skip the gate entirely
-    //     since "unknown" has no meaning without a pack reference.
-    if (activePack && result.status === 'imported') {
-      try {
-        const pageType = (result as { page?: { type?: string } }).page?.type ?? null;
-        const knownTypes = new Set(activePack.page_types.map((t) => t.name));
-        if (pageType && !knownTypes.has(pageType)) {
-          const { logSchemaEvent } = await import('../schema-events.ts');
-          logSchemaEvent({
-            verb: 'put_page:unknown_type',
-            outcome: 'success',
-            flags: [`type=${pageType.slice(0, 32)}`, `slug=${slug.slice(0, 64)}`],
-          });
-          if (process.stderr.isTTY && ctx.remote === false) {
-            console.error(
-              `[schema] put_page wrote type=\`${pageType}\` which isn't in active pack \`${activePack.page_types.length ? '<configured>' : 'gbrain-base'}\`. ` +
-              `Run \`gbrain schema review-candidates\` to promote or ignore.`,
-            );
-          }
-        }
-      } catch {
-        // best-effort; never block put_page
-      }
-    }
-
-    // v0.38 put_page write-through (ingestion cathedral):
-    // After importFromContent succeeds, if `sync.repo_path` resolves to a
-    // real directory, persist the markdown file to disk alongside the DB
-    // row. A failure here is fatal to the call (see the check right below)
-    // except for the deliberate DB-only configurations.
-    //
-    // Trust gating:
-    //   - Subagent sandbox (viaSubagent without allowedSlugPrefixes) → DB-only.
-    //   - All other writes → write-through.
-    // put_page's own trust-gating produces two skip reasons ('subagent_sandbox',
-    // 'dry_run') that never come out of writePageThrough itself — widen the
-    // field rather than losing the commit/pushed/lastPushStatus typing.
-    let writeThrough: (Omit<WriteThroughResult, 'skipped'> & { skipped?: WriteThroughResult['skipped'] | 'subagent_sandbox' | 'dry_run' }) | undefined;
-    const isSandboxSubagent = ctx.viaSubagent === true
-      && !(Array.isArray(ctx.allowedSlugPrefixes) && ctx.allowedSlugPrefixes.length > 0);
-    if (!ctx.dryRun && result.status !== 'error' && !isSandboxSubagent) {
-      const sourceId = ctx.sourceId ?? 'default';
-      const provenanceVia = ctx.remote === false ? 'put_page' : 'mcp:put_page';
-      // Shared canonical write-through (also used by `gbrain brainstorm/lsd
-      // --save`). Renders the file from the saved DB row and writes it
-      // atomically; never throws (failures land in skipped/error).
-      writeThrough = await writePageThrough(ctx.engine, result.slug, {
-        sourceId,
-        frontmatterOverrides: {
-          ingested_via: provenanceVia,
-          ingested_at: new Date().toISOString(),
-          source_kind: provenanceVia,
-        },
-        logger: ctx.logger,
-      });
-    } else if (isSandboxSubagent) {
-      writeThrough = { written: false, skipped: 'subagent_sandbox' };
-    } else if (ctx.dryRun) {
-      writeThrough = { written: false, skipped: 'dry_run' };
-    }
-
-    // The markdown file is the system of record (docs/architecture/
-    // system-of-record.md); the DB row is a derived cache. The deliberate,
-    // by-design DB-only outcomes are `no_repo_configured` (no `sync.repo_path`
-    // set at all), `disabled_by_config` (operator opted out via
-    // `sync.write_through=false`), `subagent_sandbox`, and `dry_run` (no real
-    // write was supposed to happen). Every other non-written outcome — a
-    // thrown write error, or a guard that REFUSED to write into an existing
-    // repo (missing dir, sibling-source collision, escaped path, case-fold
-    // clash, unreadable row) — means a file was supposed to exist and
-    // doesn't, so put_page must not report success.
-    if (writeThrough && !writeThrough.written
-      && writeThrough.skipped !== 'no_repo_configured'
-      && writeThrough.skipped !== 'disabled_by_config'
-      && writeThrough.skipped !== 'subagent_sandbox'
-      && writeThrough.skipped !== 'dry_run') {
-      // Roll back rather than leave an index-only orphan, but only when this
-      // call is what created the row: created_at === updated_at is set by
-      // the SAME insert statement (the ON CONFLICT UPDATE branch never
-      // touches created_at), so equality here means "brand new, this call."
-      // An update (or a dedup hit resolved to a pre-existing page) is left
-      // alone — the prior file on disk still matches the prior DB content.
-      try {
-        const row = await ctx.engine.getPage(result.slug, { sourceId: ctx.sourceId ?? 'default' });
-        if (row && row.created_at.getTime() === row.updated_at.getTime()) {
-          await ctx.engine.deletePage(result.slug, { sourceId: ctx.sourceId ?? 'default' });
-        }
-      } catch {
-        // best-effort; the error thrown below still surfaces the failure
-      }
-      throw new OperationError(
-        'storage_error',
-        `put_page: the page content could not be written to disk (${writeThrough.skipped ?? writeThrough.error}).`,
-        'Check that the configured repo path exists and is writable, then retry.',
-      );
-    }
-
-    // Auto-link post-hook: runs AFTER importFromContent (which is its own
-    // transaction). Runs even on status='skipped' so reconciliation catches drift
-    // between the page text and the links table. Failures are non-blocking.
-    //
-    // SECURITY: skipped for remote (MCP) callers. Auto-link's bare-slug regex
-    // matches `people/X` etc. anywhere in page text, including code fences,
-    // quoted strings, and prompt-injected content. An untrusted page can plant
-    // arbitrary outbound links by including `see meetings/board-q1` in its body.
-    // Combined with the backlink boost in hybridSearch, attacker-placed targets
-    // would surface higher in search. Local CLI users (ctx.remote=false) opt
-    // into this behavior; MCP/remote writes do not.
-    let autoLinks:
-      | { created: number; removed: number; errors: number; unresolved: UnresolvedFrontmatterRef[] }
-      | { error: string }
-      | { skipped: 'remote'; hint?: string }
-      | undefined;
-    let autoTimeline: { created: number } | { error: string } | { skipped: 'remote'; hint?: string } | undefined;
-    // Trusted-workspace path (v0.23 dream cycle) re-enables auto-link/timeline
-    // even though ctx.remote=true, because the allow-list bounds the slug and
-    // the synthesis prompt is itself the trusted dispatcher. Without this,
-    // the cycle's `extract` phase would have to recompute every edge, and
-    // patterns (which runs after extract) would still see the right graph
-    // but auto_timeline would never fire on synth output.
-    const trustedWorkspace = ctx.viaSubagent === true
-      && Array.isArray(ctx.allowedSlugPrefixes)
-      && ctx.allowedSlugPrefixes.length > 0;
-    if (ctx.remote !== false && !trustedWorkspace) {
-      // #4525: say WHY and what to do about it — pre-fix the bare
-      // {skipped: 'remote'} left agents believing their body wikilinks had
-      // been reconciled into the graph.
-      const hint = 'auto_link/auto_timeline run for trusted local writers only; '
-        + 'body wikilinks were saved as text but NOT reconciled into the graph. '
-        + 'Use local `gbrain capture`/`gbrain call put_page` for link extraction.';
-      autoLinks = { skipped: 'remote', hint };
-      autoTimeline = { skipped: 'remote', hint };
-    } else if (result.parsedPage) {
-      try {
-        const enabled = await isAutoLinkEnabled(ctx.engine);
-        if (enabled) {
-          // ctx.sourceId is REQUIRED on OperationContext (v0.34 D4) — always
-          // pass it so the reconciliation reads/writes AND the advisory lock
-          // key stay scoped to the source this put_page targets.
-          autoLinks = await runAutoLink(ctx.engine, slug, result.parsedPage, { sourceId: ctx.sourceId });
-        }
-      } catch (e) {
-        autoLinks = { error: e instanceof Error ? e.message : String(e) };
-      }
-      // Timeline extraction mirrors auto-link: runs post-write, best-effort,
-      // never blocks the write. ON CONFLICT DO NOTHING in
-      // addTimelineEntriesBatch keeps it idempotent across re-writes, so a
-      // page that's edited and re-written won't duplicate its own timeline.
-      try {
-        const enabled = await isAutoTimelineEnabled(ctx.engine);
-        if (enabled) {
-          const fullContent = result.parsedPage.compiled_truth + '\n' + result.parsedPage.timeline;
-          const entries = parseTimelineEntries(fullContent);
-          if (entries.length > 0) {
-            // #3957: thread source_id — the batch JOIN maps a missing
-            // source_id to 'default', so a put_page against a named source
-            // silently dropped every timeline row (or attached them to a
-            // same-slug page in 'default'). Also carry the parsed source
-            // label so the row shape matches the FS/db extract paths and
-            // the (page_id, date, summary, source) dedup collapses
-            // re-extractions of the same bullet.
-            const batch = entries.map(e => ({
-              slug,
-              date: e.date,
-              source: e.source,
-              summary: e.summary,
-              detail: e.detail || '',
-              ...(ctx.sourceId ? { source_id: ctx.sourceId } : {}),
-            }));
-            // v0.41.18.0: engine self-retries on Supavisor circuit-breaker
-            // recovery. auditSite label routes the audit JSONL emission so
-            // operators can attribute losses to the agent-write path.
-            const created = await ctx.engine.addTimelineEntriesBatch(batch, { auditSite: 'mcp.put_page.autolink' });
-            autoTimeline = { created };
-          } else {
-            autoTimeline = { created: 0 };
-          }
-        }
-      } catch (e) {
-        autoTimeline = { error: e instanceof Error ? e.message : String(e) };
-      }
-    }
-
-    // v0.31 (D23): facts compliance backstop. When an agent writes a page
-    // on a conversation-shape slug AND the body has substantive prose, fire
-    // a fact-extraction job into the bounded queue. Skipped on dry-run,
-    // dream-generated content (anti-loop), and non-eligible kinds (sync,
-    // ingest, file uploads, code pages). Never blocks the put_page response.
-    // v0.31.2: routed through runFactsBackstop (PR1 commit 6) so put_page
-    // and sync share the same eligibility/extract/dedup/insert pipeline.
-    // Queue mode preserves the prior fire-and-forget shape (caller's
-    // put_page response stays fast). Default 'all' notability filter
-    // (MEDIUM facts wait for the dream cycle but DO land via put_page,
-    // matching the pre-fix behavior on this surface).
-    let factsQueued: { queued: boolean } | { skipped: string } | undefined;
-    // Slug-bound clients do not get the facts backstop. It extracts entities
-    // from the (attacker-controllable) page body and writes fact rows — and,
-    // on a source with a local_path, a `## Facts` fence in the entity's own
-    // .md — keyed to `people/…` / `companies/…` slugs the caller never named.
-    // That is exactly the capability `extract_facts` is denied at dispatch
-    // for, reachable indirectly through a perfectly in-prefix put_page. The
-    // sibling post-hooks above already skip for untrusted callers (auto-link
-    // at `remote !== false && !trustedWorkspace`, chronicle at
-    // `remote !== false`); this one had no gate at all.
-    // Keyed on "the caller is slug-confined at all", not on ctx.auth alone:
-    // the delegated (submit_agent → subagent) context carries
-    // `allowedSlugPrefixes` but NOT `auth`, so an auth-only test would let a
-    // bound client re-open this path simply by delegating the write.
-    if (ctx.auth?.boundSlugPrefixes || ctx.viaSubagent === true) {
-      factsQueued = { skipped: 'slug_bound_client' };
-    } else {
-    try {
-      const { runFactsBackstop } = await import('../facts/backstop.ts');
-      const r = await runFactsBackstop(
-        {
-          slug,
-          type: result.parsedPage!.type,
-          compiled_truth: result.parsedPage!.compiled_truth,
-          frontmatter: result.parsedPage!.frontmatter,
-        },
-        {
-          engine: ctx.engine,
-          sourceId: ctx.sourceId ?? 'default',
-          sessionId: (ctx as { source_session?: string }).source_session ?? null,
-          source: 'mcp:put_page',
-          mode: 'queue',
-        },
-      );
-      if (r.mode === 'queue' && r.enqueued) {
-        factsQueued = { queued: true };
-      } else if (r.mode === 'queue' && r.skipped) {
-        // Preserve the pre-v0.31.2 response shape for MCP clients:
-        // 'kind:guide' / 'too_short' / 'subagent_namespace' / 'dream_generated'
-        // (bare reasons), not the helper's namespaced 'eligibility_failed:...'
-        // discriminator. Map back here.
-        const bare = r.skipped.startsWith('eligibility_failed:')
-          ? r.skipped.slice('eligibility_failed:'.length)
-          : r.skipped;
-        factsQueued = { skipped: bare };
-      }
-    } catch {
-      factsQueued = { skipped: 'backstop_error' };
-    }
-    }
-
-    // v0.42.x (#2390): Life Chronicle backstop. ONLY on a real import
-    // (status==='imported' — a skipped/unchanged rewrite still carries
-    // parsedPage, so gating on parsedPage alone would re-enqueue forever),
-    // behind the SAME trust gate as auto-link/timeline + the auto_chronicle
-    // flag. Enqueues a chronicle_extract job; never blocks the write.
-    let chronicleQueued: { queued: boolean } | { skipped: string } | undefined;
-    if (result.status !== 'imported') {
-      chronicleQueued = { skipped: 'not_imported' };
-    } else if (ctx.remote !== false && !trustedWorkspace) {
-      chronicleQueued = { skipped: 'remote' };
-    } else if (result.parsedPage) {
-      try {
-        const { runChronicleBackstop } = await import('../chronicle/backstop.ts');
-        const r = await runChronicleBackstop(
-          {
-            slug,
-            type: result.parsedPage.type,
-            compiled_truth: result.parsedPage.compiled_truth,
-            frontmatter: result.parsedPage.frontmatter,
-          },
-          { engine: ctx.engine, sourceId: ctx.sourceId ?? 'default' },
-        );
-        chronicleQueued = r.enqueued ? { queued: true } : { skipped: r.skipped ?? 'skipped' };
-      } catch {
-        chronicleQueued = { skipped: 'backstop_error' };
-      }
-    }
-
-    // Post-write validator lint (PR 2.5): feature-flag-gated, non-blocking.
-    // When `writer.lint_on_put_page` is enabled, runs the BrainWriter's
-    // validators on the freshly-written page and logs findings to
-    // ingest_log + ~/.gbrain/validator-lint.jsonl. Does NOT reject the
-    // write — that's the deferred strict-mode flip after the 7-day soak.
-    // Response contract (T11): lint ran → full summary (counts, errors-first
-    // top_findings with hints, by_validator histogram) even at zero findings;
-    // lint crashed → {status: 'lint_error'}; lint off (flag / validate:false)
-    // → key absent.
-    let writerLint: WriterLintPayload | undefined;
-    try {
-      const { writerLintForPutPage } = await import('../output/post-write.ts');
-      writerLint = await writerLintForPutPage(ctx.engine, result.slug, {
-        sourceId: ctx.sourceId ?? 'default',
-      });
-    } catch {
-      // Module-load failure gets the same crash marker; never blocks put_page.
-      writerLint = { status: 'lint_error' };
-    }
-
-    // #2822: a 0-chunk put looks like success but the page is unsearchable —
-    // say WHY instead of leaving the caller to discover it at query time.
-    let chunkSkipReason: string | undefined;
-    if (result.chunks === 0) {
-      if (result.status === 'skipped') {
-        chunkSkipReason = 'write_skipped'; // dedup / unchanged content — prior chunks stand
-      } else if (result.parsedPage) {
-        const { isQuarantined } = await import('../quarantine.ts');
-        const { isEmbedSkipped } = await import('../embed-skip.ts');
-        const fm = result.parsedPage.frontmatter as Record<string, unknown> | undefined;
-        const bodyBlank = `${result.parsedPage.compiled_truth ?? ''}${result.parsedPage.timeline ?? ''}`.trim() === '';
-        chunkSkipReason = isQuarantined(fm) ? 'quarantined'
-          : isEmbedSkipped(fm) ? 'embed_skip'
-          : bodyBlank ? 'empty_body'
-          : 'unknown';
-      }
-    }
-
-    return {
-      slug: result.slug,
-      status: result.status === 'imported' ? 'created_or_updated' : result.status,
-      chunks: result.chunks,
-      // #3984: a skipped/error status without the reason is a silent no-op to
-      // MCP callers (e.g. the >5MB size guard returned bare status 'skipped'
-      // and the agent had no idea why the page never appeared). Thread
-      // importFromContent's error text through. capture delegates here, so
-      // it inherits the reason too.
-      ...(result.error ? { error: result.error } : {}),
-      ...(chunkSkipReason ? { chunk_skip_reason: chunkSkipReason } : {}),
-      ...(autoLinks ? { auto_links: autoLinks } : {}),
-      ...(autoTimeline ? { auto_timeline: autoTimeline } : {}),
-      ...(writerLint ? { writer_lint: writerLint } : {}),
-      ...(factsQueued ? { facts_backstop: factsQueued } : {}),
-      ...(chronicleQueued ? { chronicle_backstop: chronicleQueued } : {}),
-      ...(writeThrough ? { write_through: writeThrough } : {}),
-    };
+    if (ctx.remote !== false && typeof p.slug === 'string') await assertLargePageAdmission(ctx.engine, p.slug, sourceId, p);
+    (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
+    return submitPageMutation(ctx, { operation: 'put_page', params: p, unsourcedForkGuard: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(result => withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result)).then(result => withImplicitPlacement(ctx, sourceId, p, result));
   },
   cliHints: { name: 'put', positional: ['slug'], stdin: 'content' },
 };
@@ -866,35 +400,12 @@ const put_page: Operation = {
 // so sync.ts, file_upload, code_import, and runFactsBackstop all share one
 // predicate. Imported above.
 
-/**
- * Advisory-lock key for the auto-link reconciliation critical section.
- * Source-scoped (PR6 D5): two concurrent put_page calls on the SAME slug in
- * DIFFERENT sources reconcile disjoint link rows — a shared `auto_link:${slug}`
- * key serialized them for no correctness benefit (cross-source contention),
- * while same-(source, slug) writers still serialize. runAutoLink has two
- * callers (the put_page handler above and autoLinkWrittenPage below), both
- * lock-covered inside runAutoLink itself; the `?? ''` fallback is
- * belt-and-braces only, never a real key shape.
- */
+/** Legacy key export retained for callers; publication now uses canonical page guards. */
 export function autoLinkLockKey(sourceId: string | undefined, slug: string): string {
   return `auto_link:${sourceId ?? ''}:${slug}`;
 }
 
-/**
- * #4216 post-batch auto-link reconciliation for the oneshot runner.
- *
- * Within one oneshot batch, page A can wikilink page B that is written LATER
- * in the same batch: at A's put_page, runAutoLink's getAllSlugs filter
- * silently drops the A→B edge (B doesn't exist yet). The content keeps the
- * wikilink; only the links-table edge is missing. This wrapper re-runs the
- * reconciliation for a written page AFTER the whole batch landed, so
- * in-batch forward references materialize (serialized per (source, slug) by
- * runAutoLink's own advisory lock).
- *
- * Policy-preserving (CDX-11): gated on the same `auto_link` config as the
- * put_page hook; best-effort (an error never fails the batch); re-fetches +
- * re-shapes the page because runAutoLink needs the parsed shape (OV-m2).
- */
+/** Revisit forward references after a oneshot batch, conditional on its current snapshot. */
 export async function autoLinkWrittenPage(
   engine: BrainEngine,
   slug: string,
@@ -902,356 +413,111 @@ export async function autoLinkWrittenPage(
 ): Promise<void> {
   try {
     if (!(await isAutoLinkEnabled(engine))) return;
-    // Scope the read to the write's source (mirrors putPage's schema default).
-    const page = await engine.getPage(slug, { sourceId: opts?.sourceId ?? 'default' });
-    if (!page) return;
-    await runAutoLink(engine, slug, {
-      type: page.type,
-      compiled_truth: page.compiled_truth ?? '',
-      timeline: page.timeline ?? '',
-      frontmatter: (page.frontmatter ?? {}) as Record<string, unknown>,
-    }, opts?.sourceId ? { sourceId: opts.sourceId } : undefined);
+    await runAutoLink(engine, slug, opts);
   } catch (e) {
     process.stderr.write(`[oneshot] post-batch auto-link for ${slug} failed (best-effort): ${e instanceof Error ? e.message : String(e)}\n`);
   }
 }
 
-/**
- * Extract entity refs from a freshly-written page, sync the links table to match.
- * Creates new links via addLink, removes stale ones (links present in DB but no
- * longer referenced in content) via removeLink. Returns counts.
- *
- * Runs OUTSIDE importFromContent's transaction so it doesn't block the page write
- * or get rolled back if a single link operation fails. Per-link failures are
- * counted; the overall function never throws (catch in put_page handler covers
- * extraction errors).
- */
+/** Reconcile derived links only if the prepared canonical snapshot is still current. */
 async function runAutoLink(
   engine: BrainEngine,
   slug: string,
-  parsed: { type: PageType; compiled_truth: string; timeline: string; frontmatter: Record<string, unknown> },
   opts?: { sourceId?: string },
-): Promise<{ created: number; removed: number; errors: number; unresolved: UnresolvedFrontmatterRef[] }> {
-  const fullContent = parsed.compiled_truth + '\n' + parsed.timeline;
-  // v0.31.8 (codex OV-2): thread sourceId through every read + write inside
-  // reconcileLinks. Without this the FS walker reads cross-source links/slugs
-  // but writes scoped to one source — phantom stale-deletions and duplicate
-  // inserts. runAutoLink has exactly ONE caller (the put_page handler) and
-  // ctx.sourceId is a REQUIRED string there, so opts.sourceId is always set in
-  // practice; the omitted-opts branches below (and the `?? ''` in
-  // autoLinkLockKey) are belt-and-braces only, not a live back-compat path.
-  const sourceOpts = opts?.sourceId ? { sourceId: opts.sourceId } : {};
-  const linkSourceOpts = opts?.sourceId
-    ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId, originSourceId: opts.sourceId }
-    : {};
-  const removeSourceOpts = opts?.sourceId
-    ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId }
-    : {};
-
-  // Live-mode resolver: per-put throwaway cache, pg_trgm + optional search.
-  // Issue #972 (codex [P1]): pass sourceId so basename resolution stays
-  // within this page's source — no cross-source basename edges. Also scopes
-  // the fuzzy fallback (findByTitleFuzzy) to the same source the put_page is
-  // targeting — without it, cross-source slug suggestions get silently dropped
-  // at the FK filter and the link looks like it failed to resolve. Twin of
-  // #1436's `tryFuzzyMatch` fix.
-  const resolver = makeResolver(engine, { mode: 'live', sourceId: opts?.sourceId });
-  // Issue #972: opt-in bare-wikilink basename resolution. Off by default.
-  const globalBasename = await isGlobalBasenameEnabled(engine);
-  // #3190: pack-aware link typing + pack frontmatter_links on the put_page
-  // auto-link path. Loaded via the local-engine best-effort resolver (this
-  // hook only runs for trusted-local / trusted-workspace writes); null keeps
-  // the legacy in-code inference.
-  const pack = (await loadActivePackForLocalEngine(engine))?.manifest ?? null;
-  const { candidates, unresolved } = await extractPageLinks(
-    slug, fullContent, parsed.frontmatter, parsed.type, resolver,
-    { globalBasename, pack },
-  );
-
-  // Resolve which targets exist (skip refs to non-existent pages to avoid FK
-  // violation churn in addLink). #2544: targeted membership probe over just
-  // the candidate target/from slugs instead of materializing the whole slug
-  // set — getAllSlugs was a full-table scan on EVERY put_page while the
-  // candidates are typically a handful. Mirrors the proven oneshot probe
-  // (subagent-oneshot.ts). Deliberately does NOT filter deleted_at: the
-  // getAllSlugs it replaces included soft-deleted pages, and changing link
-  // visibility is out of scope here. Skips the query entirely when there are
-  // no candidates. v0.31.8 (D12): scoped to the source when opts.sourceId is
-  // set so wikilink resolution doesn't span unrelated sources.
-  const candidateSlugs = [...new Set(candidates.flatMap(c => (c.fromSlug ? [c.targetSlug, c.fromSlug] : [c.targetSlug])))];
-  let existingSlugs = new Set<string>();
-  if (candidateSlugs.length > 0) {
-    const rows = opts?.sourceId
-      ? await engine.executeRaw<{ slug: string }>(
-          `SELECT slug FROM pages WHERE slug = ANY($1::text[]) AND source_id = $2`,
-          [candidateSlugs, opts.sourceId],
-        )
-      : await engine.executeRaw<{ slug: string }>(
-          `SELECT slug FROM pages WHERE slug = ANY($1::text[])`,
-          [candidateSlugs],
-        );
-    existingSlugs = new Set(rows.map(r => r.slug));
-  }
-  const valid = candidates.filter(c =>
-    existingSlugs.has(c.targetSlug) && (!c.fromSlug || existingSlugs.has(c.fromSlug))
-  );
-
-  // Split candidates by direction. Outgoing (fromSlug === slug or unset) are
-  // this page's own edges, reconciled against getLinks(slug). Incoming
-  // (fromSlug !== slug — frontmatter with `direction: incoming`) are edges
-  // where this page is the TO side; reconciled against getBacklinks(slug)
-  // but SCOPED to the frontmatter edges this page authored via
-  // (link_source='frontmatter' AND origin_slug = slug). We never touch
-  // frontmatter edges authored by OTHER pages.
-  const out = valid.filter(c => !c.fromSlug || c.fromSlug === slug);
-  const inc = valid.filter(c => c.fromSlug && c.fromSlug !== slug);
-
-  // Run getLinks + addLink/removeLink loops inside a single transaction so that
-  // concurrent put_page calls on the same slug can't race the reconciliation:
-  // without this, two simultaneous writes both read stale `existingKeys` and
-  // re-create links the other side just removed (lost-update).
-  //
-  // Row-level locks alone aren't enough: both writers can read the same
-  // `existingKeys` set BEFORE either mutates a row, so the union-of-writes
-  // race survives. A transaction-scoped advisory lock keyed on the slug
-  // hash serializes the entire reconciliation across processes. Falls
-  // through on engines that don't support pg_advisory_xact_lock (PGLite is
-  // single-process so there's no cross-process concern there anyway).
-  const result = await engine.transaction(async (tx) => {
-    try {
-      // hashtext (not hashtextextended): this call must behave identically on
-      // BOTH engines and any failure here is SILENTLY swallowed by the catch
-      // below — a primitive that errored on either engine would quietly drop
-      // the lock entirely. hashtext is the primitive every advisory-lock site
-      // in this repo already proves on both engines; keep the family uniform.
-      await tx.executeRaw(`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, [autoLinkLockKey(opts?.sourceId, slug)]);
-    } catch {
-      // engine doesn't support advisory locks — fall through
-    }
-    const existingOut = await tx.getLinks(slug, sourceOpts);
-    // Incoming: we only look at frontmatter edges WE authored (origin_slug=slug).
-    // Non-frontmatter and other-page frontmatter edges survive untouched.
-    const existingInRaw = await tx.getBacklinks(slug, sourceOpts);
-    const existingIn = existingInRaw.filter(
-      l => l.link_source === 'frontmatter' && l.origin_slug === slug,
-    );
-
-    // Reconcilable outgoing edges: markdown + our own frontmatter edges +
-    // basename-resolved wikilinks (issue #972). Manual edges
-    // (link_source='manual') are NEVER touched by reconciliation.
-    // 'wikilink-resolved' MUST be reconcilable (codex outside-voice [P1]):
-    // auto-link writes these; if it weren't here, a basename edge would
-    // survive after the wikilink is deleted from the page OR the
-    // link_resolution.global_basename flag is turned off (out no longer
-    // includes it, so the stale-removal loop below must be allowed to drop it).
-    const reconcilableOut = existingOut.filter(
-      l => l.link_source === 'markdown' || l.link_source == null ||
-           l.link_source === 'wikilink-resolved' ||
-           (l.link_source === 'frontmatter' && l.origin_slug === slug),
-    );
-
-    const outKeys = new Set(out.map(c =>
-      `${c.targetSlug}\u0000${c.linkType}\u0000${c.linkSource ?? 'markdown'}`
-    ));
-    const incKeys = new Set(inc.map(c =>
-      `${c.fromSlug}\u0000${c.linkType}`
-    ));
-
-    let created = 0, removed = 0, errors = 0;
-
-    // Add outgoing edges.
-    for (const c of out) {
-      try {
-        await tx.addLink(
-          slug, c.targetSlug, c.context, c.linkType,
-          c.linkSource, c.originSlug, c.originField,
-          linkSourceOpts,
-        );
-        const existKey = `${c.targetSlug}\u0000${c.linkType}\u0000${c.linkSource ?? 'markdown'}`;
-        const exists = reconcilableOut.some(l =>
-          `${l.to_slug}\u0000${l.link_type}\u0000${l.link_source ?? 'markdown'}` === existKey
-        );
-        if (!exists) created++;
-      } catch {
-        errors++;
-      }
-    }
-
-    // Add incoming edges (other page → slug).
-    for (const c of inc) {
-      try {
-        await tx.addLink(
-          c.fromSlug!, c.targetSlug, c.context, c.linkType,
-          'frontmatter', c.originSlug, c.originField,
-          linkSourceOpts,
-        );
-        const existKey = `${c.fromSlug}\u0000${c.linkType}`;
-        const exists = existingIn.some(l =>
-          `${l.from_slug}\u0000${l.link_type}` === existKey
-        );
-        if (!exists) created++;
-      } catch {
-        errors++;
-      }
-    }
-
-    // Remove stale outgoing (markdown or our-frontmatter, not in desired set).
-    for (const l of reconcilableOut) {
-      const key = `${l.to_slug}\u0000${l.link_type}\u0000${l.link_source ?? 'markdown'}`;
-      if (!outKeys.has(key)) {
-        try {
-          await tx.removeLink(slug, l.to_slug, l.link_type, l.link_source ?? undefined, removeSourceOpts);
-          removed++;
-        } catch {
-          errors++;
-        }
-      }
-    }
-
-    // Remove stale incoming (our frontmatter → slug, not in desired set).
-    for (const l of existingIn) {
-      const key = `${l.from_slug}\u0000${l.link_type}`;
-      if (!incKeys.has(key)) {
-        try {
-          await tx.removeLink(l.from_slug, slug, l.link_type, 'frontmatter', removeSourceOpts);
-          removed++;
-        } catch {
-          errors++;
-        }
-      }
-    }
-
-    return { created, removed, errors };
+) {
+  const sourceId = opts?.sourceId ?? 'default';
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId });
+  if (!snapshot) return;
+  const { prepareAutomaticLinks } = await import('../persistence/links-preparation.ts');
+  snapshot.page.frontmatter ??= {};
+  const prepared = await prepareAutomaticLinks(engine, slug, snapshot.page, sourceId);
+  return engine.transaction(async tx => {
+    await tx.lockPageKeys([{sourceId,slug}, ...prepared.pageKeys]);
+    const current = await tx.readPageSnapshot(slug, {sourceId});
+    if (!current || current.page.id !== snapshot.page.id || current.revision !== snapshot.revision) return;
+    return prepared.apply(tx);
   });
-
-  return { ...result, unresolved };
 }
 
 const delete_page: Operation = {
   name: 'delete_page',
-  description: 'Soft-delete a page. The row is hidden from search and from get_page/list_pages, but is recoverable via restore_page within 72h. The autopilot purge phase hard-deletes after the recovery window. Pass include_deleted: true to get_page to verify the soft-delete landed.',
+  idempotent: true,
+  outputRedaction: 'no_stored_text',
+  description: 'Soft-delete a page and remove its markdown file from the source working tree (the source local_path, or sync.repo_path when the source has none). File removal is skipped when sync.write_through is off; the committed receipt reports the persistence mode and write_through outcome. Read the page revision first and pass expected_revision; retain request_id for replay. The row is hidden from search and from get_page/list_pages, but is recoverable via restore_page within 72h, which re-creates the file. The autopilot purge phase hard-deletes after the recovery window. Pass include_deleted: true to get_page to verify the soft-delete landed. A page whose file another live page of the source records is hidden without touching that file (receipt write_through.skipped: shared_origin): the file and the surviving page remain, nothing is erased, and the warning names gbrain repair file-drift --prefer file, which imports the file\'s current content into the surviving page (sync holds that page file_drift rather than overwrite it). purge: true is trusted-local CLI only and removes the row, chunks, links and raw data immediately after its recorded markdown artifact is removed. Purge uses the same revision, request_id and recovery protocol, including for existing tombstones. A removal failure preserves the prior row and never reports purge success; repair the artifact and submit a new request_id. A purge of a page whose file is shared refuses and names the soft delete. A committed purge warns that git history, synced copies, exports and derived rows may retain content; rotate exposed credentials. Before the row is removed, pages that are private only through this page get their own visibility: private; a purge that cannot label them soft-deletes the page instead and returns purge_held (doctor derived_origin_parked).',
   params: {
+    ...PAGE_MUTATION_PARAMS, expected_revision: { type: 'string', description: 'Revision read; required unless force.' },
     slug: { type: 'string', required: true, description: "Slug of the page to soft-delete, e.g. 'people/alice-example'." },
     source_id: { type: 'string', description: "#4329: source holding the row to soft-delete (a multi-source brain can hold the same slug in several sources). Defaults to ctx.sourceId. Remote callers may only target their write source — federated read grants do not confer delete access." },
+    purge: { type: 'boolean', description: 'Hard-delete after coordinated artifact removal (no 72h recovery; status purged). Honored only for the trusted local CLI; remote/MCP callers get permission_denied (a non-boolean value is invalid_params) and keep the soft-delete path.' },
   },
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
-    const slug = p.slug as string;
-    enforceClientSlugFence(ctx, slug, 'delete_page');
-    // #4329: honor a per-call source_id (pre-fix it was silently dropped and
-    // the delete landed on ctx.sourceId's row — the wrong-source soft-delete).
-    const requestedSource = parseSourceIdParam(p.source_id, 'delete_page');
-    if (requestedSource !== undefined) assertSourceInWriteGrant(ctx, requestedSource);
-    if (ctx.dryRun) return { dry_run: true, action: 'soft_delete_page', slug };
-    // v0.31.8 (D7): thread ctx.sourceId so multi-source brains soft-delete the
-    // intended row instead of always targeting (default, slug).
-    const sourceOpts = requestedSource
-      ? { sourceId: requestedSource }
-      : ctx.sourceId ? { sourceId: ctx.sourceId } : {};
-    // #4022 trust gating: sandbox subagents (viaSubagent without
-    // allowedSlugPrefixes) stay DB-only, matching put_page's write-through gate.
-    const isSandboxSubagent = ctx.viaSubagent === true
-      && !(Array.isArray(ctx.allowedSlugPrefixes) && ctx.allowedSlugPrefixes.length > 0);
-    // #4022: resolve the artifact target BEFORE softDeletePage stamps
-    // deleted_at — resolvePageWriteTarget reads the recorded source_path from
-    // active rows only, so a post-stamp resolution would fall back to the
-    // slug-derived twin and miss the real artifact.
-    const wtSourceId = sourceOpts.sourceId ?? 'default';
-    const target = isSandboxSubagent
-      ? undefined
-      : await resolvePageWriteTarget(ctx.engine, slug, wtSourceId);
-    // v0.26.5: rewired from hard-delete to soft-delete. The hard-delete primitive
-    // (engine.deletePage) is now reserved for purgeDeletedPages and explicit
-    // tests. softDeletePage returns null when the slug is unknown OR already
-    // soft-deleted (idempotent-as-null) — preserve that as a clean no-op shape.
-    const result = await ctx.engine.softDeletePage(slug, sourceOpts);
-    if (result === null) {
-      // Distinguish "not found" from "already soft-deleted" so the agent gets a
-      // clear signal. Probe once with include_deleted to disambiguate.
-      const existing = await ctx.engine.getPage(slug, { includeDeleted: true, ...sourceOpts });
-      if (!existing) {
-        throw new OperationError('page_not_found', `Page not found: ${slug}`, 'Check the slug (and source_id on a multi-source brain).');
+    const { pageMutationSource, validateMutationSlug } = await pageMutations();
+    const sourceId = pageMutationSource(ctx, p, 'delete_page');
+    assertPurgeParams(p, ctx.remote);
+    if (ctx.dryRun) {
+      if (typeof p.slug === 'string') {
+        await validateMutationSlug(ctx, 'delete_page', p.slug, sourceId);
+        enforceClientSlugFence(ctx, p.slug, 'delete_page');
+        enforceSubagentSlugFence(ctx, p.slug, 'delete_page');
       }
-      return { status: 'already_soft_deleted', slug, ...(sourceOpts.sourceId ? { source_id: sourceOpts.sourceId } : {}), deleted_at: existing.deleted_at };
+      return { dry_run: true, action: p.purge === true ? 'purge_page' : 'delete_page', slug: p.slug };
     }
-    // #4022: remove the on-disk artifact too. Pre-fix this was DB-only, so the
-    // deleted page's `.md` survived, any timer-based commit (snapshot cron,
-    // hardened post-commit push) pushed it back into git, and the next
-    // `gbrain sync` resurrected the page. Best-effort like put_page's
-    // write-through: a skip/error never fails the delete (the DB row is the
-    // durable sink and the stale file reconciles on the next sync).
-    const writeThrough = isSandboxSubagent
-      ? { removed: false, skipped: 'subagent_sandbox' as const }
-      : await deletePageThrough(ctx.engine, slug, { sourceId: wtSourceId, logger: ctx.logger, target });
-    // Echo the targeted source so a multi-source caller can verify WHICH row
-    // the delete landed on (#4329's false-confidence failure mode).
-    return { status: 'soft_deleted', slug, ...(sourceOpts.sourceId ? { source_id: sourceOpts.sourceId } : {}), recoverable_until: 'now + 72h via restore_page', write_through: writeThrough };
+    if (typeof p.slug === 'string') await (await import('../household/placement.ts')).householdDeleteAdmission(ctx.engine, sourceId, normalizeSlug(p.slug), ctx.remote, callerIsOwner());
+    return (await import('../repair/origin-carry.ts')).deletePageCarryingPrivate(ctx, p, sourceId);
   },
   cliHints: { name: 'delete', positional: ['slug'] },
 };
 
 const restore_page: Operation = {
   name: 'restore_page',
-  description: 'v0.26.5 — restore a soft-deleted page (clear deleted_at). Returns success only if the page was actually soft-deleted. After this op, the page reappears in search and in get_page/list_pages without the include_deleted flag.',
+  idempotent: true,
+  outputRedaction: 'no_stored_text',
+  description: 'Restore a soft-deleted page (clear deleted_at) and re-create its markdown file on disk (the counterpart to delete_page removing it; the result write_through field reports the outcome). Returns success only if the page was actually soft-deleted. After this op, the page reappears in search and in get_page/list_pages without the include_deleted flag. A restore that writes no file refuses (source_changed, detail canonical_file_absent) when the page\'s recorded file is gone from the checkout, because the next full sync would delete it again; the user chooses between putting the file back and detach: true.',
   params: {
+    ...PAGE_MUTATION_PARAMS,
     slug: { type: 'string', required: true, description: "Slug of the soft-deleted page to restore, e.g. 'people/alice-example'." },
     source_id: { type: 'string', description: "#4329: source holding the row to restore (a multi-source brain can hold the same slug in several sources). Defaults to ctx.sourceId. Remote callers may only target their write source — federated read grants do not confer restore access." },
+    detach: { type: 'boolean', description: 'Restore a page whose recorded canonical file is gone from the checkout as a database-only page: it forgets the file, so sync never deletes it again. Only accepted when a plain restore refuses with canonical_file_absent, or for a page under a declared storage.db_only dir whose recorded file left the checkout; ask the user first.' },
   },
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
-    const slug = p.slug as string;
-    enforceClientSlugFence(ctx, slug, 'restore_page');
-    // #4329: honor a per-call source_id (pre-fix it was silently dropped).
-    const requestedSource = parseSourceIdParam(p.source_id, 'restore_page');
-    if (requestedSource !== undefined) assertSourceInWriteGrant(ctx, requestedSource);
-    if (ctx.dryRun) return { dry_run: true, action: 'restore_page', slug };
-    // v0.31.8 (D7): thread ctx.sourceId.
-    const sourceOpts = requestedSource
-      ? { sourceId: requestedSource }
-      : ctx.sourceId ? { sourceId: ctx.sourceId } : {};
-    const ok = await ctx.engine.restorePage(slug, sourceOpts);
-    if (!ok) {
-      // Distinguish "not found" from "already active" (idempotent-as-false).
-      const existing = await ctx.engine.getPage(slug, { includeDeleted: true, ...sourceOpts });
-      if (!existing) {
-        throw new OperationError('page_not_found', `Page not found: ${slug}`, 'Check the slug (and source_id on a multi-source brain).');
+    const { pageMutationSource, submitPageMutation, validateMutationSlug } = await pageMutations();
+    const sourceId = pageMutationSource(ctx, p, 'restore_page');
+    if (ctx.dryRun) {
+      if (typeof p.slug === 'string') {
+        await validateMutationSlug(ctx, 'restore_page', p.slug, sourceId);
+        enforceClientSlugFence(ctx, p.slug, 'restore_page');
+        enforceSubagentSlugFence(ctx, p.slug, 'restore_page');
       }
-      return { status: 'already_active', slug, ...(sourceOpts.sourceId ? { source_id: sourceOpts.sourceId } : {}) };
+      return { dry_run: true, action: 'restore_page', slug: p.slug };
     }
-    // #4022: re-render the artifact — delete_page now removes it, so without
-    // this a restored page has a DB row and no file, and `sync --full`'s
-    // delete-reconcile treats the missing artifact as a user deletion,
-    // silently re-deleting the page that was just restored. Keeps the two
-    // sinks symmetric across the delete/restore pair; sandbox subagents stay
-    // DB-only, matching put_page's trust gate.
-    const isSandboxSubagent = ctx.viaSubagent === true
-      && !(Array.isArray(ctx.allowedSlugPrefixes) && ctx.allowedSlugPrefixes.length > 0);
-    const writeThrough = isSandboxSubagent
-      ? { written: false, skipped: 'subagent_sandbox' as const }
-      : await writePageThrough(ctx.engine, slug, { sourceId: sourceOpts.sourceId, logger: ctx.logger });
-    return { status: 'restored', slug, ...(sourceOpts.sourceId ? { source_id: sourceOpts.sourceId } : {}), write_through: writeThrough };
+    return submitPageMutation(ctx, { operation: 'restore_page', params: p });
   },
   cliHints: { name: 'restore', positional: ['slug'] },
 };
 
 const purge_deleted_pages: Operation = {
   name: 'purge_deleted_pages',
-  description: 'v0.26.5 — admin-only. Hard-deletes pages whose deleted_at is older than older_than_hours (default 72). Cascades through content_chunks, page_links, chunk_relations. Local CLI only (not exposed over HTTP MCP). Manual escape hatch alongside the autopilot purge phase.',
+  idempotent: false,
+  outputRedaction: 'no_stored_text',
+  description: 'Admin-only. Hard-deletes pages whose deleted_at is older than older_than_hours (default 72), in every source. Cascades through content_chunks, page_links, chunk_relations. Trusted local CLI only; the command is `gbrain pages purge-deleted`, which asks first (yes: true is the consent). Manual escape hatch alongside the autopilot purge phase.',
   params: {
     older_than_hours: { type: 'number', description: 'Age cutoff in hours. Default 72.' },
+    yes: { type: 'boolean', description: 'Consent to the irreversible brain-wide purge. Ask the user first.' },
   },
   mutating: true,
   scope: 'admin',
-  localOnly: true,
+  localOnly: true, cliOnly: { argv: ['gbrain', 'pages', 'purge-deleted', '--dry-run', '--json'] },
   handler: async (ctx, p) => {
     const olderThanHours = (p.older_than_hours as number | undefined) ?? 72;
     if (ctx.dryRun) return { dry_run: true, action: 'purge_deleted_pages', older_than_hours: olderThanHours };
-    const result = await ctx.engine.purgeDeletedPages(olderThanHours);
-    return { status: 'purged', count: result.count, slugs: result.slugs };
+    if (ctx.remote !== false) throw (await import('./callable.ts')).cliOnlyRefusal(purge_deleted_pages);
+    return (await import('../persistence/purge-deleted.ts')).consentedPurgeDeletedPages(ctx.engine, olderThanHours, p.yes === true);
   },
-  cliHints: { name: 'purge-deleted' },
+  cliHints: { name: 'purge-deleted', hidden: true },
 };
 
 const LIST_PAGES_SORT_VALUES = ['updated_desc', 'updated_asc', 'created_desc', 'slug'] as const;
@@ -1259,26 +525,32 @@ type ListPagesSort = typeof LIST_PAGES_SORT_VALUES[number];
 
 const list_pages: Operation = {
   name: 'list_pages',
+  idempotent: true,
+  outputRedaction: 'retrieval',
   description: LIST_PAGES_DESCRIPTION,
   params: {
-    type: { type: 'string', description: 'Filter by page type' },
-    tag: { type: 'string', description: 'Filter by tag' },
-    limit: { type: 'number', description: 'Max results (default 50; remote callers are capped at 100)' },
+    type: { type: 'string', description: 'Page type.' },
+    tag: { type: 'string', description: 'Tag.' },
+    limit: { type: 'number', description: 'Remote max 100.' },
     offset: {
-      type: 'number',
-      description: 'Skip first N rows (pagination). Engine-supported since PageFilters gained offset; previously accepted at the CLI and silently dropped.',
+      type: 'number', description: 'Rows to skip.', fullSurfaceOnly: true,
     },
     // v0.29 — surface filter that already exists on PageFilters.
     updated_after: {
       type: 'string',
-      description: 'ISO date (YYYY-MM-DD) or full timestamp. Returns pages with updated_at > value.',
+      description: 'ISO time.',
+    },
+    updated_after_slug: {
+      type: 'string',
+      description: "Last row's slug (with updated_after).",
     },
     sort: {
-      type: 'string',
+      type: 'string', description: 'Default updated_desc.',
       enum: [...LIST_PAGES_SORT_VALUES],
-      description: 'Sort order. Default updated_desc (matches pre-v0.29). Options: updated_desc, updated_asc, created_desc, slug.',
     },
-    include_deleted: { type: 'boolean', description: 'v0.26.5: include soft-deleted pages (default: false). Used by restore workflows and operator diagnostics.' },
+    include_deleted: { type: 'boolean', description: 'Include soft-deleted pages.', fullSurfaceOnly: true },
+    slug_prefix: { type: 'string', description: "Literal slug prefix, e.g. 'deals/'.", fullSurfaceOnly: true },
+    where: WHERE_PARAM,
     // #4400 — list_pages had no source-scoping param at all: unlike
     // search/query it silently ignored any caller-supplied source and always
     // fell back to whatever federatedSearchScope() resolved from ctx alone,
@@ -1287,18 +559,28 @@ const list_pages: Operation = {
     // `source_id` param already on search/query, same '__all__' semantics.
     source_id: {
       type: 'string',
-      description:
-        "v0.46.25: scope listing to a single source. Defaults to OperationContext.sourceId / federated scope. Pass '__all__' to span every source for trusted local callers; for remote callers '__all__' spans only your granted sources.",
+      description: "One source, or '__all__'.",
     },
+    source_ids: { ...SOURCE_IDS_PARAM, fullSurfaceOnly: true },
   },
   handler: async (ctx, p) => {
     // Whitelist the sort enum at the handler before passing to the engine.
     // Engines also whitelist via PAGE_SORT_SQL but defending here keeps
     // unsupported strings from reaching the SQL layer.
     const rawSort = p.sort as string | undefined;
-    const sort = rawSort && (LIST_PAGES_SORT_VALUES as readonly string[]).includes(rawSort)
+    let sort = rawSort && (LIST_PAGES_SORT_VALUES as readonly string[]).includes(rawSort)
       ? (rawSort as ListPagesSort)
       : undefined;
+    // The keyset is only coherent under updated_asc's (updated_at, slug) total order.
+    const updatedAfter = typeof p.updated_after === 'string' ? p.updated_after : undefined;
+    const updatedAfterSlug = typeof p.updated_after_slug === 'string' ? p.updated_after_slug : undefined;
+    if (updatedAfterSlug !== undefined && updatedAfter === undefined) {
+      throw invalidParam(ctx, 'list_pages', 'updated_after', "list_pages: updated_after_slug requires updated_after (the cursor row's updated_at_iso).", { def: list_pages.params.updated_after, example: '2026-08-11T00:00:00.000000Z' });
+    }
+    const updatedAfterKeyset = updatedAfter !== undefined && updatedAfterSlug !== undefined
+      ? { updatedAt: updatedAfter, slug: updatedAfterSlug }
+      : undefined;
+    if (updatedAfterKeyset) sort = 'updated_asc';
     // v0.34.1 (#861 — P0 leak seal): thread the auth'd client's source scope
     // into the listPages filter so an OAuth client scoped to src-A cannot
     // enumerate src-B pages. Pre-fix, ctx.sourceId / ctx.auth?.allowedSources
@@ -1307,9 +589,12 @@ const list_pages: Operation = {
     // #3242 / #4400: federatedSearchScope so unqualified listing spans
     // federated sources (same visibility set as search / get_page); an
     // explicit per-call source_id (including '__all__') wins, same contract
-    // as search/query's sourceIdParam.
-    const sourceIdParam = typeof p.source_id === 'string' ? p.source_id : undefined;
-    const scope = federatedSearchScope(ctx, sourceIdParam);
+    // as search/query's sourceIdParam. parseSourceIdParam (same as get_page)
+    // rejects whitespace/malformed/non-string ids loudly instead of letting
+    // them silently return [] or, for the CLI's `--source-id ""`, widen to
+    // every source.
+    const sourceIdParam = parseSourceIdParam(p.source_id, 'list_pages', { allowAll: true });
+    const scope = await requestSourceScope(ctx, sourceIdParam, parseSourceIdsParam(ctx, 'list_pages', p.source_ids));
     // #4352 remediation: untrusted listing never enumerates
     // `visibility: private` pages (slugs + titles are the leak surface here).
     // Composes with the #4400 per-call source_id and the v0.34.1 grant scope
@@ -1347,16 +632,28 @@ const list_pages: Operation = {
     // list and never learns rows were dropped, and with the default
     // updated_desc sort the dropped rows are always the OLDEST, i.e. exactly
     // the pages such consumers exist to find.
-    const rows = await ctx.engine.listPages({
+    const rows = scope.sourceIds?.length === 0 ? [] : await ctx.engine.listPages({
       type: p.type as any,
-      tag: p.tag as string,
+      tag: typeof p.tag === 'string' && ctx.remote !== false ? unquoteAnyTranscriptText(p.tag) : p.tag as string,
       limit: limit + 1,
       offset,
       includeDeleted: (p.include_deleted as boolean) === true,
-      updated_after: typeof p.updated_after === 'string' ? p.updated_after : undefined,
+      updated_after: updatedAfterKeyset ? undefined : updatedAfter,
+      updatedAfterKeyset,
       sort,
       excludePrivate,
+      listColumnsOnly: true,
+      where: whereOpParam(ctx, 'list_pages', p.where),
+      ...(typeof p.slug_prefix === 'string' && p.slug_prefix ? { slugPrefix: p.slug_prefix, ...alsoPrefixes('slugPrefixAlso', p.slug_prefix) } : {}),
       ...scope,
+    }).catch((e: unknown) => {
+      // #6103: an updated_after the database cannot parse is the caller's input, not a server fault.
+      if (updatedAfter === undefined || !isDatetimeInputError(e)) throw e;
+      throw invalidParam(ctx, 'list_pages', 'updated_after', 'list_pages: updated_after is not a date or timestamp the database can read.', {
+        def: list_pages.params.updated_after, example: '2026-08-11T00:00:00Z',
+        fix: readFix('Lists pages updated after a well-formed ISO timestamp.', { argv: ['gbrain', 'list', '--updated-after', '2026-08-11T00:00:00Z', '--limit', '1'],
+          mcp: { tool: 'list_pages', arguments: { updated_after: '2026-08-11T00:00:00Z', limit: 1 } } }),
+      });
     });
     const truncated = rows.length > limit;
     const pages = truncated ? rows.slice(0, limit) : rows;
@@ -1371,9 +668,20 @@ const list_pages: Operation = {
     if (truncated && isLocal && (requestedLimit === undefined || requestedLimit > limit)) {
       console.error(
         `[list_pages] output truncated at ${limit} rows (default 50). ` +
-        `Pass an explicit limit, page through with sort=updated_asc + ` +
-        `updated_after=<last row's updated_at>, or narrow with type/tag.`,
+        `Pass an explicit limit, page through with ` +
+        `updated_after=<last row's updated_at_iso> + ` +
+        `updated_after_slug=<last row's slug>, or narrow with type/tag.`,
       );
+    }
+    // MCP callers see neither that notice nor the clamp warning (server log):
+    // `_meta.pagination` carries the data, the listing_truncated notice tells the model.
+    const pagination = listPagesPagination({ truncated, limit, requestedLimit, offset, sort, last: pages[pages.length - 1] });
+    ctx.emitResponseMeta?.('pagination', pagination);
+    const truncatedNotice = isLocal ? null : listingTruncatedNotice(pagination, p);
+    if (truncatedNotice) ctx.emitNotice?.(truncatedNotice);
+    if (pages.length === 0 && typeof p.type === 'string' && p.type) {
+      const notice = unusedTypeNotice(p.type, await (await import('./stats-by.ts')).visiblePageTypes(ctx, scope).catch(() => null));
+      if (notice) ctx.emitNotice?.(notice);
     }
     return pages.map(pg => ({
       slug: pg.slug,
@@ -1381,10 +689,11 @@ const list_pages: Operation = {
       type: pg.type,
       title: pg.title,
       updated_at: pg.updated_at,
+      updated_at_iso: pg.updated_at_iso,
       ...(pg.deleted_at ? { deleted_at: pg.deleted_at } : {}),
     }));
   },
-  scope: 'read',
+  scope: 'read', mutating: false,
   cliHints: { name: 'list' },
 };
 
@@ -1405,11 +714,16 @@ const list_pages: Operation = {
  */
 const capture: Operation = {
   name: 'capture',
+  idempotent: true,
+  outputRedaction: 'no_stored_text',
   description: CAPTURE_DESCRIPTION,
   params: {
-    content: { type: 'string', required: true, description: 'Markdown or plain text to capture. File paths are NOT accepted over MCP — read the file yourself and pass its content (the CLI --file lane is local-only).' },
-    slug: { type: 'string', required: false, description: "Target slug. Default: inbox/YYYY-MM-DD-<sha8-of-content> (stable per content — recapturing identical text hits the same slug); type diary/event routes under life/. Fenced clients: the default lands under your first bound prefix." },
-    type: { type: 'string', required: false, description: "Page type for the stamped frontmatter. Omitted: the content's frontmatter `type:` when present, else 'note'. An explicit type (this param or a frontmatter `type:`) must be declared by the active schema pack; undeclared types are rejected before writing, naming the declared vocabulary." },
+    ...AGENT_CONTENT_PARAMS, expected_revision: { ...AGENT_CONTENT_PARAMS.expected_revision, fullSurfaceOnly: true }, force: { ...AGENT_CONTENT_PARAMS.force, fullSurfaceOnly: true },
+    ...CAPTURE_EVENT_PARAMS, ...CAPTURE_CLI_PROVENANCE_PARAMS,
+    content: { type: 'string', required: true, description: 'Markdown or text (not a file path).' },
+    local_file: { type: 'string', description: 'Local CLI only.', required: false, fullSurfaceOnly: true },
+    slug: { type: 'string', required: false, description: 'Default inbox/<date>-<hash>.' },
+    type: { type: 'string', required: false, description: 'Page type (default note).' },
   },
   scope: 'write',
   mutating: true,
@@ -1418,80 +732,18 @@ const capture: Operation = {
   // hidden hint per the advisor pattern.
   cliHints: { name: 'capture', hidden: true },
   handler: async (ctx, p) => {
-    const {
-      detectBinaryNullByte, normalizeForHash, mergeCaptureFrontmatter,
-      defaultSlug, explicitCaptureType,
-    } = await import('../capture-content.ts');
-    const { computeContentHash } = await import('../ingestion/types.ts');
-    const content = p.content as string;
-    const nulAt = detectBinaryNullByte(Buffer.from(content, 'utf8'));
-    if (nulAt !== -1) {
-      throw new OperationError('invalid_params',
-        `content contains a NUL byte at offset ${nulAt} — binary payloads are refused.`,
-        'Capture takes text/markdown; upload binaries through the files lane on the host.');
-    }
-    const normalized = normalizeForHash(content);
-    if (normalized.length === 0) {
-      throw new OperationError('invalid_params', 'Refusing to capture empty content.');
-    }
-    // #4655: fail-loud rejection of an EXPLICIT undeclared page type (the
-    // `type` param or a frontmatter `type:` in the content) BEFORE writing,
-    // naming the declared vocabulary so agents can self-correct. Best-effort:
-    // no resolvable pack → no check; the default-'note' path is never checked.
-    // The validated explicit type IS the effective type (else 'note') for both
-    // the default slug and the merge below — approved as X, stored as X.
-    const explicitType = explicitCaptureType(content, typeof p.type === 'string' && p.type.length > 0 ? p.type : undefined);
-    if (explicitType) {
-      const { loadActivePackForWriteVocabulary, packDeclaresPageType, undeclaredPageTypeMessage, undeclaredPageTypeSuggestion } =
-        await import('../schema-pack/write-vocabulary.ts');
-      const activePack = await loadActivePackForWriteVocabulary(ctx);
-      if (activePack && !packDeclaresPageType(activePack, explicitType)) {
-        throw new OperationError(
-          'invalid_params',
-          undeclaredPageTypeMessage(explicitType, activePack, 'capture'),
-          undeclaredPageTypeSuggestion(activePack),
-        );
+    const { pageMutationSource, submitPageMutation } = await pageMutations();
+    const sourceId = pageMutationSource(ctx, p, 'capture');
+    if (ctx.dryRun) {
+      if (typeof p.slug === 'string') {
+        validatePageSlug(p.slug);
+        enforceClientSlugFence(ctx, p.slug, 'capture');
+        enforceSubagentSlugFence(ctx, p.slug, 'capture');
+        await suffixedSlugDryRun(ctx, sourceId, p.slug, 'capture');
       }
+      return { dry_run: true, action: 'capture', slug: p.slug };
     }
-    const type = explicitType ?? 'note';
-    let slug = typeof p.slug === 'string' && p.slug.length > 0 ? p.slug : undefined;
-    if (slug) {
-      // Defense-in-depth on the caller-supplied slug (matches the takes ops);
-      // put_page validates again, but reject a malformed slug before we build
-      // provenance frontmatter around it.
-      validatePageSlug(slug);
-    } else {
-      slug = defaultSlug(normalized, new Date(), type);
-      // [EV7] A slug-bound client would 403 on the inbox/ default via the
-      // inherited slug fence — the zero-config path must work for exactly
-      // that audience, so the ENTIRE default slug (type prefix included —
-      // diary/event prefixes are two segments) nests under the FIRST bound
-      // prefix. Normalize a stored `<prefix>/*` glob (submit_agent binding
-      // grammar) to `<prefix>/` first so the nested slug never carries a
-      // literal `*` segment.
-      const bound = ctx.auth?.boundSlugPrefixes;
-      if (bound && bound.length > 0) {
-        const base = normalizeSlugPrefix(bound[0]);
-        const prefix = base.endsWith('/') ? base : `${base}/`;
-        slug = `${prefix}${slug}`;
-      }
-    }
-    // Remote MCP captures record `capture-mcp` provenance; local CLI callers
-    // (ctx.remote === false) keep the neutral 'capture-cli' default.
-    const capturedVia = ctx.remote !== false ? 'capture-mcp' : undefined;
-    const fullContent = mergeCaptureFrontmatter(content, { type, capturedVia });
-    if (ctx.dryRun) return { dry_run: true, action: 'capture', slug };
-    // Delegate with the SAME ctx (the runCapture local-path precedent) —
-    // put_page enforces the slug fence, validates the slug, dedupes, and
-    // server-stamps provenance for remote callers.
-    const result = await put_page.handler(ctx, { slug, content: fullContent }) as Record<string, unknown>;
-    return {
-      ...result,
-      slug,
-      channel: 'capture',
-      content_hash: computeContentHash(normalized),
-      dedupe: 'identical normalized content produces the same default slug and hash',
-    };
+    return submitPageMutation(ctx, { operation: 'capture', params: p });
   },
 };
 

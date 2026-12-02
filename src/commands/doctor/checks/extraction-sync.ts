@@ -10,11 +10,14 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import { probeSourceGitState } from '../../../core/git-head.ts';
 // v0.41.32.0: remote staleness reads the stored newest_content_at column via
 // this pure comparator (no git subprocess on the HTTP MCP doctor path).
-import { lagFromContentMs, resolveStalenessCeilingSeconds } from '../../../core/source-health.ts';
-import { resolveEnvNumber, resolveHoursEnv, warnOnceForEnv } from '../../../core/env-number.ts';
-import { CHUNKER_VERSION } from '../../../core/chunkers/code.ts';
-import { LINK_EXTRACTOR_VERSION_TS } from '../../../core/link-extraction.ts';
-import { isUndefinedColumnError } from '../../../core/utils.ts';
+import { lagFromContentMs, loadSyncFreshnessSources, resolveStalenessCeilingSeconds } from '../../../core/source-health.ts';
+import { resolveHoursEnv } from '../../../core/env-number.ts';
+import { chunkerStamp } from '../../../core/chunkers/code.ts';
+import { smallBrainBacklogNote } from '../../../core/link-extraction-watermark.ts';
+import { extractionLagVerdict, extractionRoutes, heldExtractionReport, readExtractionLag } from '../../../core/extraction-lag.ts';
+import { isMissingSchemaObject } from '../../../core/utils.ts';
+import { ATOM_PROVENANCE_CTE, unchangedBodyAtoms } from './atom-body-recheck.ts';
+import { countRetirableStaleAtoms } from '../../../core/repair/stale-atoms.ts';
 import {
   loadStorageConfig,
   effectiveDbOnlyDirs,
@@ -22,25 +25,30 @@ import {
   findDbOnlyCollisions,
 } from '../../../core/storage-config.ts';
 import { slugifyPath, slugifyCodePath, isCodeFilePath } from '../../../core/sync.ts';
-import { resolveSourceLocalFilePath } from '../../../core/markdown.ts';
+import { resolveSourceLocalFilePath, sourceGitScope } from '../../../core/markdown.ts';
+import { scannerSlugRootMode } from '../../../core/write-through.ts';
 import { unverifiedExtractionFragment } from '../../../core/extraction-review.ts';
+import { quarantineFilterFragment } from '../../../core/quarantine.ts';
+import { persistenceEnabledForHealth } from '../../../core/persistence/ownership.ts';
+import { upstreamFreshness } from '../../../core/sync-upstream.ts';
+import { syncContentDirectory } from '../../../core/sync-applicability.ts';
 import type { Check } from '../../doctor.ts';
+import { isOwnedContentSchemaMissing, ownedContentFreshness } from '../../../core/shared-skills/content-freshness.ts';
+import { readOnlyCatalogPackSourceIds } from '../../../core/shared-skills/adopted-packs.ts';
+import { connectorAuthorities } from '../../../core/persistence/connector-authority.ts';
+import { parseSourceConfig } from '../../../core/sources-load.ts';
+import { checkError } from '../check-fix.ts';
+import { checkpointMovedFix, firstSyncRunning, noSuccessfulSync, receiptContentDirectory, stoppedConnectorIssues, type SyncOutcomeEntry } from '../sync-outcome.ts';
+import { haltReasonsWithUnknown, readRecordedHaltReasons7d, topHaltReason } from '../../../core/extract/rollup-writer.ts';
 
-/** Local aliases; the shared warn-once memo lives in core so it can't fork per module. */
-const _resolveEnvNumber = resolveEnvNumber;
+/** Local alias; the shared warn-once memo lives in core so it can't fork per module. */
 const _resolveSyncFreshnessHours = resolveHoursEnv;
 
 /**
- * v0.42.7 (#1696): single source of truth for the extraction-lag warn
- * threshold (percent). Both the `links_extraction_lag` doctor check AND the
- * end-of-sync nudge (`sync.ts:maybeExtractionNudge`) resolve through this +
- * `_resolveEnvNumber` so "the nudge fires iff doctor would warn" can't drift.
+ * The extraction-lag threshold and vacuous-skip floor live with the shared read and verdict
+ * (core/extraction-lag.ts), so "the sync nudge fires iff doctor would warn" can't drift.
  */
-export const EXTRACTION_LAG_WARN_PCT_DEFAULT = 20;
-/** Min non-deleted page count below which extraction-lag is vacuous-skipped
- *  (unless an explicit --source scope is set). Shared by doctor + the sync
- *  nudge (D6/C4) so their skip predicates match exactly. */
-export const EXTRACTION_LAG_MIN_PAGES = 100;
+export { EXTRACTION_LAG_WARN_PCT_DEFAULT, EXTRACTION_LAG_MIN_PAGES } from '../../../core/extraction-lag.ts';
 
 /**
  * Sync freshness check (v0.32.4) — verify that sources with local_path have
@@ -84,74 +92,63 @@ export const EXTRACTION_LAG_MIN_PAGES = 100;
  * would break a CI/cron pipeline gating on `gbrain doctor`.
  *
  * Vacuous-skip on tiny brains (<100 pages, no --source) like orphan_ratio.
- * Pre-v112 brains (column missing) degrade to OK via isUndefinedColumnError.
+ * Pre-v112 brains (links_extracted_at missing) degrade to OK; any other missing
+ * column is a real failure.
  * Strictly SQL — no filesystem/git access — so it's safe to wire into the
  * thin-client doctorReportRemote path (CDX-5 trust boundary).
  *
  * `opts.sourceId` scopes both the denominator and the stale count to one
  * source (the explicit-only `--source` parse, like orphan_ratio).
+ * GBRA-130 A-1: held pages (`heldExtractionReport`) are counted apart and warn on any brain size.
  */
 export async function checkLinksExtractionLag(
   engine: BrainEngine,
-  opts?: { sourceId?: string },
+  opts?: { sourceId?: string; remote?: boolean },
 ): Promise<Check> {
   const name = 'links_extraction_lag';
   const sourceId = opts?.sourceId;
-  const fix = "Run: gbrain extract --stale";
   try {
-    const totalRows = await engine.executeRaw<{ count: number }>(
-      sourceId
-        ? `SELECT count(*)::int AS count FROM pages WHERE deleted_at IS NULL AND source_id = $1`
-        : `SELECT count(*)::int AS count FROM pages WHERE deleted_at IS NULL`,
-      sourceId ? [sourceId] : [],
-    );
-    const total = Number(totalRows[0]?.count ?? 0);
+    // #6803 (D1): one statement and one verdict shared with the sync nudge; attendance-blocked pages (#5761: stale
+    // only by an unresolved attendee, `extract --stale` cannot clear them) are reported apart from lag.
+    const lag = await readExtractionLag(engine, { sourceId });
+    const { total, actionable: stale, attendance_blocked: attendanceBlocked, held = 0 } = lag;
     if (total === 0) {
       return { name, status: 'ok', message: 'Extraction lag not applicable (no pages)' };
     }
-    // Vacuous-skip tiny brains unless explicitly source-scoped. Shared floor
-    // const so the sync nudge (D6/C4) skips on the exact same predicate.
-    if (total < EXTRACTION_LAG_MIN_PAGES && !sourceId) {
-      return { name, status: 'ok', message: `Extraction lag not applicable (${total} pages — too few to assess)` };
+    const verdict = extractionLagVerdict(lag, sourceId);
+    const { note: heldNote, fix: heldFix } = await heldExtractionReport(engine, held, sourceId);
+    if (verdict.skipped && heldFix) {
+      return { name, status: 'warn', message: `Extraction lag not graded (${total} pages, too few to assess)${heldNote}`, details: { total, stale, held, source_id: sourceId ?? null }, fix: heldFix };
     }
-
-    const stale = await engine.countStalePagesForExtraction({ sourceId, versionTs: LINK_EXTRACTOR_VERSION_TS });
-    const pct = (stale / total) * 100;
-    const pctStr = pct.toFixed(0);
+    if (verdict.skipped) {
+      return { name, status: 'ok', message: `Extraction lag not applicable (${total} pages — too few to assess)${await smallBrainBacklogNote(engine)}` };
+    }
+    const pctStr = verdict.pct.toFixed(0);
     const scope = sourceId ? ` in source '${sourceId}'` : '';
-
-    const warnPct = _resolveEnvNumber('GBRAIN_EXTRACTION_LAG_WARN_PCT', EXTRACTION_LAG_WARN_PCT_DEFAULT, { unit: '%' });
-    // Fail threshold is DISABLED unless explicitly set (warn-only default). A
-    // bare unset env var → no hard-fail; invalid value → warn-once + disabled.
-    let failPct: number | undefined;
-    const failRaw = process.env.GBRAIN_EXTRACTION_LAG_FAIL_PCT;
-    if (failRaw !== undefined && failRaw !== '') {
-      const n = Number(failRaw);
-      if (Number.isFinite(n) && n > 0) {
-        failPct = n;
-      } else {
-        warnOnceForEnv(
-          'GBRAIN_EXTRACTION_LAG_FAIL_PCT',
-          `[gbrain] Ignoring invalid GBRAIN_EXTRACTION_LAG_FAIL_PCT=${failRaw}; hard-fail stays disabled.`,
-        );
-      }
+    const blockedNote = attendanceBlocked
+      ? `. ${attendanceBlocked} more page(s) wait on unresolved attendees; the next extraction clears each once its attendee's person page exists in the meeting's source (docs/guides/attendance-evidence.md)`
+      : '';
+    const mentionNote = lag.mention_due ? `; ${lag.mention_due} page(s) await the mention pass (last pass: ${lag.mention_last_pass_at ?? 'never'})` : '';
+    const details: Record<string, unknown> = { total, stale, attendance_blocked: attendanceBlocked, held, pct: Number(pctStr), warn_pct: verdict.warn_pct, fail_pct: verdict.fail_pct,
+      source_id: sourceId ?? null, mention_due: lag.mention_due, mention_last_pass_at: lag.mention_last_pass_at };
+    if (verdict.status === 'ok') {
+      return { name, status: held ? 'warn' : 'ok', message: `Extraction current: ${stale}/${total} pages (${pctStr}%) stale${scope}${mentionNote}${blockedNote}${heldNote}`, details,
+        ...(heldFix ? { fix: heldFix } : {}) };
     }
-
-    const details = { total, stale, pct: Number(pctStr), warn_pct: warnPct, fail_pct: failPct ?? null, source_id: sourceId ?? null };
-    if (failPct !== undefined && pct > failPct) {
-      return { name, status: 'fail', message: `${stale}/${total} pages (${pctStr}%)${scope} need link/timeline extraction (> ${failPct}% fail threshold). ${fix}`, details };
-    }
-    if (pct > warnPct) {
-      return { name, status: 'warn', message: `${stale}/${total} pages (${pctStr}%)${scope} have un-extracted edges. ${fix}`, details };
-    }
-    return { name, status: 'ok', message: `Extraction current: ${stale}/${total} pages (${pctStr}%) stale${scope}`, details };
+    const { fix, decision, routes } = extractionRoutes(lag, { sourceId, remote: opts?.remote });
+    details.routes = routes;
+    details.decision = decision;
+    const fixText = `Run: ${routes.map(route => `${route.argv.join(' ')} (${route.label})`).join(', or ')}`;
+    const what = verdict.status === 'fail' ? `need link/timeline extraction (> ${verdict.fail_pct}% fail threshold)` : 'have un-extracted edges';
+    if (heldFix) details.held_fix = heldFix;
+    return { name, status: verdict.status, message: `${stale}/${total} pages (${pctStr}%)${scope} ${what}${mentionNote}. ${fixText}${blockedNote}${heldNote}`, details, fix };
   } catch (e) {
     // Pre-v112 brain: links_extracted_at column doesn't exist yet. Graceful OK
     // (migration/bootstrap adds it; nothing to assess until then).
-    if (isUndefinedColumnError(e, 'links_extracted_at')) {
+    if (isMissingSchemaObject(e, 'column', 'links_extracted_at')) {
       return { name, status: 'ok', message: 'links_extracted_at not present (pre-v112 brain)' };
     }
-    return { name, status: 'warn', message: `Could not check links_extraction_lag: ${(e as Error).message}` };
+    return checkError(name, 'check links_extraction_lag', e);
   }
 }
 
@@ -197,7 +194,7 @@ export async function checkUnverifiedExtractions(
       details: { count: n, days, source_id: sourceId ?? null },
     };
   } catch (e) {
-    return { name, status: 'warn', message: `Could not check unverified_extractions: ${(e as Error).message}` };
+    return checkError(name, 'check unverified_extractions', e);
   }
 }
 
@@ -213,7 +210,6 @@ export async function checkUnverifiedExtractions(
  */
 export async function checkContentHashDuplicates(engine: BrainEngine): Promise<Check> {
   const name = 'content_hash_duplicates';
-  const fix = 'Fix: gbrain pages delete <bare-slug> for each pair, then gbrain pages purge-deleted --older-than 0';
   try {
     // #3946: no shape predicates — EVERY same-source duplicate-content group
     // surfaces (HAVING count(*) > 1 alone). Classification happens at render:
@@ -229,16 +225,18 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
         WHERE deleted_at IS NULL AND content_hash IS NOT NULL AND content_hash <> ''
         GROUP BY source_id, content_hash
        HAVING count(*) > 1
-        LIMIT 50`,
+        LIMIT 51`,
     );
+    const capped = rows.length > 50, atLeast = capped ? 'At least ' : ''; // #7145: a 51st group makes the counts floors
     if (rows.length === 0) {
       return { name, status: 'ok', message: 'No same-source content-hash duplicate groups' };
     }
     let pairCount = 0;
+    const pairSources = new Set<string>();
     const samples: string[] = [];
     let otherGroupCount = 0;
     const otherSamples: string[] = [];
-    for (const r of rows) {
+    for (const r of rows.slice(0, 50)) {
       const slugs = String(r.slugs).split('|');
       const bare = slugs.filter(s => !s.includes('/'));
       const prefixed = slugs.filter(s => s.includes('/'));
@@ -246,6 +244,7 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
         for (const b of bare) {
           const twin = prefixed.find(p => p.endsWith('/' + b)) ?? prefixed[0];
           pairCount++;
+          pairSources.add(r.source_id);
           if (samples.length < 5) samples.push(`${b} <-> ${twin}`);
         }
       } else {
@@ -255,15 +254,21 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
     }
     const parts: string[] = [];
     if (pairCount > 0) {
+      // `gbrain delete` soft-deletes in the active source, so the command pins
+      // the pairs' source; --force because page writes are revisioned and a
+      // delete naming neither --force nor --expected-revision is refused.
+      const source = pairSources.size === 1 ? [...pairSources][0] : '<source-id>';
+      const sourceNote = pairSources.size === 1 ? '' : ` (pairs span sources ${[...pairSources].sort().join(', ')}; run it once per pair with that pair's source)`;
+      const fix = `Fix: GBRAIN_SOURCE=${source} gbrain delete <bare-slug> --force for each pair${sourceNote}.`;
       parts.push(
-        `${pairCount} content-hash duplicate pair(s) detected (same content, differing slug forms — ` +
+        `${atLeast}${pairCount} content-hash duplicate pair(s) detected (same content, differing slug forms — ` +
         `usually an import run from the wrong root, which drops the path prefix). ` +
         `Sample: ${samples.join('; ')}. ${fix}`,
       );
     }
     if (otherGroupCount > 0) {
       parts.push(
-        `${otherGroupCount} duplicate-content group(s) with distinct slugs (no bare/nested wrong-root shape). ` +
+        `${atLeast}${otherGroupCount} duplicate-content group(s) with distinct slugs (no bare/nested wrong-root shape). ` +
         `Sample: ${otherSamples.join('; ')}. Review which slug is canonical and consolidate manually — ` +
         `no automatic delete hint (either copy may be the one links point at).`,
       );
@@ -271,17 +276,17 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
     return {
       name,
       status: 'warn',
-      message: parts.join(' '),
+      message: parts.join(' ') + (capped ? ' Only the first 50 duplicate groups were read (no setting); fix these and rerun to see the rest.' : ''),
       details: {
         pair_count: pairCount,
-        hash_groups: rows.length,
+        hash_groups: Math.min(rows.length, 50), exact: !capped, ...(capped ? { limit: 50 } : {}),
         sample_pairs: samples,
         distinct_slug_group_count: otherGroupCount,
         sample_distinct_slug_groups: otherSamples,
       },
     };
   } catch (e) {
-    return { name, status: 'warn', message: `Could not check content-hash duplicates: ${(e as Error).message}` };
+    return checkError(name, 'check content-hash duplicates', e);
   }
 }
 
@@ -317,13 +322,13 @@ export async function checkCodeChunkMetadata(engine: BrainEngine): Promise<Check
       message:
         `${chunks} chunk(s) on ${pages} code page(s) have no symbol metadata ` +
         `(symbol_name and language both NULL) — code-def/code-refs and ` +
-        `--lang/--symbol-kind filters miss them. A plain sync/reindex skips ` +
-        `unchanged pages via the content_hash short-circuit. ` +
-        `Fix: gbrain reindex-code --force`,
+        `--lang/--symbol-kind filters miss them. A plain sync/reindex may skip ` +
+        `already-current text projections. ` +
+        `Fix: gbrain reindex-code --force --no-embed`,
       details: { chunks_missing_metadata: chunks, pages_affected: pages },
     };
   } catch (e) {
-    return { name, status: 'warn', message: `Could not check code chunk metadata: ${(e as Error).message}` };
+    return checkError(name, 'check code chunk metadata', e);
   }
 }
 
@@ -372,19 +377,22 @@ export async function checkUndeclaredDbOnlyPages(engine: BrainEngine): Promise<C
   try {
     // #3880: archived sources are out of scope for filesystem audits (v34
     // legacy fallback, house style per pickSoleNonDefaultSource).
-    let sources: Array<{ id: string; local_path: string | null }>;
+    let sources: Array<{ id: string; local_path: string | null; config: unknown }>;
     try {
-      sources = await engine.executeRaw<{ id: string; local_path: string | null }>(
-        `SELECT id, local_path FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE`,
+      sources = await engine.executeRaw<{ id: string; local_path: string | null; config: unknown }>(
+        `SELECT id, local_path, config FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE`,
       );
     } catch {
-      sources = await engine.executeRaw<{ id: string; local_path: string | null }>(
-        `SELECT id, local_path FROM sources WHERE local_path IS NOT NULL`,
+      sources = await engine.executeRaw<{ id: string; local_path: string | null; config: unknown }>(
+        `SELECT id, local_path, config FROM sources WHERE local_path IS NOT NULL`,
       );
     }
-    const checkable = sources.filter(s => s.local_path && existsSync(s.local_path));
+    const authorities = await connectorAuthorities(engine, sources.map(s => ({ id: s.id, kind: parseSourceConfig(s.config).kind })));
+    const connectorDb = new Set([...authorities].filter(([, a]) => a === 'connector_database').map(([id]) => id));
+    const connectorNote = connectorDb.size > 0 ? ` ${connectorDb.size} API connector source(s) skipped: connector_database pages are DB-only by design (recover them with gbrain sync --source <id> --full).` : '';
+    const checkable = sources.filter(s => s.local_path && existsSync(s.local_path) && !connectorDb.has(s.id));
     if (checkable.length === 0) {
-      return { name, status: 'ok', message: 'Not applicable (no sources with a local repo path on this host)' };
+      return { name, status: 'ok', message: `Not applicable (no sources with a local repo path on this host).${connectorNote}` };
     }
     let total = 0;
     const samples: string[] = [];
@@ -409,10 +417,12 @@ export async function checkUndeclaredDbOnlyPages(engine: BrainEngine): Promise<C
       );
       if (rows.length === 0) continue;
       let backedWithoutSourcePath: Set<string> | null = null;
+      const mode = await scannerSlugRootMode(engine, src.id, src.local_path!);
+      const gitScope = sourceGitScope(src.local_path!);
       for (const { slug, source_path: sourcePath } of rows) {
         if (dbOnlyDirs.some(dir => slug.startsWith(dir))) continue;
         if (sourcePath) {
-          const filePath = resolveSourceLocalFilePath(src.local_path!, sourcePath);
+          const filePath = resolveSourceLocalFilePath(src.local_path!, sourcePath, slug, mode, gitScope);
           if (filePath && existsSync(filePath)) continue;
         } else {
           backedWithoutSourcePath ??= collectMarkdownSlugs(src.local_path!);
@@ -427,17 +437,17 @@ export async function checkUndeclaredDbOnlyPages(engine: BrainEngine): Promise<C
       return {
         name,
         status: 'ok',
-        message: `Every DB page is file-backed or under a declared/default db_only path (derive-phase defaults: ${DERIVE_PHASE_DB_ONLY_DEFAULTS.join(' ')})`,
+        message: `Every DB page is file-backed or under a declared/default db_only path (derive-phase defaults: ${DERIVE_PHASE_DB_ONLY_DEFAULTS.join(' ')}).${connectorNote}`,
       };
     }
     return {
       name,
       status: 'warn',
-      message: `${total} DB page(s) have no backing file and sit outside every declared/default db_only path — invisible to file-lane backup/recovery. Sample: ${samples.join('; ')}. Fix: restore or export the files, or declare their prefixes under storage.db_only in gbrain.yml (derive-phase defaults already cover: ${DERIVE_PHASE_DB_ONLY_DEFAULTS.join(' ')})`,
+      message: `${total} DB page(s) have no backing file and sit outside every declared/default db_only path — invisible to file-lane backup/recovery. Sample: ${samples.join('; ')}. Fix: restore or export the files, or declare their prefixes under storage.db_only in gbrain.yml (derive-phase defaults already cover: ${DERIVE_PHASE_DB_ONLY_DEFAULTS.join(' ')})${connectorNote}`,
       details: { total, per_source: perSource, sample_slugs: samples },
     };
   } catch (e) {
-    return { name, status: 'warn', message: `Could not check undeclared db-only pages: ${(e as Error).message}` };
+    return checkError(name, 'check undeclared db-only pages', e);
   }
 }
 
@@ -500,7 +510,7 @@ export async function checkDbOnlyCollectorCollision(
       details: { collisions: hits },
     };
   } catch (e) {
-    return { name, status: 'warn', message: `Could not check collector/db_only collisions: ${(e as Error).message}` };
+    return checkError(name, 'check collector/db_only collisions', e);
   }
 }
 
@@ -509,11 +519,17 @@ type ExtractAtomsBacklogCounter = (engine: BrainEngine, sourceId?: string) => Pr
 async function countExtractAtomsBacklogBySource(
   engine: BrainEngine,
   countBacklog: ExtractAtomsBacklogCounter,
+  sourceIds?: string[],
 ): Promise<Array<{ source_id: string; backlog: number }> | null> {
   try {
-    const sources = await engine.executeRaw<{ source_id: string }>(
-      `SELECT DISTINCT source_id FROM pages WHERE deleted_at IS NULL ORDER BY source_id`,
-    );
+    // Source isolation: a scoped caller (remote run_doctor with a source
+    // grant) only ever sees its own ids — the brain-wide roster is for the
+    // unscoped local/host path.
+    const sources = sourceIds
+      ? [...sourceIds].sort().map((source_id) => ({ source_id }))
+      : await engine.executeRaw<{ source_id: string }>(
+        `SELECT DISTINCT source_id FROM pages WHERE deleted_at IS NULL ORDER BY source_id`,
+      );
     const rows: Array<{ source_id: string; backlog: number }> = [];
     for (const src of sources) {
       const backlog = await countBacklog(engine, src.source_id);
@@ -524,6 +540,22 @@ async function countExtractAtomsBacklogBySource(
   } catch {
     return null;
   }
+}
+
+/** Total backlog: brain-wide when unscoped, else the sum over the granted ids. */
+async function countExtractAtomsBacklogScoped(
+  engine: BrainEngine,
+  countBacklog: ExtractAtomsBacklogCounter,
+  sourceIds?: string[],
+): Promise<number | null> {
+  if (!sourceIds) return countBacklog(engine);
+  let total = 0;
+  for (const id of sourceIds) {
+    const n = await countBacklog(engine, id);
+    if (n === null) return null;
+    total += n;
+  }
+  return total;
 }
 
 function buildExtractAtomsDrainCommand(
@@ -632,22 +664,31 @@ async function brainShapeCanCarryCycleStamps(engine: BrainEngine): Promise<boole
  * at runtime; this counts DB pages only — labeled in details. No
  * synthesize_concepts sibling this wave (Codex #12: that phase is a stub with
  * no real eligibility predicate; a check would be a fake signal).
+ * #9888: pages of a source with `extract_atoms` off are not backlog; the check names them apart (cycle/source-atom-policy.ts).
  */
-export async function computeExtractAtomsBacklogCheck(
+export async function computeExtractAtomsBacklogCheck(engine: BrainEngine, opts: { sourceIds?: string[] } = {}): Promise<Check> {
+  return (await import('../../../core/cycle/source-atom-policy.ts')).withSourcePolicyNote(engine, await extractAtomsBacklogCheck(engine, opts), opts.sourceIds);
+}
+
+async function extractAtomsBacklogCheck(
   engine: BrainEngine,
+  opts: { sourceIds?: string[] },
 ): Promise<Check> {
   const name = 'extract_atoms_backlog';
   const approx = 'page backlog only; transcript corpus not counted';
   try {
     const { countExtractAtomsBacklog } = await import('../../../core/cycle/extract-atoms.ts');
-    const backlog = await countExtractAtomsBacklog(engine); // brain-wide
+    // undefined = brain-wide (local doctor); an array = the remote caller's
+    // source grant — counts, roster and drain hints all stay inside it.
+    const backlog = await countExtractAtomsBacklogScoped(engine, countExtractAtomsBacklog, opts.sourceIds);
     if (backlog === null) {
       return { name, status: 'warn', message: 'backlog query failed (could not count eligible pages)' };
     }
 
-    const { packDeclaresPhase } = await import('../../../core/cycle.ts');
-    let declared = false;
-    try { declared = await packDeclaresPhase(engine, 'extract_atoms'); } catch { declared = false; }
+    const { resolvePackPhaseGate } = await import('../../../core/cycle.ts');
+    const { extractAtomsPhaseStaleWarning } = await import('../../../core/cycle/extract-atoms-stamp.ts');
+    const gate = await resolvePackPhaseGate(engine, 'extract_atoms').catch(() => ({ declared: false, consent_required: false }));
+    const declared = gate.declared && !gate.consent_required;
 
     if (backlog === 0) {
       return {
@@ -660,8 +701,8 @@ export async function computeExtractAtomsBacklogCheck(
     // The incident: pack does NOT run the phase but a real backlog exists →
     // it will grow forever without a signal. WARN with the drain command.
     if (!declared && backlog > 10) {
-      const backlogBySource = await countExtractAtomsBacklogBySource(engine, countExtractAtomsBacklog);
-      const fix = buildExtractAtomsBacklogFixHint(backlogBySource);
+      const backlogBySource = await countExtractAtomsBacklogBySource(engine, countExtractAtomsBacklog, opts.sourceIds);
+      const fix = gate.consent_required ? 'gbrain config set cycle.extract_atoms.enabled true' : buildExtractAtomsBacklogFixHint(backlogBySource);
       return {
         name, status: 'warn',
         message: `${backlog} pages eligible for atom extraction but the active pack does not run extract_atoms — backlog growing. Fix: ${fix}`,
@@ -690,7 +731,7 @@ export async function computeExtractAtomsBacklogCheck(
         };
       }
       if (evidence && (evidence.state === 'never' || evidence.state === 'stale')) {
-        const backlogBySource = await countExtractAtomsBacklogBySource(engine, countExtractAtomsBacklog);
+        const backlogBySource = await countExtractAtomsBacklogBySource(engine, countExtractAtomsBacklog, opts.sourceIds);
         const drain = buildExtractAtomsDrainCommand(backlogBySource);
         const since = evidence.state === 'never'
           ? 'no full cycle has ever completed'
@@ -712,7 +753,13 @@ export async function computeExtractAtomsBacklogCheck(
           },
         };
       }
-      // Pack runs it AND a cycle completed recently (or the backlog is small,
+      // #5028: a recent cycle does not prove THIS phase ran; check each backlog source's own stamp.
+      if (evidence && evidence.state === 'fresh') {
+        const bySource = await countExtractAtomsBacklogBySource(engine, countExtractAtomsBacklog, opts.sourceIds);
+        const phaseWarn = bySource ? await extractAtomsPhaseStaleWarning(engine, backlog, bySource, buildExtractAtomsDrainCommand, approx) : null;
+        if (phaseWarn) return { name, status: 'warn', ...phaseWarn };
+      }
+      // Pack runs it AND the phase ran recently (or the backlog is small,
       // or evidence is unreadable — fail-open). Informational.
       return {
         name, status: 'ok',
@@ -738,13 +785,20 @@ export async function computeExtractAtomsBacklogCheck(
  * The mirror of extract_atoms_backlog. That check counts pages waiting to be
  * extracted; this one counts atoms whose provenance no longer resolves.
  *
- * extract_atoms stamps `frontmatter.source_hash` with the first 16 chars of the
- * source page's content_hash, and discovery skips a page while an atom with the
- * matching hash exists. Editing the page moves its content_hash, so the atom is
- * left pointing at a hash no live page carries. Nothing reclaims those atoms:
- * re-extraction mints under a deterministic slug built from the atom TITLE, so
- * it only upserts in place when the new pass happens to produce the same title.
- * A reworded claim lands on a new slug and the old atom stays, unreferenced.
+ * Scope: PAGE-BOUND atoms only (those stamped with a `source_slug`). The page
+ * lane of extract_atoms stamps `frontmatter.source_hash` with the first 16
+ * chars of the source page's content_hash, and discovery skips a page while an
+ * atom with the matching hash exists. Editing the page moves its content_hash,
+ * so the atom is left pointing at a hash no live page carries. The transcript
+ * lane binds atoms to a FILE instead (`source_path`, no `source_slug`) and
+ * stamps sha256(raw file)[:16] — a different function over different input
+ * that can never equal a page's content_hash — so those atoms are counted
+ * separately as `slug_unbound` and excluded from the drift population (#4799
+ * named the bucket, #4806 took it out of the ratio). Nothing reclaims drifted
+ * atoms: re-extraction mints under a deterministic slug built from the atom
+ * TITLE, so it only upserts in place when the new pass happens to produce the
+ * same title. A reworded claim lands on a new slug and the old atom stays,
+ * unreferenced.
  *
  * Why this needs a signal: a drifted atom is still returned by search, still
  * carries a `source_quote`, and still reads as sourced — but its quote can no
@@ -760,7 +814,12 @@ export async function computeExtractAtomsBacklogCheck(
  * Diagnostic only. It reports and hints; it never deletes. `source_gone` and
  * `source_changed` are split because they warrant different handling and the
  * second is by far the larger group — a naive GC keyed on drift alone would
- * delete mostly-recoverable knowledge.
+ * delete mostly-recoverable knowledge. The third bucket, `slug_unbound`, holds
+ * atoms with no `source_slug` at all (transcript-origin atoms bind by
+ * `source_path`, pre-binding-era atoms by neither); their page liveness cannot
+ * be resolved by slug, so they are reported as their own informational count
+ * and never as drift, gone, or part of the WARN ratio.
+ * A source page a sync rename moved stays alive through its rename alias (#7462).
  */
 export async function computeAtomProvenanceDriftCheck(
   engine: BrainEngine,
@@ -772,7 +831,7 @@ export async function computeAtomProvenanceDriftCheck(
   const WARN_RATIO = 0.1;
   try {
     const rows = await engine.executeRaw<{
-      total: string | number; drifted: string | number;
+      total: string | number; slug_unbound: string | number; drifted: string | number;
       source_changed: string | number; source_gone: string | number;
       oldest_ext: string | null;
     }>(
@@ -783,35 +842,36 @@ export async function computeAtomProvenanceDriftCheck(
       // garbage from the min(); the age math happens in TS where Date
       // parsing can never throw (semantically-invalid dates become NaN →
       // metric omitted, verdict untouched).
-      `WITH atom AS (
-         SELECT a.source_id,
-                a.frontmatter->>'source_hash' AS sh,
-                a.frontmatter->>'source_slug' AS ss,
-                CASE WHEN a.frontmatter->>'extracted_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
-                     THEN a.frontmatter->>'extracted_at' END AS ext
-           FROM pages a
-          WHERE a.type = 'atom'
-            AND a.deleted_at IS NULL
-            AND a.frontmatter->>'source_hash' IS NOT NULL
-            -- in-flight marker written before the extraction commits
-            AND a.frontmatter->>'source_hash' NOT LIKE 'pending:%'
+      `WITH ${ATOM_PROVENANCE_CTE},
+       -- Lookup sets are built ONCE and joined (#4937). A correlated EXISTS in
+       -- the SELECT list is not rewritten to a semi-join — Postgres re-runs it
+       -- per atom over substring(content_hash), which no index serves, so the
+       -- check went O(atoms x same-source pages) and blew health-check budgets.
+       -- DISTINCT is load-bearing: duplicate live content_hash values are a
+       -- real state and would otherwise fan one atom out into several rows.
+       live_hashes AS MATERIALIZED (
+         SELECT DISTINCT source_id, substring(content_hash from 1 for 16) AS sh
+           FROM pages WHERE deleted_at IS NULL AND content_hash IS NOT NULL
+       ), live_slugs AS MATERIALIZED (
+         SELECT DISTINCT source_id, slug FROM pages WHERE deleted_at IS NULL
        ), drift AS (
          SELECT atom.*,
-                NOT EXISTS (
-                  SELECT 1 FROM pages p
-                   WHERE p.source_id = atom.source_id AND p.deleted_at IS NULL
-                     AND substring(p.content_hash from 1 for 16) = atom.sh
-                ) AS drifted,
-                EXISTS (
-                  SELECT 1 FROM pages p
-                   WHERE p.source_id = atom.source_id AND p.deleted_at IS NULL
-                     AND p.slug = atom.ss
-                ) AS src_alive
+                -- a slug-unbound atom is never drift: its hash is over a file,
+                -- not a page, so the page probe is meaningless (#4806)
+                (atom.ss IS NOT NULL AND h.sh IS NULL) AS drifted,
+                (s.slug IS NOT NULL OR rs.slug IS NOT NULL) AS src_alive
            FROM atom
+           LEFT JOIN live_hashes h ON h.source_id = atom.source_id AND h.sh = atom.sh
+           LEFT JOIN live_slugs  s ON s.source_id = atom.source_id AND s.slug = atom.ss
+           LEFT JOIN slug_aliases r ON s.slug IS NULL AND r.source_id = atom.source_id AND r.alias_slug = atom.ss AND r.notes = 'rename'
+           LEFT JOIN live_slugs rs ON rs.source_id = r.source_id AND rs.slug = r.canonical_slug
        )
-       SELECT count(*) AS total,
+       SELECT count(*) FILTER (WHERE ss IS NOT NULL) AS total,
+              count(*) FILTER (WHERE ss IS NULL) AS slug_unbound,
               count(*) FILTER (WHERE drifted) AS drifted,
               count(*) FILTER (WHERE drifted AND src_alive) AS source_changed,
+              -- drifted implies a slug binding, so "gone" is always a binding
+              -- that failed to resolve — never a slug-unbound atom (#4799)
               count(*) FILTER (WHERE drifted AND NOT src_alive) AS source_gone,
               -- lexicographic min of ISO-shaped strings ≈ chronological min
               -- (oldest); informational only, never verdict-bearing
@@ -820,12 +880,14 @@ export async function computeAtomProvenanceDriftCheck(
       [],
     );
     const r = rows?.[0];
-    if (!r) return { name, status: 'warn', message: 'atom provenance query returned no rows' };
+    if (!r) return { name, status: 'warn', message: 'atom provenance query returned no rows', details: { health: 'unknown' } };
 
     const num = (v: string | number | null | undefined) => (v == null ? 0 : Number(v));
     const total = num(r.total);
-    const drifted = num(r.drifted);
-    const sourceChanged = num(r.source_changed);
+    const slugUnbound = num(r.slug_unbound);
+    const bodyUnchanged = num(r.source_changed) > 0 ? await unchangedBodyAtoms(engine) : 0;
+    const drifted = num(r.drifted) - bodyUnchanged;
+    const sourceChanged = num(r.source_changed) - bodyUnchanged;
     const sourceGone = num(r.source_gone);
     const oldestExtMs = r.oldest_ext ? new Date(String(r.oldest_ext)).getTime() : NaN;
     const oldestDays = Number.isFinite(oldestExtMs)
@@ -834,40 +896,47 @@ export async function computeAtomProvenanceDriftCheck(
     const ratio = total > 0 ? drifted / total : 0;
     const details = {
       total_atoms: total,
+      slug_unbound: slugUnbound,
       drifted,
       source_changed: sourceChanged,
       source_gone: sourceGone,
+      body_unchanged: bodyUnchanged,
       drift_pct: total > 0 ? Math.round(ratio * 1000) / 10 : 0,
       oldest_drifted_days: oldestDays ?? undefined,
     };
 
-    if (total === 0) return { name, status: 'ok', message: 'no atoms to check', details };
-    if (drifted === 0) return { name, status: 'ok', message: `${total} atom(s), all provenance-resolved`, details };
+    // Slug-unbound atoms cannot be page-checked; say so instead of hiding them.
+    const su = slugUnbound > 0
+      ? `; ${slugUnbound} slug-unbound atom(s) (no source_slug: transcript-minted source_path-only, or pre-binding-era) are file-bound and not page-checked`
+      : '';
+    if (total === 0) {
+      return { name, status: 'ok', message: (slugUnbound > 0 ? 'no page-bound atoms to check' : 'no atoms to check') + su, details };
+    }
+    if (drifted === 0) return { name, status: 'ok', message: `${total} atom(s), all provenance-resolved${su}`, details };
 
     if (drifted >= MIN_DRIFTED && ratio > WARN_RATIO) {
-      const fix =
-        "review before acting — most drift is an edited source, not a dead one. " +
-        "List them with: SELECT slug, frontmatter->>'source_slug' FROM pages a WHERE a.type='atom' " +
-        "AND a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=a.source_id " +
-        "AND p.deleted_at IS NULL AND substring(p.content_hash from 1 for 16)=a.frontmatter->>'source_hash')";
-      return {
-        name, status: 'warn',
-        message:
-          `${drifted}/${total} atom(s) (${details.drift_pct}%) reference a source_hash no live page carries ` +
-          `— ${sourceChanged} whose source page still exists (edited), ${sourceGone} whose source page is gone` +
-          (oldestDays != null ? `; oldest ${oldestDays}d` : '') +
-          `. These still surface in search with a source_quote that no current page contains. Fix: ${fix}`,
-        details,
-      };
+      // #8848: warn only on what gbrain repair stale-atoms can retire; an edited page not extracted again is the extract_atoms backlog.
+      const retirable = await countRetirableStaleAtoms(engine, (await engine.listAllSources({ includeArchived: true })).map(source => source.id));
+      const retirableTotal = retirable.origin_gone + retirable.origin_changed, awaiting = Math.max(0, drifted - retirableTotal);
+      const counted = { ...details, retirable: retirableTotal, retirable_gone: retirable.origin_gone, retirable_changed: retirable.origin_changed, awaiting_reextraction: awaiting };
+      const backlog = awaiting > 0 ? `; ${awaiting} belong to edited pages not extracted again yet (the extract_atoms backlog, drained by extract_atoms, not by this repair)` : '';
+      const drift = `${drifted}/${total} atom(s) (${details.drift_pct}%) reference a source_hash no live page carries — ${sourceChanged} whose source page still exists (edited), ` +
+        `${sourceGone} whose source page is gone${oldestDays != null ? `; oldest ${oldestDays}d` : ''}${su}`;
+      if (retirableTotal < MIN_DRIFTED || retirableTotal / total <= WARN_RATIO) {
+        return { name, status: 'ok', message: `${drift}. ${retirableTotal} of them can be retired now (below warn threshold)${backlog}`, details: counted };
+      }
+      return { name, status: 'warn', details: counted, message: `${drift}. ${retirableTotal} of them (${retirable.origin_gone} source gone, ${retirable.origin_changed} source edited and already re-extracted) ` +
+        `are stale and can be retired${backlog}. This compares source_hash only; it does not re-check whether ` +
+        `the atom's source_quote still appears in the page. Fix: preview them with gbrain repair stale-atoms, then apply with the --expect hash it prints` };
     }
 
     return {
       name, status: 'ok',
-      message: `${drifted}/${total} atom(s) drifted (below warn threshold)`,
+      message: `${drifted}/${total} atom(s) drifted (below warn threshold)${su}`,
       details,
     };
   } catch (err) {
-    return { name, status: 'warn', message: `atom_provenance_drift check failed: ${(err as Error).message}` };
+    return { name, status: 'warn', message: `atom_provenance_drift check failed: ${(err as Error).message}`, details: { health: 'unknown' } };
   }
 }
 
@@ -912,6 +981,7 @@ export async function computeExtractHealthCheck(
       expected_limit_count: number;
       rollup_write_failures: number;
       last_updated_at: Date | string | null;
+      last_halt_age_days: number | string | null;
     };
 
     // #4482: expected_limit_count (migration v141) counts runs that stopped
@@ -928,19 +998,21 @@ export async function computeExtractHealthCheck(
          SUM(round_completed_count) AS round_completed_count,
          ${withExpected ? 'SUM(expected_limit_count)' : '0'} AS expected_limit_count,
          SUM(rollup_write_failures) AS rollup_write_failures,
-         MAX(updated_at) AS last_updated_at
+         MAX(updated_at) AS last_updated_at,
+         (now() AT TIME ZONE 'UTC')::date - MAX(day) FILTER (WHERE halt_count > 0) AS last_halt_age_days
        FROM extract_rollup_7d
-       WHERE day >= CURRENT_DATE - 7
+       WHERE day >= (now() AT TIME ZONE 'UTC')::date - 7
        GROUP BY kind
        ORDER BY kind`;
     let rows: RollupRow[];
     try {
       rows = await engine.executeRaw<RollupRow>(rollupQuery(true), []);
     } catch (err) {
-      const msg = (err as Error).message || String(err);
-      if (!/expected_limit_count/i.test(msg)) throw err;
+      if (!isMissingSchemaObject(err, 'column', 'expected_limit_count')) throw err;
       rows = await engine.executeRaw<RollupRow>(rollupQuery(false), []);
     }
+    // #5495: recorded halt reasons per kind over the same 7 days (migration v239).
+    const recordedReasons = await readRecordedHaltReasons7d(engine);
 
     if (rows.length === 0) {
       return {
@@ -963,7 +1035,11 @@ export async function computeExtractHealthCheck(
       round_completed_count: number;
       expected_limit_count: number;
       halt_rate: number;
+      /** #5495: 7-day halts per reason, `unknown` for halts no reason was recorded for. */
+      halt_reasons: Record<string, number>;
+      top_halt_reason: string | null;
       last_updated_at: string | null;
+      last_halt_age_days: number | null;
     };
 
     const kinds: KindAggregate[] = rows.map(r => {
@@ -975,6 +1051,7 @@ export async function computeExtractHealthCheck(
       // not self-imposed capacity limits. A backlog-bigger-than-budget brain
       // whose every run banks progress and stops at the cap reads 0%.
       const total = halts + completed + expectedLimits;
+      const haltReasons = haltReasonsWithUnknown(halts, recordedReasons.get(r.kind) ?? {});
       return {
         kind: r.kind,
         cost_7d_usd: Number(r.cost_7d_usd) || 0,
@@ -984,9 +1061,12 @@ export async function computeExtractHealthCheck(
         round_completed_count: completed,
         expected_limit_count: expectedLimits,
         halt_rate: total > 0 ? halts / total : 0,
+        halt_reasons: haltReasons,
+        top_halt_reason: topHaltReason(haltReasons)?.reason ?? null,
         last_updated_at: r.last_updated_at
           ? new Date(r.last_updated_at).toISOString()
           : null,
+        last_halt_age_days: r.last_halt_age_days == null ? null : Number(r.last_halt_age_days),
       };
     });
 
@@ -1006,17 +1086,18 @@ export async function computeExtractHealthCheck(
       // high halt rate from entirely historical failures with nothing
       // currently wrong — the operator has no way to tell "actively
       // failing" from "hasn't run since a bug that's already fixed" without
-      // this. last_updated_at is already computed (MAX(updated_at) above)
-      // but wasn't surfaced in the message text, only in `details`.
+      // this. The age is the most recent day with a halt, not the last
+      // rollup write: a kind that halted 4 days ago and ran cleanly today
+      // reads "last halt 4d ago".
       const top3 = [...highHaltKinds]
         .sort((a, b) => b.halt_rate - a.halt_rate)
         .slice(0, 3)
         .map(k => {
-          const ageDays = k.last_updated_at
-            ? Math.floor((Date.now() - new Date(k.last_updated_at).getTime()) / 86_400_000)
-            : null;
-          const ageSuffix = ageDays === null ? '' : ageDays <= 0 ? ', today' : `, ${ageDays}d ago`;
-          return `${k.kind}=${(k.halt_rate * 100).toFixed(1)}%${ageSuffix}`;
+          const ageDays = k.last_halt_age_days;
+          const ageSuffix = ageDays === null ? '' : ageDays <= 0 ? ', last halt today' : `, last halt ${ageDays}d ago`;
+          const top = topHaltReason(k.halt_reasons);
+          const reasonSuffix = top ? ` (top reason: ${top.reason} ×${top.count})` : '';
+          return `${k.kind}=${(k.halt_rate * 100).toFixed(1)}%${ageSuffix}${reasonSuffix}`;
         })
         .join(', ');
       return {
@@ -1070,7 +1151,7 @@ export async function computeExtractHealthCheck(
     // bootstrap-coverage / migration framework brings the schema forward
     // and the next run resolves naturally. Stay quiet.
     const msg = (err as Error).message || String(err);
-    if (/extract_rollup_7d.*does not exist|no such table/i.test(msg)) {
+    if (isMissingSchemaObject(err, 'table', 'extract_rollup_7d')) {
       return {
         name,
         status: 'ok',
@@ -1087,37 +1168,10 @@ export async function computeExtractHealthCheck(
 
 export async function checkSyncFreshness(
   engine: BrainEngine,
-  opts?: { nowMs?: number; localOnly?: boolean },
+  opts?: { nowMs?: number; localOnly?: boolean; sourceIds?: string[] },
 ): Promise<Check> {
   try {
-    // v0.41.27.0: SELECT widens to carry last_commit + chunker_version so
-    // the git short-circuit gate (below) can compare against what
-    // `gbrain sync`'s up-to-date predicate at sync.ts:1057+1075 checks.
-    // Columns existed pre-v0.41 (writeSyncAnchor / writeChunkerVersion);
-    // no schema migration needed.
-    type FreshnessSourceRow = {
-      id: string;
-      name: string;
-      local_path: string | null;
-      last_sync_at: Date | null;
-      last_commit: string | null;
-      chunker_version: string | null;
-      newest_content_at: Date | null;
-    };
-    // v0.41.32.0: newest_content_at feeds the REMOTE (non-localOnly) lag so
-    // doctorReportRemote never shells out to git on a DB-supplied local_path.
-    // #3880: archived sources don't participate in freshness health (v34
-    // legacy fallback).
-    let sources: FreshnessSourceRow[];
-    try {
-      sources = await engine.executeRaw<FreshnessSourceRow>(
-        `SELECT id, name, local_path, last_sync_at, last_commit, chunker_version, newest_content_at FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE`,
-      );
-    } catch {
-      sources = await engine.executeRaw<FreshnessSourceRow>(
-        `SELECT id, name, local_path, last_sync_at, last_commit, chunker_version, newest_content_at FROM sources WHERE local_path IS NOT NULL`,
-      );
-    }
+    const sources = await loadSyncFreshnessSources(engine, opts?.sourceIds);
 
     if (sources.length === 0) {
       return {
@@ -1152,20 +1206,29 @@ export async function checkSyncFreshness(
     // v0.41.27.0: D7 narrowed predicate. The CHUNKER_VERSION caller-side
     // check mirrors sync.ts:1057's chunker-version gate so doctor agrees
     // with sync on "is there work to do?". `sources.chunker_version` is
-    // a TEXT column storing String(CHUNKER_VERSION).
-    const currentChunkerVersion = String(CHUNKER_VERSION);
+    // a TEXT column storing chunkerStamp().
+    const currentChunkerVersion = chunkerStamp();
 
     const issues: string[] = [];
-    // v0.41.27.0: D6 three-bucket count math. Every source falls into
+    // #4960: sources with no successful sync carry their own state, fix and wording (no generic "run sync" suffix).
+    const outcomes: SyncOutcomeEntry[] = [];
+    let ownedContent = new Set<string>();
+    try { ownedContent = new Set((await ownedContentFreshness(engine, opts?.sourceIds)).map(source => source.sourceId)); }
+    catch (error) { if (!isOwnedContentSchemaMissing(error)) throw error; }
+    // #6076: an adopted read-only catalog pack (no commit history) has nothing to sync.
+    const catalogPacks = await readOnlyCatalogPackSourceIds(engine, sources, localOnly);
+    let writer_owned_count = 0, read_only_pack_count = 0;
+    // #9471: roots inside gbrain's own content directory, which sync refuses (a receipt-claimed root is writer-owned above while persistence is on, else fails naming the import).
+    const contentDirectories: Array<{ id: string; keyless: boolean }> = [];
+    // v0.41.27.0: D6 count math. Every source falls into
     // EXACTLY ONE bucket per iteration. Invariant pinned by unit test:
-    //   unchanged_count + synced_recently_count + stale_count === sources.length
+    //   unchanged + synced_recently + stale + writer_owned + read_only_pack counts === sources.length
     // Stale subsumes warn + fail + never-synced + future-timestamp; we keep
     // hasWarnings/hasFailures for the existing return-status logic.
     let unchanged_count = 0;
     let synced_recently_count = 0;
     let stale_count = 0;
-    let hasWarnings = false;
-    let hasFailures = false;
+    let hasWarnings = false, hasFailures = false;
 
     // BUG 4 (v0.42.x): a source with a LIVE, non-expired per-source sync lock is
     // actively syncing RIGHT NOW — it must not read as stale or never-synced.
@@ -1205,15 +1268,32 @@ export async function checkSyncFreshness(
     // source is judged against the same number (and the env read + warn-once
     // machinery runs once, not once per source).
     const stalenessCeilingSeconds = resolveStalenessCeilingSeconds();
+    let managed = false;
+    try { managed = await persistenceEnabledForHealth(engine); } catch { /* pre-persistence brain */ }
+    let upstream_unknown_count = 0, upstream_behind_count = 0;
+    const staleIds: string[] = [];
+    const stoppedConnectors = await stoppedConnectorIssues(engine, sources, now - failMs).catch(() => new Map());
     for (const source of sources) {
+      if (ownedContent.has(source.id)) { writer_owned_count++; continue; }
+      if (catalogPacks.ids.has(source.id)) { read_only_pack_count++; continue; }
+      const contentDirectory = await syncContentDirectory(engine, { sourceId: source.id, repoPath: source.local_path ?? undefined });
+      if (contentDirectory?.ownedBy === 'content_root') { contentDirectories.push({ id: source.id, keyless: contentDirectory.keyless }); continue; }
       // Embed source.id in user-visible messages so `gbrain sync --source <id>`
       // matches what the user copy-pastes. Show display name in parens when set.
       const display = source.name && source.name !== source.id
         ? `'${source.id}' (${source.name})`
         : `'${source.id}'`;
 
+      // O-DX-8: judged before (and independently of) the local projection buckets below.
+      const upstream = upstreamFreshness(source, display, now, managed);
+      if (upstream) {
+        issues.push(upstream.issue);
+        hasWarnings = true;
+        if (upstream.state === 'unknown') upstream_unknown_count++; else upstream_behind_count++;
+      }
+
       // BUG 4: actively syncing (live lock) → healthy, count as synced_recently
-      // and skip the staleness checks. Keeps the 3-bucket invariant intact.
+      // and skip the staleness checks (#4960: a first sync, no success yet, is warn).
       //
       // ...but ONLY up to the staleness ceiling. `withRefreshingLock` bumps the
       // heartbeat on its own timer regardless of whether the import is making
@@ -1226,6 +1306,11 @@ export async function checkSyncFreshness(
       const liveSnap = await liveSyncSnap(source.id);
       if (liveSnap) {
         const ceilingMs = stalenessCeilingSeconds * 1000;
+        if (liveSnap.age_ms <= ceilingMs && !source.last_sync_at) {
+          const first = firstSyncRunning(source.id, display, liveSnap);
+          issues.push(first.issue); outcomes.push(first.entry); hasWarnings = true; stale_count++;
+          continue;
+        }
         if (liveSnap.age_ms <= ceilingMs) {
           inProgress.push(`${display} sync in progress (pid ${liveSnap.holder_pid} on ${liveSnap.holder_host})`);
           synced_recently_count++;
@@ -1246,9 +1331,12 @@ export async function checkSyncFreshness(
         continue;
       }
 
+      const stopped = stoppedConnectors.get(source.id);
+      if (stopped) { issues.push(stopped.issue); stale_count++; hasFailures ||= stopped.fail; hasWarnings ||= !stopped.fail; continue; }
       if (!source.last_sync_at) {
-        issues.push(`Source ${display} has never been synced`);
-        hasFailures = true;
+        const never = contentDirectory ? receiptContentDirectory(contentDirectory, display) : await noSuccessfulSync(engine, source.id, display, managed, now - failMs, stalenessCeilingSeconds * 1000);
+        issues.push(never.issue); outcomes.push(never.entry);
+        if (never.entry.code === 'sync_first_run_in_progress' || never.entry.code === 'sync_usage_limited') hasWarnings = true; else hasFailures = true;
         stale_count++;
         continue;
       }
@@ -1342,46 +1430,54 @@ export async function checkSyncFreshness(
       if (thresholdAgeMs > failMs) {
         issues.push(`Source ${display} last synced ${ageDays}d ago — brain search is stale!`);
         hasFailures = true;
-        stale_count++;
+        stale_count++; staleIds.push(source.id);
       } else if (thresholdAgeMs > warnMs) {
         issues.push(`Source ${display} last synced ${ageHours}h ago`);
         hasWarnings = true;
-        stale_count++;
+        stale_count++; staleIds.push(source.id);
       } else {
         synced_recently_count++;
       }
     }
 
     // D6 invariant: every source incremented exactly one bucket.
-    const details = { unchanged_count, synced_recently_count, stale_count };
+    const details = { unchanged_count, synced_recently_count, stale_count, ...(writer_owned_count ? { writer_owned_count } : {}),
+      ...(read_only_pack_count ? { read_only_pack_count } : {}), ...(contentDirectories.length ? { content_directory_count: contentDirectories.length } : {}), ...(catalogPacks.note ? { read_only_pack_note: catalogPacks.note } : {}),
+      ...(outcomes.length ? { code: outcomes[0]!.code, no_successful_sync: outcomes } : {}),
+      ...(upstream_unknown_count ? { upstream_unknown_count } : {}), ...(upstream_behind_count ? { upstream_behind_count } : {}) };
     // BUG 4: append in-progress context when any source is actively syncing.
     // Empty otherwise, so steady-state messages are byte-for-byte unchanged.
-    const inProgressNote = inProgress.length ? `. ${inProgress.join('; ')}` : '';
+    const inProgressNote = (inProgress.length ? `. ${inProgress.join('; ')}` : '')
+      + (writer_owned_count ? `. ${writer_owned_count} writer-owned canonical content source(s): upstream sync is not applicable; see canonical_content_writes for publication status` : '')
+      + (read_only_pack_count ? `. ${read_only_pack_count} read-only skill-pack source(s): no commits to sync` : '')
+      + (contentDirectories.length ? `. ${contentDirectories.length} gbrain-owned content director${contentDirectories.length === 1 ? 'y' : 'ies'}, where sync does not apply: add files with ${contentDirectories.map(dir => `\`gbrain import <dir>${dir.keyless ? ' --no-embed' : ''} --source ${dir.id}\``).join(', ')}` : '')
+      + (catalogPacks.note ? `. ${catalogPacks.note}` : '');
 
-    if (hasFailures) {
+    const remedy = issues.length > outcomes.length;
+    const moved = managed && localOnly && staleIds.length ? await checkpointMovedFix(engine, staleIds) : null;
+    const outcomeFix = outcomes.find(o => o.code === 'sync_no_successful_sync')?.fix ?? outcomes[0]?.fix ?? moved?.fix;
+    if (hasFailures || hasWarnings) {
       return {
         name: 'sync_freshness',
-        status: 'fail',
-        message: `${issues.join('; ')}. Run \`gbrain sync --source <id>\` for each stale source${inProgressNote}`,
-        details,
+        status: hasFailures ? 'fail' : 'warn',
+        message: `${issues.join('; ')}${remedy ? `. Run \`gbrain sync --source <id>${managed ? ' --no-pull' : ''}\` ${hasFailures ? 'for each stale source' : 'to refresh'}` : ''}${moved?.note ?? ''}${inProgressNote}`,
+        details, ...(outcomeFix ? { fix: outcomeFix } : {}),
       };
     }
-    if (hasWarnings) {
-      return {
-        name: 'sync_freshness',
-        status: 'warn',
-        message: `${issues.join('; ')}. Run \`gbrain sync --source <id>\` to refresh${inProgressNote}`,
-        details,
-      };
-    }
+    if (writer_owned_count === sources.length) return {
+      name: 'sync_freshness', status: 'ok',
+      message: `${writer_owned_count} writer-owned canonical content source(s): upstream sync is not applicable; see canonical_content_writes for publication status.`, details,
+    };
+    const upstreamCount = sources.length - writer_owned_count - read_only_pack_count - contentDirectories.length;
+    if (upstreamCount === 0) return { name: 'sync_freshness', status: 'ok', message: `No upstream-synced sources${inProgressNote}.`, details };
     // v0.41.27.0: D2 ok-message reshape. Three branches surface what the
     // git short-circuit actually did so operators understand "unchanged
     // since last sync" vs "synced recently".
-    if (unchanged_count === sources.length) {
+    if (unchanged_count === upstreamCount) {
       return {
         name: 'sync_freshness',
         status: 'ok',
-        message: `All ${sources.length} federated source(s) up to date (no new commits since last sync)${inProgressNote}`,
+        message: `All ${upstreamCount} federated source(s) up to date (no new commits since last sync)${inProgressNote}`,
         details,
       };
     }
@@ -1389,21 +1485,17 @@ export async function checkSyncFreshness(
       return {
         name: 'sync_freshness',
         status: 'ok',
-        message: `${sources.length} federated source(s): ${synced_recently_count} synced recently, ${unchanged_count} unchanged since last sync${inProgressNote}`,
+        message: `${upstreamCount} federated source(s): ${synced_recently_count} synced recently, ${unchanged_count} unchanged since last sync${inProgressNote}`,
         details,
       };
     }
     return {
       name: 'sync_freshness',
       status: 'ok',
-      message: `All ${sources.length} federated source(s) synced recently${inProgressNote}`,
+      message: `All ${upstreamCount} federated source(s) synced recently${inProgressNote}`,
       details,
     };
   } catch (e) {
-    return {
-      name: 'sync_freshness',
-      status: 'warn',
-      message: `Could not check sync freshness: ${e instanceof Error ? e.message : String(e)}`,
-    };
+    return checkError('sync_freshness', 'check sync freshness', e);
   }
 }

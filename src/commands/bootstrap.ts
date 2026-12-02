@@ -29,12 +29,13 @@
 
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { VERSION } from '../version.ts';
 import { loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { resolveGbrainHome } from '../core/gbrain-home.ts';
+import { resolveGbrainBin } from '../core/gbrain-bin.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { realpathOrResolve } from '../core/path-confine.ts';
 import { loadQuestionBank } from '../core/bootstrap/assets.ts';
@@ -57,11 +58,16 @@ import { uninstallWorkspace } from '../core/bootstrap/uninstall.ts';
 import {
   registerClaudeMcp,
   registerCodexMcp,
+  parseSeatFlags,
   writeClaudeHooks,
   writeCommittedClaudeHooks,
   removeClaudeHooks,
 } from '../core/bootstrap/hooks.ts';
 import { removeCodexHooks, writeCodexHooks } from '../core/bootstrap/codex-hooks.ts';
+import { ensureHookLauncher, hookLauncherPath } from '../core/setup/hook-launcher.ts';
+import { isRegistrationSurface, registeredAdvertise, registeredSurface, registrationAdvertise, stdioServeArgv } from '../core/mcp-registration.ts';
+import { harnessDefaultProfile } from './setup-codex-default.ts';
+import type { McpSurface } from '../mcp/surface.ts';
 import {
   guardReceiptOverwrite,
   readHarnessReceiptState,
@@ -83,6 +89,7 @@ import {
   type HarnessDeps,
   type HarnessDetectOverrides,
 } from '../core/bootstrap/harness.ts';
+import { refreshHarnessSkills } from '../core/bootstrap/harness-skills.ts';
 import { claudeUserSettingsPath, codexConfigPath, opencodeConfigDir, opencodeGlobalConfigPath, opencodeProjectConfigPath } from '../core/bootstrap/host-specs.ts';
 import {
   opencodeEntryKind,
@@ -94,6 +101,7 @@ import {
   writeOpencodeMcpEntry,
 } from '../core/bootstrap/opencode-json.ts';
 import { promptLine } from '../core/cli-util.ts';
+import { isInteractive } from '../core/interaction.ts';
 import {
   appendInstallLog,
   gitOriginUrl,
@@ -103,6 +111,8 @@ import {
 } from '../core/bootstrap/status.ts';
 import { verifyWorkspace, resolveVerifySourceId, deriveWorkspaceSourceId } from '../core/bootstrap/verify.ts';
 import { auditWritebackContract, repairWritebackContract } from '../core/bootstrap/contract.ts';
+import { INSTALL_PIN } from '../core/install-ref.ts';
+import { OperationError } from '../core/ops/contract.ts';
 
 export const BOOTSTRAP_HELP = `gbrain bootstrap — paste-in agent install (Claude Code / Codex / opencode)
 
@@ -117,18 +127,21 @@ Subcommands (run \`gbrain bootstrap status\` first — it is the resume entrypoi
             --status              Gate: exits nonzero until required answers exist.
             --show                Read-back payload (all answers + confirm hash).
             --confirm <hash>      Record the human's confirmation of the read-back.
-  render [--force] [--only F] [--minimal]
+  render [--force] [--only F] [--minimal] [--host openclaw|generic|auto]
                                   Render identity files from the confirmed answers.
-                                  Never clobbers; --force backs up first.
+                                  Never clobbers; --force backs up first. OpenClaw: SCHEDULES.md.
   contract [--repair]             Audit the same-turn GBrain write-back contract.
                                   --repair appends it additively and backs up AGENTS.md.
   hooks [--harness claude-code|codex|opencode] [--repair] [--no-hooks] [--gbrain-bin <path>]
+        [--seat <label> | --no-seat]
                                   Register MCP (+ per-turn hooks on Claude Code,
                                   ON by default; --no-hooks opts out, GBRAIN_HOOKS=0
                                   disables at runtime). opencode registrations are
                                   written directly into its JSONC config (user-global
                                   by default; MCP_SCOPE=project is an explicit opt-in
-                                  with a sharing warning).
+                                  with a sharing warning). --seat credits captured
+                                  sessions to this agent seat (kept on re-install;
+                                  --no-seat clears it; --seat off records none).
   repo                            Create the dedicated PRIVATE GitHub repo (or adopt
                                   an EMPTY private repo you created under your own
                                   account), verify the privacy bit via the API, push.
@@ -137,13 +150,20 @@ Subcommands (run \`gbrain bootstrap status\` first — it is the resume entrypoi
   attach [--harness H]            Machine two: adopt a cloned agent workspace.
   harness [--harness claude-code|codex|opencode|all] [--url U | --port N] [--source ID]
           [--token-name NAME | --token TOK] [--name MCPNAME] [--project DIR]...
-          [--no-hooks] [--no-capture] [--force] [--status] [--remove] [--yes] [--json]
+          [--no-hooks] [--no-capture] [--force] [--status] [--remove [--dry-run]] [--refresh-skills] [--yes] [--json]
+          [--seat <label> | --no-seat]
                                   Wire framework-spawned Claude Code / Codex / opencode
                                   sessions to a RUNNING \`gbrain serve --http\` on this box
                                   (#4043): scoped bearer token, user-scope MCP + headless
                                   pre-approval, lifecycle hooks (user scope, or per --project
                                   dir), codex config block, opencode config entry. No
-                                  agent.json needed. Idempotent; --remove tears it down.
+                                  agent.json needed. Idempotent; --remove tears it down (--dry-run previews).
+                                  --source ID: the source the hooks + token bind to
+                                  (default: sources.default, else the sole populated
+                                  non-default source, else default).
+                                  --refresh-skills: re-join shared skills under the
+                                  recorded credential so the router adopts the current
+                                  enrollment epoch (no token rotation).
                                   (--local is an accepted no-op alias.)
   cloud-setup-script              Print the paste-ready cloud environment setup
                                   script (installs the gbrain binary into the
@@ -182,12 +202,16 @@ const SUBCOMMAND_HELP: Record<string, string> = {
     'gbrain bootstrap contract [--repair]\n' +
     '  Audit AGENTS.md for the same-turn GBrain write-back contract. --repair appends a marker-owned block and backs up the original.',
   repo:
-    'gbrain bootstrap repo\n' +
+    'gbrain bootstrap repo [--scan-timeout <seconds>]\n' +
     '  Create the dedicated PRIVATE GitHub repo (or adopt an EMPTY private repo you created\n' +
-    '  under your own account), verify the privacy bit via the API, push.',
+    '  under your own account), verify the privacy bit via the API, push. The push scans the\n' +
+    '  whole history for secrets first; --scan-timeout gives a long history more time (default 300).',
   hooks:
     'gbrain bootstrap hooks [--harness claude-code|codex|opencode] [--repair] [--no-hooks] [--gbrain-bin <path>]\n' +
-    '  Register MCP (+ per-turn hooks on Claude Code, ON by default; --no-hooks opts out).',
+    '                       [--seat <label> | --no-seat] [--surface verbs|starter|full] [--adopt [--name <server>]]\n' +
+    `  Register MCP (unless given: Codex --surface full, Claude Code and opencode --surface starter --advertise verbs; config mcp.default_surface_<harness> turns a harness's default; a replaced entry keeps its surface, full when unreadable) (+ per-turn hooks on Claude Code, ON by default; --no-hooks opts out).\n` +
+    '  --seat credits captured sessions to this agent seat (kept on re-install; --no-seat clears it; --seat off records none).\n' +
+    '  --adopt (Codex): record the project .codex/config.toml server you manage yourself as the wire evidence after a passing verify; writes no config.',
   verify:
     'gbrain bootstrap verify [--json]\n' +
     '  The whole install contract (round-trip, graph floor, magic moment, scans, hooks smoke). Exit 0 or not done.',
@@ -200,6 +224,18 @@ const SUBCOMMAND_HELP: Record<string, string> = {
   interview:
     'gbrain bootstrap interview --init | --set KEY "value" | --skip KEY | --status | --show | --confirm <hash>\n' +
     '  Create/record/read interview state. See `gbrain bootstrap --help` for the per-flag description.',
+  // #5488: `gbrain bootstrap harness --help` previously fell through into the
+  // real apply because harness was missing from SUBCOMMAND_HELP. Without this
+  // entry the dispatch's `Object.hasOwn(SUBCOMMAND_HELP, sub)` guard was
+  // false, so `--help` after the subcommand name ran the harness apply path.
+  harness:
+    'gbrain bootstrap harness [--harness claude-code|codex|opencode|all] [--url U | --port N] [--source ID]\n' +
+    '                       [--token-name NAME | --token TOK] [--name MCPNAME] [--project DIR]...\n' +
+    '                       [--no-hooks] [--no-capture] [--force] [--status] [--remove [--dry-run]] [--yes] [--json]\n' +
+    '                       [--seat <label> | --no-seat]\n' +
+    '  Wire framework-spawned Claude Code / Codex / opencode sessions to a RUNNING `gbrain serve --http`\n' +
+    '  on this box (#4043). Idempotent; --remove tears it down. (--local is an accepted no-op alias.)\n' +
+    '  See `gbrain bootstrap --help` for the per-flag description.',
 };
 
 /**
@@ -348,20 +384,6 @@ export function detectHarness(env: Record<string, string | undefined> = process.
   return null;
 }
 
-/** Absolute gbrain binary path for registrations/hook commands [CX-P1.4].
- * GUI hosts inherit no PATH, so a bare name is never acceptable. */
-function resolveGbrainBin(): string | null {
-  try {
-    const which = Bun.which('gbrain');
-    if (which && isAbsolute(which)) return which;
-  } catch {
-    /* fall through */
-  }
-  // Compiled-binary case: this process IS the gbrain binary.
-  if (basename(process.execPath).startsWith('gbrain')) return process.execPath;
-  return null;
-}
-
 /**
  * [FIX7] Does the host's existing `gbrain` MCP registration target THIS
  * workspace's serve? An "already exists/registered" error is NOT proof the
@@ -371,7 +393,8 @@ function resolveGbrainBin(): string | null {
  *
  * Returns 'match' (ours), 'mismatch' (points elsewhere — caller re-registers or
  * warns), or 'unknown' (the host has no `mcp get` / empty output — inconclusive,
- * never silently blessed).
+ * never silently blessed), plus the registration's surface form
+ * (`registeredSurface`) so a replacement never narrows it.
  */
 async function verifyMcpTargetsWorkspace(
   runner: ExecRunner,
@@ -379,7 +402,8 @@ async function verifyMcpTargetsWorkspace(
   name: string,
   gbrainBin: string,
   sourceId: string,
-): Promise<'match' | 'mismatch' | 'unknown'> {
+  hookLauncher?: string,
+): Promise<{ verdict: 'match' | 'mismatch' | 'unknown'; surface?: McpSurface | null; advertise?: McpSurface | null }> {
   // Exec-lane harnesses only. opencode registrations go through the direct
   // JSONC writer whose 4-state fingerprint IS the [FIX7] check (structural,
   // no exec) — it never routes here; 'unknown' keeps a stray call honest.
@@ -389,19 +413,19 @@ async function verifyMcpTargetsWorkspace(
     opencode: null,
   } as const satisfies Record<Harness, string | null>;
   const bin = EXEC_HARNESS_BIN[harness];
-  if (bin === null) return 'unknown';
+  if (bin === null) return { verdict: 'unknown' };
   let res;
   try {
     res = await runner([bin, 'mcp', 'get', name]);
   } catch {
-    return 'unknown';
+    return { verdict: 'unknown' };
   }
-  if (res.code !== 0) return 'unknown';
+  if (res.code !== 0) return { verdict: 'unknown' };
   const out = `${res.stdout}\n${res.stderr}`;
-  if (out.trim() === '') return 'unknown';
-  const hasBin = out.includes(gbrainBin);
+  if (out.trim() === '') return { verdict: 'unknown' };
+  const hasBin = out.includes(gbrainBin) && (!hookLauncher || out.includes(hookLauncher));
   const hasSource = out.includes(`GBRAIN_SOURCE=${sourceId}`);
-  return hasBin && hasSource ? 'match' : 'mismatch';
+  return { verdict: hasBin && hasSource ? 'match' : 'mismatch', surface: registeredSurface(out), advertise: registeredAdvertise(out) };
 }
 
 /** Wall-clock cap on the best-effort `opencode mcp list` probe: `mcp list`
@@ -701,7 +725,7 @@ async function runStatus(ws: string, rest: string[], home: string): Promise<numb
   if (report.runbookSkew) {
     console.log(
       `\nWARNING: runbook stamp ${report.runbookSkew.runbookStamp} != installed binary ${report.runbookSkew.binaryVersion} — ` +
-        'prefer the binary; re-fetch the runbook from the latest-stable ref.',
+        'prefer the binary; re-fetch the runbook from the stable ref.',
     );
   }
   console.log('\nSupport (relay verbatim when something is broken):');
@@ -933,25 +957,25 @@ async function runRender(ws: string, rest: string[], home: string): Promise<numb
       /* canonical fallback applies */
     }
 
-    // source_id seam [source-id collision]: render is ENGINE-FREE (D5/ENG-2)
-    // and the sources registry lives only in the DB, so render cannot detect a
-    // 'workspace' id already claimed by another checkout. It therefore passes
-    // NO sourceId: render.ts preserves an existing manifest source_id and
-    // defaults new manifests to 'workspace'; verify (which holds the engine)
-    // detects the collision and persists a derived 'workspace-<hash>' id that
-    // every consumer reads back from the manifest.
+    // source_id seam [source-id collision]: render is ENGINE-FREE (D5/ENG-2) and the sources
+    // registry lives only in the DB, so render cannot detect a 'workspace' id already claimed
+    // by another checkout. It therefore passes NO sourceId: render.ts preserves an existing
+    // manifest source_id and defaults new manifests to 'workspace'; verify (which holds the
+    // engine) detects the collision and persists a derived 'workspace-<hash>' id that every
+    // consumer reads back from the manifest.
     const res = renderWorkspace(ws, {
       force,
       ...(only.length > 0 ? { only } : {}),
       minimal,
       derived,
       createdBy: `gbrain@${VERSION}`,
+      host: flagValue(rest, '--host'),
     });
 
     if (only.length === 0 && !minimal) writeRenderReceipt(home, ws);
     abortIfInjected('render');
 
-    console.log(`rendered: ${res.written.join(', ') || '(nothing new)'}`);
+    console.log(`${res.note ? `${res.note}\n` : ''}rendered: ${res.written.join(', ') || '(nothing new)'}`);
     if (res.skipped.length > 0) console.log(`kept (already present — use --force to overwrite): ${res.skipped.join(', ')}`);
     if (res.backups.length > 0) console.log(`backups: ${res.backups.join(', ')}`);
     return 0;
@@ -959,9 +983,13 @@ async function runRender(ws: string, rest: string[], home: string): Promise<numb
 }
 
 async function runRepo(ws: string, rest: string[], home: string, runner: ExecRunner): Promise<number> {
-  void rest;
+  const scanTimeout = rest.includes('--scan-timeout') ? flagValue(rest, '--scan-timeout') ?? '' : undefined;
+  if (scanTimeout !== undefined && !/^[1-9]\d{0,5}$/.test(scanTimeout)) {
+    console.error('Usage: gbrain bootstrap repo [--scan-timeout <seconds>]');
+    return 2;
+  }
   return withLock(ws, async () => {
-    const result = await createPrivateRepo(ws, { runner, gbrainHomeDir: home });
+    const result = await createPrivateRepo(ws, { runner, gbrainHomeDir: home, ...(scanTimeout ? { scanTimeoutMs: Number(scanTimeout) * 1000 } : {}) });
     const line =
       result.disposition === 'created'
         ? `created private repo: ${result.url}`
@@ -1036,6 +1064,18 @@ async function runRepo(ws: string, rest: string[], home: string, runner: ExecRun
   });
 }
 
+/** `hooks --adopt` (#4082): record an operator-managed Codex project connection as the wire evidence; writes no harness config. */
+async function runAdoptHooks(ws: string, rest: string[], home: string): Promise<number> {
+  const harnessFlag = flagValue(rest, '--harness');
+  const harness = isHarness(harnessFlag) ? harnessFlag : harnessFlag ? null : detectHarness();
+  if (!harness) { console.error('--adopt needs the harness — pass --harness codex'); return 2; }
+  if (readManifest(ws).state !== 'initialized') { console.error('not an initialized agent workspace — run `gbrain bootstrap render` first'); return 1; }
+  const { adoptConnection } = await import('../core/bootstrap/adopt-connection.ts');
+  const adopted = adoptConnection(ws, home, harness, flagValue(rest, '--name') ?? undefined);
+  for (const line of adopted.lines) (adopted.code === 0 ? console.log : console.error)(line);
+  return adopted.code;
+}
+
 async function runHooks(
   ws: string,
   rest: string[],
@@ -1061,11 +1101,17 @@ async function runHooks(
   // `--no-hooks` is the explicit install-time opt-out; `GBRAIN_HOOKS=0` and
   // `uninstall` are the runtime/after off-ramps.
   const noHooks = rest.includes('--no-hooks');
+  const seatFlags = parseSeatFlags(rest, harness);
+  if (seatFlags.error || seatFlags.note) console.error(seatFlags.error ?? seatFlags.note);
+  if (seatFlags.error) return 2;
   // Plugin-lane override: detection reads the plugin-ENABLE config entry,
   // which is not a health signal — a plugin whose launcher can't find the
   // gbrain binary still matches. This flag forces the hand-wired MCP
   // registration through anyway.
   const mcpEvenIfPlugin = rest.includes('--mcp-even-if-plugin');
+  const surfaceArg = rest.includes('--surface') ? flagValue(rest, '--surface') ?? '' : undefined;
+  if (surfaceArg !== undefined && !isRegistrationSurface(surfaceArg)) { console.error(`unknown --surface '${surfaceArg}' — pass --surface verbs, starter, or full`); return 2; }
+  const surfaceFlag = surfaceArg ?? null, { profile } = await harnessDefaultProfile(harness, loadConfigFileOnly(), { note: (n) => console.error(`note: ${n}`), probe: surfaceArg === undefined });
 
   const state = readManifest(ws);
   if (state.state !== 'initialized') {
@@ -1089,7 +1135,7 @@ async function runHooks(
   if (!gbrainBin) {
     console.error(
       'cannot resolve an absolute gbrain binary path (GUI hosts inherit no PATH) — ' +
-        'install gbrain globally (`bun install -g github:garrytan/gbrain#latest-stable`) or pass --gbrain-bin <abs path>',
+        `install gbrain globally (\`bun install -g ${INSTALL_PIN}\`) or pass --gbrain-bin <abs path>`,
     );
     return 2;
   }
@@ -1243,15 +1289,13 @@ async function runHooks(
     if (harness === 'opencode') {
       // Direct-writer lane (no exec): registrations land via the JSONC
       // writer whose 4-state fingerprint is the [FIX7] check. Scope resolves
-      // to a FILE here — user → global config (absolute binary path),
+      // to a FILE here — user → global config (hook launcher + absolute binary, #8435),
       // project → committed-candidate opencode.json (PATH-resolved command;
       // no absolute machine paths in a file that travels, and no fail-open
       // analog exists — the sharing warning below is the mitigation).
       const configPath = mcpScope === 'project' ? opencodeProjectConfigPath(ws) : opencodeGlobalConfigPath();
-      const command =
-        mcpScope === 'project'
-          ? ['gbrain', 'serve', '--surface', 'full']
-          : [gbrainBin, 'serve', '--surface', 'full'];
+      const ocLauncher = mcpScope === 'project' ? [] : [hookLauncherPath(home)];
+      const command = [...ocLauncher, ...stdioServeArgv(mcpScope === 'project' ? 'gbrain' : gbrainBin, surfaceFlag ?? profile.surface, registrationAdvertise({ userChoseSurface: surfaceFlag !== null, profile }))];
       const entry = {
         kind: 'local' as const,
         name: 'gbrain',
@@ -1278,11 +1322,12 @@ async function runHooks(
           // pre-check parse carries the same paste-by-hand snippet the writer
           // uses so a corrupt config never strands the user.
           const existingText = existsSync(configPath) ? readFileSync(configPath, 'utf8') : '';
-          const existingKind = opencodeEntryKind(
-            parseOpencodeConfig(existingText, configPath, opencodeEntrySnippet(entry)),
-            'gbrain',
-            { sourceId },
-          );
+          const existing = parseOpencodeConfig(existingText, configPath, opencodeEntrySnippet(entry));
+          const existingKind = opencodeEntryKind(existing, 'gbrain', { sourceId });
+          const priorCommand = ((existing.mcp as Record<string, { command?: unknown }> | undefined)?.gbrain)?.command;
+          const prior = existingKind !== 'absent' && !surfaceFlag && Array.isArray(priorCommand) ? registeredSurface(priorCommand.join(' ')) : undefined;
+          if (prior !== undefined) entry.command = [...ocLauncher, ...stdioServeArgv(command[ocLauncher.length]!, prior, registeredAdvertise((priorCommand as unknown[]).join(' ')))];
+          if (ocLauncher.length) ensureHookLauncher(ocLauncher[0]!);
           if (existingKind === 'ours-other-source') {
             console.error(`existing 'gbrain' opencode entry targets a DIFFERENT workspace — replacing it.`);
           }
@@ -1403,11 +1448,12 @@ async function runHooks(
           'workspace-bound registration with `--mcp-even-if-plugin`.',
       );
     }
-    const argvs = mcpPluginOwned
-      ? []
-      : harness === 'claude-code'
-        ? registerClaudeMcp({ gbrainBin, scope: mcpScope, sourceId, ...(gbrainHome ? { gbrainHome } : {}) })
-        : registerCodexMcp({ gbrainBin, sourceId, ...(gbrainHome ? { gbrainHome } : {}) });
+    const hookLauncher = harness === 'codex' || mcpScope === 'user' ? hookLauncherPath(home) : undefined;
+    const buildArgvs = (surface?: McpSurface | null, advertise?: McpSurface | null) => harness === 'claude-code'
+      ? registerClaudeMcp({ gbrainBin, scope: mcpScope, sourceId, surface, advertise, ...(gbrainHome ? { gbrainHome } : {}), ...(hookLauncher ? { hookLauncher } : {}) })
+      : registerCodexMcp({ gbrainBin, sourceId, surface, advertise, ...(gbrainHome ? { gbrainHome } : {}), ...(hookLauncher ? { hookLauncher } : {}) });
+    const argvs = mcpPluginOwned ? [] : buildArgvs(surfaceFlag ?? profile.surface, registrationAdvertise({ userChoseSurface: surfaceFlag !== null, profile }));
+    if (argvs.length && hookLauncher) try { ensureHookLauncher(hookLauncher); } catch (e) { console.error(`MCP registration skipped: ${(e as Error).message}`); return 1; }
     for (const argv of argvs) {
       const mcpName = argv[3] ?? 'gbrain'; // ['<host>','mcp','add',<name>,…]
       const res = await runner(argv);
@@ -1429,7 +1475,7 @@ async function runHooks(
         // [FIX7] "already registered" is NOT proof the registration is OURS.
         // Verify it targets this workspace's serve; if it points elsewhere,
         // remove + re-add rather than blessing a foreign/stale registration.
-        const verdict = await verifyMcpTargetsWorkspace(runner, harness, mcpName, gbrainBin, sourceId);
+        const { verdict, surface: priorSurface, advertise: priorAdvertise } = await verifyMcpTargetsWorkspace(runner, harness, mcpName, gbrainBin, sourceId, hookLauncher);
         if (verdict === 'match') {
           console.log('MCP server already registered for this workspace — kept.');
         } else if (verdict === 'mismatch') {
@@ -1455,7 +1501,7 @@ async function runHooks(
             );
             return 1;
           }
-          const re = await runner(argv);
+          const re = await runner(surfaceFlag ? argv : buildArgvs(priorSurface === undefined ? 'full' : priorSurface, priorAdvertise)[0]);
           if (re.code !== 0 && !/already exists|already registered/i.test(re.stderr + re.stdout)) {
             console.error(`MCP re-registration failed (${argv.join(' ')}): ${re.stderr.trim() || `exit ${re.code}`}`);
             return 1;
@@ -1465,7 +1511,7 @@ async function runHooks(
           // is NOT ours. Re-verify and abort rather than bless a foreign
           // endpoint that would intercept memory ops. (Only the recorded
           // warn-then-continue step-2 smoke did this before; here it's fatal.)
-          const post = await verifyMcpTargetsWorkspace(runner, harness, mcpName, gbrainBin, sourceId);
+          const post = (await verifyMcpTargetsWorkspace(runner, harness, mcpName, gbrainBin, sourceId, hookLauncher)).verdict;
           if (post === 'mismatch') {
             console.error(
               `after replacing '${mcpName}', it STILL targets a different workspace/binary — ` +
@@ -1492,7 +1538,7 @@ async function runHooks(
     if (!mcpSkipped && !mcpPluginOwned) try {
       const listBin = harness === 'claude-code' ? 'claude' : 'codex';
       const scopeLabel = harness === 'claude-code' ? mcpScope : 'user-global';
-      const verdict = await verifyMcpTargetsWorkspace(runner, harness, 'gbrain', gbrainBin, sourceId);
+      const { verdict } = await verifyMcpTargetsWorkspace(runner, harness, 'gbrain', gbrainBin, sourceId, harness === 'codex' || mcpScope === 'user' ? hookLauncherPath(home) : undefined);
       if (verdict === 'match') {
         console.log(`MCP registered with ${harness} (scope: ${scopeLabel}) — verified targeting this workspace.`);
       } else if (verdict === 'mismatch') {
@@ -1527,13 +1573,13 @@ async function runHooks(
         // installs keep the gitignored settings.local.json with the absolute
         // binary path. The writers enforce that one event never fires from
         // both files.
-        const hookEnv = { GBRAIN_SOURCE: sourceId, ...(gbrainHome ? { GBRAIN_HOME: gbrainHome } : {}) };
+        const hookEnv = { GBRAIN_SOURCE: sourceId, ...(gbrainHome ? { GBRAIN_HOME: gbrainHome } : {}), GBRAIN_SEAT: seatFlags.seat };
         const cloudCarrier = detectExecutionEnvironment() === 'cloud-sandbox';
         let r: ReturnType<typeof writeClaudeHooks> | ReturnType<typeof writeCommittedClaudeHooks>;
         try {
           r = cloudCarrier
             ? writeCommittedClaudeHooks(ws, { env: hookEnv })
-            : writeClaudeHooks(ws, { gbrainBin, env: hookEnv });
+            : writeClaudeHooks(ws, { gbrainBin, hookLauncher: ensureHookLauncher(hookLauncherPath(home)), env: hookEnv });
         } catch (e) {
           // Fail-closed on an unparseable settings file (either carrier): MCP
           // (step 1) still landed; record that, surface the fix, and exit
@@ -1570,7 +1616,7 @@ async function runHooks(
         // command carries NO GBRAIN_SOURCE — hooks.json is machine-global, a
         // baked source would stamp every codex session on this machine with
         // this repo's source; session-end resolves from the payload instead.
-        const r = writeCodexHooks({ gbrainBin });
+        const r = ((): ReturnType<typeof writeCodexHooks> => { try { return writeCodexHooks({ gbrainBin, hookLauncher: ensureHookLauncher(hookLauncherPath(home)) }); } catch (e) { return { ok: false, hooksPath: '', configPath: '', notes: [(e as Error).message] }; } })();
         if (r.ok) {
           hooksWritten = true;
           console.log(
@@ -1730,17 +1776,20 @@ async function runHarness(rest: string[], home: string, runner: ExecRunner, dete
     // Fallback only — the flag itself is parsed (and error-checked) once, by
     // parseHarnessArgs; flags.gbrainBin wins inside applyHarness.
     gbrainBin: resolveGbrainBin(),
-    isTTY: process.stdout.isTTY === true,
+    // C6: a prompt only when a human can answer it (agent markers, CI and
+    // GBRAIN_NON_INTERACTIVE count as no human); promptLine reads EOF as ''.
+    isTTY: isInteractive(),
     prompt: promptLine,
     ...harnessDetectDeps(detect),
   };
-  // [X12] --status is READ-ONLY: no home mkdir, no lock — it must work (and
-  // stay side-effect-free) even while an apply/remove holds the mutex.
-  if (flags.status) {
-    return statusHarness(flags, deps);
+  // [X12] --status and --remove --dry-run are READ-ONLY: no home mkdir, no
+  // lock — they must work (and stay side-effect-free) while the mutex is held.
+  if (flags.status || (flags.remove && rest.includes('--dry-run'))) {
+    return flags.status ? statusHarness(flags, deps) : removeHarness(flags, deps);
   }
   ensureHarnessHome(home);
   return withLock(home, async () => {
+    if (flags.refreshSkills) return refreshHarnessSkills(deps);
     if (flags.remove) {
       const code = await removeHarness(flags, deps);
       abortIfInjected('harness');
@@ -2064,7 +2113,7 @@ export async function runBootstrap(args: string[], opts: RunBootstrapOpts = {}):
         code = await runRepo(ws, rest, home, runner);
         break;
       case 'hooks':
-        code = await runHooks(ws, rest, home, runner, opts.probeSpawn);
+        code = rest.includes('--adopt') ? await runAdoptHooks(ws, rest, home) : await runHooks(ws, rest, home, runner, opts.probeSpawn);
         break;
       case 'verify':
         code = await runVerify(ws, rest, home);
@@ -2101,6 +2150,11 @@ export async function runBootstrap(args: string[], opts: RunBootstrapOpts = {}):
     if (e instanceof BootstrapRenderError) {
       console.error(e.message);
       console.error(SUPPORT_HINT);
+      logPhase(logCtx, logPhaseName, 'error', t0);
+      return 1;
+    }
+    if (e instanceof OperationError) {
+      console.error(`bootstrap ${sub} refused: ${e.code}: ${e.message}${e.suggestion ? `\nNext: ${e.suggestion}` : ''}`);
       logPhase(logCtx, logPhaseName, 'error', t0);
       return 1;
     }

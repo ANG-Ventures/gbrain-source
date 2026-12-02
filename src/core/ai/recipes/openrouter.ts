@@ -2,6 +2,7 @@ import type { Recipe } from '../types.ts';
 import { openrouterModelSupportsSubagentLoop } from '../openrouter-families.ts';
 import { deepseekReasoningContentCompatFetch } from './deepseek.ts';
 import { openaiModelSupportsPromptCache } from './openai.ts';
+import { GLM_THINKING_BY_DEFAULT_RE } from './zhipu.ts';
 
 /**
  * Private in-process marker header. `gateway.chat()` sets it when the caller
@@ -53,10 +54,16 @@ export function openrouterRequiresExplicitPromptCache(modelId: string): boolean 
  * Native DeepSeek v4 thinks by default (recipe `thinking_by_default: true`,
  * #4172) and OpenRouter's DeepSeek hosts serve the same models — reasoning
  * bills as OUTPUT tokens against max_tokens, so output-cap sizing must grant
- * the same headroom on the OR route (#4758).
+ * the same headroom on the OR route (#4758). Z.ai's GLM-4.5+/5.x think by
+ * default too (zhipu recipe, gbrain#4727) and OR bills their reasoning as
+ * completion tokens — same cutoff, same headroom under the `z-ai/` prefix.
+ * Particle (`particle-ai/`) reasons by default as well and OR bills it as
+ * completion tokens, so a thinking:'off' call needs the same headroom (GST-1977).
  */
 export function openrouterThinkingByDefault(modelId: string): boolean {
-  return modelId.trim().toLowerCase().startsWith('deepseek/');
+  const normalized = modelId.trim().toLowerCase();
+  if (normalized.startsWith('deepseek/') || normalized.startsWith('particle-ai/')) return true;
+  return normalized.startsWith('z-ai/') && GLM_THINKING_BY_DEFAULT_RE.test(normalized);
 }
 
 /**
@@ -102,13 +109,54 @@ function withSystemCacheControl(body: unknown): unknown {
 }
 
 /**
+ * OpenRouter reports upstream rate limits and some provider outages inside
+ * an HTTP 200 body: `{ error: { message, code, metadata? } }` (#5473). The
+ * AI SDK validates that body against the chat-completion schema and throws
+ * an `APICallError` with `statusCode: 200`, so neither the SDK's
+ * status-keyed retry nor gbrain's status-keyed classification sees the real
+ * condition.
+ *
+ * Only a 200 `application/json` body whose integer `error.code` is 429 or
+ * 5xx gets that code as its HTTP status. A success payload, an unparseable
+ * body, a 4xx code, a non-integer code and any non-JSON (SSE) response pass
+ * through untouched. An existing `Retry-After` header is kept as it is; a
+ * finite non-negative `error.metadata.retry_after`/`retryAfter` is promoted
+ * to one when absent. Fail-open: any parse problem returns the original
+ * response.
+ */
+async function rewriteOpenRouterErrorEnvelopeStatus(res: Response): Promise<Response> {
+  if (res.status !== 200) return res;
+  if (!(res.headers.get('content-type') ?? '').includes('application/json')) return res;
+  try {
+    const text = await res.clone().text();
+    const error = JSON.parse(text)?.error;
+    const code = error?.code;
+    if (!Number.isInteger(code)) return res;
+    if (code !== 429 && (code < 500 || code >= 600)) return res;
+    const headers = new Headers(res.headers);
+    if (!headers.has('retry-after')) {
+      const meta = error.metadata;
+      const retryAfter = meta?.retry_after ?? meta?.retryAfter;
+      if (typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter >= 0) {
+        headers.set('retry-after', String(retryAfter));
+      }
+    }
+    return new Response(text, { status: code, statusText: res.statusText, headers });
+  } catch {
+    return res;
+  }
+}
+
+/**
  * Compat fetch: (1) honors the OPENROUTER_CACHE_HEADER marker by splicing an
  * Anthropic cache_control breakpoint onto the system block, then strips the
  * marker; (2) composes the native DeepSeek `reasoning_content` promote so
  * OpenRouter-hosted thinking models (DeepSeek V4, etc.) do not arrive at the
- * AI SDK adapter as empty `content` (#4753). Fail-open: any parse problem
- * sends the original body unchanged. Tool-call turns are never promoted
- * (that logic lives in `deepseekReasoningContentCompatFetch`).
+ * AI SDK adapter as empty `content` (#4753); (3) gives an HTTP-200
+ * rate-limit or outage envelope its real status (#5473, see
+ * `rewriteOpenRouterErrorEnvelopeStatus`). Fail-open: any parse problem
+ * sends the original body or response unchanged. Tool-call turns are never
+ * promoted (that logic lives in `deepseekReasoningContentCompatFetch`).
  *
  * @internal exported for tests. Cast through `unknown` because TS's
  * `typeof fetch` includes a `preconnect` member (matches azure-openai.ts).
@@ -117,8 +165,10 @@ export const openrouterCompatFetch = (async (
   input: RequestInfo | URL,
   init?: RequestInit,
 ): Promise<Response> => {
-  const promote = (nextInit?: RequestInit) =>
-    deepseekReasoningContentCompatFetch(input as any, nextInit as any);
+  const promote = async (nextInit?: RequestInit): Promise<Response> =>
+    rewriteOpenRouterErrorEnvelopeStatus(
+      await deepseekReasoningContentCompatFetch(input as any, nextInit as any),
+    );
   if (!init?.headers) return promote(init);
   const headers = new Headers(init.headers as any);
   if (!headers.has(OPENROUTER_CACHE_HEADER)) return promote(init);
@@ -189,6 +239,22 @@ export const openrouter: Recipe = {
   name: 'OpenRouter',
   tier: 'openai-compat',
   implementation: 'openai-compatible',
+  // No shipped rate for these yet: they warn and run under a default cap; a
+  // user cap refuses them until `gbrain pricing set` registers one (X1 guard).
+  unpriced_models: [
+    'anthropic/claude-haiku-4.5',
+    'google/gemini-3-flash-preview',
+    'deepseek/deepseek-chat',
+    'openai/gpt-5.2',
+    'openai/gpt-5.2-chat',
+    'openai/gpt-5.5',
+    'anthropic/claude-sonnet-4.6',
+    'anthropic/claude-opus-4.7',
+    'cohere/rerank-v3.5',
+    'cohere/rerank-4-fast',
+    'cohere/rerank-4-pro',
+    'nvidia/llama-nemotron-rerank-vl-1b-v2:free',
+  ],
   base_url_default: 'https://openrouter.ai/api/v1',
   auth_env: {
     required: ['OPENROUTER_API_KEY'],
@@ -295,8 +361,6 @@ export const openrouter: Recipe = {
       // `cost_per_search_usd` field for exact accounting.
       cost_per_1m_tokens_usd: 0.001,
       price_last_verified: '2026-06-13',
-      // OpenRouter doesn't publish an explicit payload cap; 5MB matches
-      // ZeroEntropy's upstream limit and the gateway's pre-flight ceiling.
       max_payload_bytes: 5_000_000,
       // OR serves /rerank under /api/v1. base_url_default already ends in /v1,
       // so gateway concatenates to …/api/v1/rerank.

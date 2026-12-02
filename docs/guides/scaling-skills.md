@@ -160,6 +160,10 @@ A few rules to keep the parser unambiguous:
   `Note`, `Convention`) are deliberately ignored. This is what stops prose
   bullets like `- **Note**: see [link]` from being mis-parsed as skill
   rows in real-world AGENTS.md files.
+- **In AGENTS.md, a list row needs its skill on disk.** AGENTS.md is the
+  agent's general instructions, so `- **memory**: search first` counts as a
+  routing row only when `skills/memory/SKILL.md` exists; otherwise it is a
+  prose bullet. List rows in `skills/RESOLVER.md` always count.
 - **The path always resolves to `skills/<name>/SKILL.md`.** An optional
   `→ \`skills/path\`` (or ASCII `->`) suffix is allowed for readability,
   but the parser strips it. For non-conventional paths (skills under
@@ -304,6 +308,16 @@ plugin-manifest tests, `check-resolvable --strict`, the `skills.lock.json`
 regen + freshness check, and `check-skill-refs` in seconds — run it before
 committing a skills change so the membership/closure and `plugin.version`
 assertions fail locally instead of in CI.
+
+`check-skill-refs` fails on two things:
+
+- **A `gbrain` command that cannot run.** Every `gbrain <cmd>` in a code block
+  or inline span must be real (`gbrain embed refresh` fails with its
+  replacement). Paid commands go preview, user approval, then `--yes --max-usd <cap>`.
+- **A relative link that leaves `skills/`**, which dangles in every copied
+  skill. Link the protocol through `skills/conventions/agent-operator-protocol.md`
+  and other docs by absolute URL; `bun scripts/portable-skill-links.ts` rewrites
+  both (honoring `LLMS_REPO_BASE`). `skills/migrations/**` is exempt.
 
 ## When a skill misroutes
 

@@ -17,6 +17,22 @@ import type { BrainEngine } from '../engine.ts';
 
 export const CALLER_BUDGET_CONFIG_KEY = 'search.caller_budget_ms';
 
+/**
+ * Longest query text the lexical arms (chunk FTS + title FTS) see. The mem0 prefetch sends whole user turns
+ * (pasted logs included); a 4.7k-8.8k-char turn compiles to a 1100-1900-node tsquery whose STRICT match alone
+ * ran 8.2-15 s on the live brain (1.0M chunks) and hit the 8 s statement_timeout, so the arm returned nothing
+ * after 8 s. 1939 chars ran 0.9 s. Vector + rerank still see the full text.
+ */
+export const LEXICAL_QUERY_MAX_CHARS = 2000;
+
+/** Cut `query` to LEXICAL_QUERY_MAX_CHARS, at the last whitespace when one is near. */
+export function capLexicalQuery(query: string): string {
+  if (query.length <= LEXICAL_QUERY_MAX_CHARS) return query;
+  const cut = query.slice(0, LEXICAL_QUERY_MAX_CHARS);
+  const ws = cut.search(/\s\S*$/);
+  return ws > LEXICAL_QUERY_MAX_CHARS * 0.8 ? cut.slice(0, ws) : cut;
+}
+
 /** Smallest rerank window worth opening; below it the reranker is skipped. */
 export const MIN_RERANK_WINDOW_MS = 300;
 /** Time kept back for the post-rerank stages (alias hop, exact tier, format). */

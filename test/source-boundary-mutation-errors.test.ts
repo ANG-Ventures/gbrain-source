@@ -25,14 +25,28 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { withEnv } from './helpers/with-env.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { stubSourceMembers } from './helpers/source-members-stub.ts';
 import { PageMissingError } from '../src/core/engine-errors.ts';
-import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { dispatchToolCall as dispatchToolCallImpl } from '../src/mcp/dispatch.ts';
 import { runSources } from '../src/commands/sources.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import type { AuthInfo } from '../src/core/operations.ts';
 
 let engine: PGLiteEngine;
+const home = mkdtempSync(join(tmpdir(), 'gbrain-source-boundary-'));
+async function dispatchToolCall(...args: Parameters<typeof dispatchToolCallImpl>) {
+  return withEnv({ GBRAIN_HOME: home }, async () => {
+    try { return await dispatchToolCallImpl(...args); }
+    finally { await disposePersistenceConsumer(args[0]); }
+  });
+}
 
 // Source ids chosen so the foreign one ('privsrc') shares no substring with
 // the 'internal_error' envelope code — the no-disclosure assertions below
@@ -49,7 +63,7 @@ const SD_FROM = 'topics/sbme-sd-from';
 const SD_TO = 'topics/sbme-sd-to';
 
 function auth(allowedSources: string[]): AuthInfo {
-  return { token: 'test-token', clientId: 'test-client', scopes: [], allowedSources };
+  return { token: 'test-token', clientId: 'gbrain_cl_source_boundary', principal: { kind: 'oauth_client', id: 'gbrain_cl_source_boundary' }, sourceId: WRITE_SRC, scopes: ['read', 'write'], allowedSources };
 }
 
 // Grant spans both sources (can READ the foreign page) vs write source only.
@@ -84,8 +98,11 @@ beforeAll(async () => {
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
+  mkdirSync(join(home, '.gbrain'));
+  writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', embedding_disabled: true }));
   await runSources(engine, ['add', WRITE_SRC, '--no-federated']);
   await runSources(engine, ['add', FOREIGN_SRC, '--no-federated']);
+  await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_name,scope,source_id,federated_read) VALUES('gbrain_cl_source_boundary','Source boundary fixture','read write',$1,$2)`, [WRITE_SRC, [WRITE_SRC, FOREIGN_SRC]]);
   await seed(FROM_SLUG, WRITE_SRC);
   await seed(TO_SHARED, WRITE_SRC);
   await seed(TO_FOREIGN, FOREIGN_SRC);
@@ -99,7 +116,9 @@ beforeAll(async () => {
 }, 120_000); // full PGLite schema init can exceed the default hook timeout under suite load
 
 afterAll(async () => {
+  await disposePersistenceConsumer(engine);
   await engine.disconnect();
+  rmSync(home, { recursive: true, force: true });
 }, 30_000);
 
 describe('add_link source-boundary diagnostics (#4109)', () => {
@@ -273,6 +292,7 @@ describe('mutation-time deletion race reclassification (#4109)', () => {
 
   function fakeEngine(pages: StoredPage[], raceDeleteSlug: string) {
     return {
+      ...stubSourceMembers([]), // the typed source and guest reads answer an empty sources table, as the raw stub did
       async getPage(slug: string, opts: { sourceId?: string; sourceIds?: string[] } = {}) {
         const sources = opts.sourceIds ?? (opts.sourceId ? [opts.sourceId] : []);
         const page = pages.find(
@@ -291,9 +311,9 @@ describe('mutation-time deletion race reclassification (#4109)', () => {
       },
       // DB-only brain: no source local_path / repo_path, so the timeline
       // write-through takes its handled:false path and the op falls through
-      // to the insert.
-      async executeRaw() {
-        return [];
+      // to the insert. #6482: the strict mode reader needs one well-formed unmanaged row.
+      async executeRaw(sql: string) {
+        return sql.includes('FROM persistence_brain') ? [{ enabled: false }] : [];
       },
       async getConfig() {
         return null;
@@ -318,31 +338,47 @@ describe('mutation-time deletion race reclassification (#4109)', () => {
     });
   });
 
-  test('add_timeline_entry reclassifies a page hard-deleted after preflight', async () => {
-    const eng = fakeEngine([{ slug: 'topics/race-tl', source_id: WRITE_SRC }], 'topics/race-tl');
-    const result = await dispatchToolCall(eng, 'add_timeline_entry', {
-      slug: 'topics/race-tl',
-      date: '2026-08-14',
-      summary: 'raced away',
-    }, UNGRANTED);
-
-    expect(result.isError).toBe(true);
-    expect(payload(result)).toMatchObject({
-      error: 'page_not_found',
-      message: `add_timeline_entry page "topics/race-tl" was not found in writable source "${WRITE_SRC}".`,
-    });
+  test('add_timeline_entry refuses a page replaced after the accepted snapshot', async () => {
+    const slug = 'topics/race-tl';
+    await seed(slug, WRITE_SRC);
+    const original = engine.readPageSnapshot;
+    let replaced = false;
+    let targetReads = 0;
+    engine.readPageSnapshot = async function (target, opts) {
+      const snapshot = await original.call(this, target, opts);
+      // The first read is the source-boundary preflight; the second is the
+      // snapshot whose page identity admission retains in the durable row.
+      if (target === slug && ++targetReads === 2) {
+        replaced = true;
+        await engine.deletePage(slug, { sourceId: WRITE_SRC });
+        await seed(slug, WRITE_SRC);
+      }
+      return snapshot;
+    };
+    try {
+      const result = await dispatchToolCall(engine, 'add_timeline_entry', {
+        slug, date: '2026-08-14', summary: 'must not reach the replacement page',
+      }, UNGRANTED);
+      expect(replaced).toBe(true);
+      expect(result.isError).toBe(true);
+      expect(payload(result)).toMatchObject({ write_error: 'page_identity_changed', write_request: { state: 'conflict' } });
+      expect(await engine.getTimeline(slug, { sourceId: WRITE_SRC })).toEqual([]);
+      expect((await engine.getPage(slug, { sourceId: WRITE_SRC }))?.compiled_truth).toBe('source-boundary fixture');
+    } finally { engine.readPageSnapshot = original; }
   });
 
   test('a page restored between reclassification reads still misses deterministically', async () => {
     // The engine miss fired, but by the time the reclassifier re-reads, the
     // page is back (delete + restore race): never internal_error.
     const eng = {
+      ...stubSourceMembers([]),
       async getPage(slug: string) {
         return { slug, source_id: WRITE_SRC } as never;
       },
       async addLink() {
         throw new PageMissingError('addLink', 'to', 'topics/race-restored', WRITE_SRC);
       },
+      async executeRaw(sql: string) { return sql.includes('FROM persistence_brain') ? [{ enabled: false }] : []; }, // explicitly unmanaged fixture (#6482: one well-formed row)
     } as unknown as BrainEngine;
     const result = await dispatchToolCall(eng, 'add_link', {
       from: 'topics/race-from',
@@ -354,5 +390,39 @@ describe('mutation-time deletion race reclassification (#4109)', () => {
       error: 'page_not_found',
       message: `add_link to page "topics/race-restored" was unavailable in writable source "${WRITE_SRC}" during the mutation.`,
     });
+  });
+});
+
+describe('GBRA-218: the source-boundary diagnostic never reveals a page the caller cannot read', () => {
+  const MISSING = 'topics/sbme-never-written';
+  const swap = <T,>(v: T, from: string, to: string): T => JSON.parse(JSON.stringify(v).replaceAll(from, to));
+  const ops = (slug: string): Array<[string, Record<string, unknown>]> => [
+    ['put_raw_data', { slug, source: 'acme-example', data: { a: 1 } }],
+    ['add_link', { from: FROM_SLUG, to: slug, link_type: 'mentions' }],
+    ['add_timeline_entry', { slug, date: '2026-01-01', summary: 'Boundary call' }],
+  ];
+  async function sameAsMissing(slug: string, missing: string, hiddenSource: string) {
+    for (const [op, params] of ops(slug)) {
+      const hidden = await dispatchToolCall(engine, op, params, GRANTED);
+      const absent = await dispatchToolCall(engine, op, swap(params, slug, missing), GRANTED);
+      expect({ op, isError: hidden.isError, body: swap(payload(hidden), slug, missing) }).toEqual({ op, isError: absent.isError, body: payload(absent) });
+      expect({ op, isError: hidden.isError }).toEqual({ op, isError: true });
+      if (hiddenSource === FOREIGN_SRC) expect(hidden.content[0]!.text).not.toContain(FOREIGN_SRC);
+    }
+  }
+
+  test('a private page that exists only in another granted source answers exactly as a missing slug', async () => {
+    const slug = 'topics/sbme-private-foreign';
+    await importFromContent(engine, slug, '---\ntype: concept\ntitle: Private foreign\nvisibility: private\n---\nPrivate fixture.', { sourceId: FOREIGN_SRC, noEmbed: true });
+    await sameAsMissing(slug, MISSING, FOREIGN_SRC);
+  });
+
+  test('a member-hidden write-source page with a readable twin answers exactly as a slug only the twin holds', async () => {
+    const slug = 'topics/sbme-twin-hidden', twinOnly = 'topics/sbme-twin-only';
+    await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1) ON CONFLICT DO NOTHING', ['alice-example']);
+    await importFromContent(engine, slug, '---\ntype: concept\ntitle: Twin hidden\nreadable_by: [alice-example]\n---\nHidden fixture.', { sourceId: WRITE_SRC, noEmbed: true });
+    await seed(slug, FOREIGN_SRC);
+    await seed(twinOnly, FOREIGN_SRC);
+    await sameAsMissing(slug, twinOnly, WRITE_SRC);
   });
 });

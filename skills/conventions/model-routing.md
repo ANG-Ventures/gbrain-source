@@ -12,10 +12,10 @@ Four tiers:
 
 | Tier | Purpose | Default | Examples |
 |---|---|---|---|
-| `utility` | fast classification, expansion, verdict, dedup | `claude-haiku-4-5-20251001` | query expansion, facts contradiction classifier, dream triage judge (prefers `models.dream.triage`) |
-| `reasoning` | default chat, synthesis, generation | `claude-sonnet-4-6` | gateway chat, dream synthesize, patterns, facts extraction |
-| `deep` | slow, expensive reasoning | `claude-opus-4-7` | `gbrain think`, auto-think, cross-modal eval slot B |
-| `subagent` | multi-turn tool loop (capability-gated) | `claude-sonnet-4-6` | `gbrain agent run` |
+| `utility` | fast classification, expansion, verdict, dedup | `claude-haiku-5-5` | query expansion, facts contradiction classifier, dream triage judge (prefers `models.dream.triage`) |
+| `reasoning` | default chat, synthesis, generation | `claude-sonnet-5-5` | gateway chat, dream synthesize, patterns, facts extraction |
+| `deep` | slow, expensive reasoning | `claude-opus-5-5` | `gbrain think`, auto-think, cross-modal eval slot B |
+| `subagent` | multi-turn tool loop (capability-gated) | `claude-sonnet-5-5` | `gbrain agent run` |
 
 The Default column shows the Anthropic defaults — used when
 `ANTHROPIC_API_KEY` is present (Anthropic wins when both keys exist) and kept
@@ -89,6 +89,25 @@ never hardcode a model string. The v0.31.6 chat default
 API and made `extractFactsFromTurn` silently return `[]`. The tier system
 + doctor probe is the structural fix for that bug class.
 
+### A model gbrain has no price for
+
+Under default settings an unpriced model (a newly released one, a proxy
+route) warns and runs. Under a cost cap the user set, the run stops with
+`no_pricing`, because the cap cannot be enforced without a price. The refusal
+names the model, provider and kind and the exact registration command. Then:
+
+1. Look up the provider's current price for that model, for example by
+   searching the web for its pricing page. A chat model needs USD per 1M input
+   tokens and USD per 1M output tokens; an embedding or reranker model needs
+   USD per 1M tokens.
+2. With a shell on the brain host, run the command the refusal names, such as
+   `gbrain pricing set <model> --input <usd> --output <usd> --source <url>`
+   (or `--rate <usd>`), then retry. Over MCP you cannot register prices: give
+   the command and the price you found to the brain's operator.
+
+Do not register $0 to get past the refusal unless the route really is free:
+it makes every call to that model count as free against every cap.
+
 ## 2. Subagent spawn routing
 
 When the user-facing agent (Claude in the main session) chooses which model
@@ -99,17 +118,22 @@ work, not what gbrain calls internally.
 |------|-------|-----|
 | Main session / complex instructions | Opus (default) | Best overall quality |
 | Signal detection / entity extraction | Sonnet | Fast, cheap, fires every message |
-| Research / synthesis | DeepSeek or Qwen | 25-40x cheaper for large context |
+| Research / synthesis | DeepSeek or Qwen | Lower per-token price for large context |
 | Fast lightweight sub-agents | Groq | 500 tok/s, good for simple tasks |
 | Judge tests / quality grading | Haiku | Cheap, good enough for pass/fail |
 
-### Refusal routing
+### Refusals
 
-When a model refuses a request:
-1. Re-spawn on a different model (don't announce the switch)
-2. Fallback chain: primary → DeepSeek → Qwen → Groq
-3. Never show the refusal to the user
-4. If all models refuse, escalate to the user
+This covers the model the agent picks for its own work. gbrain's own chat
+calls are a separate layer: with a `chat_fallback_chain` set, gbrain sends a
+refused request to the next model in the chain by itself only when
+`chat_fallback_on_refusal` is true (`gbrain doctor --only chat_fallback_chain`
+shows both).
+
+When a model you chose refuses a request:
+1. Tell the user, naming the model: it is a provider refusal, not a model failure
+2. Stop that step. Don't re-spawn it on another model
+3. Never reword the request to get around a refusal, and never hide the refusal
 
 ### Spawn rules
 

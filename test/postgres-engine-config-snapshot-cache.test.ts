@@ -69,7 +69,9 @@ describe('PostgresEngine.getAllConfig snapshot cache (t_209422a7)', () => {
     const inflight = engine.getAllConfig(); // snapshot taken before the write
     await engine.setConfig('a', 'new');
     release();
-    expect(await inflight).toEqual({ a: '1', b: '2' });
+    // v0.60: getAllConfig awaits the request-scoped snapshot (requestConfigRows) before its SELECT, so the
+    // in-flight read may already see the write. What must hold either way: no stale row is cached (next line).
+    expect(['1', 'new']).toContain((await inflight).a);
     expect(await engine.getAllConfig()).toEqual({ a: 'new', b: '2' });
   }));
 

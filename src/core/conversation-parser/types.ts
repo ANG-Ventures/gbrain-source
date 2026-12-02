@@ -86,6 +86,17 @@ export interface ParseResult {
    *  decline (the parser stays purely descriptive). Undefined when empty so
    *  healthy-page JSON output is byte-identical. */
   unrecognized_headings?: string[];
+  /** Matched anchor lines whose date could not be reconstructed (localized
+   *  month names, malformed digits). Each still opens its own message —
+   *  inheriting the previous anchor's timestamp, or the page's fallback date
+   *  at midnight for the first — so its body is never folded into the
+   *  previous speaker. Undefined when zero so healthy-page JSON output is
+   *  byte-identical. */
+  date_fallback_count?: number;
+  /** GST-3251: why a body no built-in pattern took ended no_match: every candidate was under the 5% floor
+   *  (`below_floor`) or the best one read as a list of labels with no repeated speaker (`label_list`), naming that
+   *  best pattern and its score. Undefined for an empty body or a match. */
+  no_match?: { reason: 'below_floor' | 'label_list'; pattern_id: string; score: number };
 }
 
 /**
@@ -233,6 +244,15 @@ export interface PatternEntry {
    * real transcript stays ~1.0.
    */
   score_full_body?: boolean;
+  /**
+   * Conversational-structure gate for broad label-shaped patterns
+   * (gbrain-evals N12-1). When the parsed body has at least this many
+   * turns and no speaker ever speaks twice, the page is a list of one-off
+   * labels (`**Status:** … **Owner:** … **Next step:** …`), not an
+   * exchange, and the orchestrator returns no_match. Density scoring
+   * cannot see this: a short status block clears the 0.05 floor.
+   */
+  repeat_speaker_min_turns?: number;
   /** D7: module-load validation — known-positive sample lines. */
   test_positive: string[];
   /** D7: module-load validation — known-negative sample lines. */
@@ -272,8 +292,10 @@ export interface ParseConversationOpts {
 export interface DateContext {
   /** ISO YYYY-MM-DD string. */
   fallbackDate: string;
-  /** IANA timezone (e.g. 'America/Los_Angeles') or undefined. */
+  /** Valid IANA timezone (e.g. 'America/Los_Angeles') or undefined. */
   timezone?: string;
+  /** #5430: a declared `frontmatter.timezone` that is not a valid IANA zone; timestamps stay UTC and the warning names it. */
+  invalid_timezone?: string;
   /** Which step of the derivation chain won (for debug). */
   source: 'frontmatter_date' | 'effective_date' | 'explicit' | 'epoch_default';
 }

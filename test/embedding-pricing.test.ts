@@ -1,5 +1,5 @@
 /**
- * Pricing table contract — Voyage + ZeroEntropy coverage gate.
+ * Pricing table contract — supported-provider coverage gate.
  *
  * The post-upgrade reembed cost prompt in `gbrain upgrade` falls back to
  * "estimate unavailable" on unknown providers, which is fine for safety
@@ -43,10 +43,16 @@ describe('lookupEmbeddingPrice — first-class providers', () => {
     expect(lookupEmbeddingPrice('voyage:voyage-4-nano').kind).toBe('unknown');
   });
 
-  test('ZeroEntropy zembed-1 at $0.05/MTok (v0.35.1.0+)', () => {
-    const r = lookupEmbeddingPrice('zeroentropyai:zembed-1');
+  test('Google gemini-embedding-001 at $0.15/MTok', () => {
+    const r = lookupEmbeddingPrice('google:gemini-embedding-001');
     expect(r.kind).toBe('known');
-    if (r.kind === 'known') expect(r.pricePerMTok).toBe(0.05);
+    if (r.kind === 'known') expect(r.pricePerMTok).toBe(0.15);
+  });
+
+  test('Google gemini-embedding-2 at $0.20/MTok (text rate, not shared with -001)', () => {
+    const r = lookupEmbeddingPrice('google:gemini-embedding-2');
+    expect(r.kind).toBe('known');
+    if (r.kind === 'known') expect(r.pricePerMTok).toBe(0.20);
   });
 });
 
@@ -67,9 +73,9 @@ describe('lookupEmbeddingPrice — fall-through behavior', () => {
   });
 
   test('provider name is case-insensitive', () => {
-    const r = lookupEmbeddingPrice('ZeroEntropyAI:zembed-1');
+    const r = lookupEmbeddingPrice('VoYaGe:voyage-4');
     expect(r.kind).toBe('known');
-    if (r.kind === 'known') expect(r.pricePerMTok).toBe(0.05);
+    if (r.kind === 'known') expect(r.pricePerMTok).toBe(0.06);
   });
 });
 
@@ -106,6 +112,27 @@ describe('lookupEmbeddingPrice — azure-openai alias (#4032)', () => {
   });
 });
 
+describe('lookupEmbeddingPrice — voyageai alias for the OpenRouter slug (#7034)', () => {
+  // OpenRouter names Voyage's models voyageai/<model> and bills Voyage's rates.
+  test.each([
+    ['openrouter:voyageai/voyage-4', 0.06, 'voyage:voyage-4'],
+    ['openrouter:voyageai/voyage-4-large', 0.12, 'voyage:voyage-4-large'],
+    ['openrouter:voyageai/voyage-4-lite', 0.02, 'voyage:voyage-4-lite'],
+    ['openrouter:voyageai/voyage-code-4', 0.12, 'voyage:voyage-code-4'],
+  ])('%s resolves via the voyage row', (model, expected, key) => {
+    const r = lookupEmbeddingPrice(model as string);
+    expect(r.kind).toBe('known');
+    if (r.kind === 'known') {
+      expect(r.pricePerMTok).toBe(expected as number);
+      expect(r.key).toBe(key as string);
+    }
+  });
+
+  test('voyageai model with no voyage twin stays unknown', () => {
+    expect(lookupEmbeddingPrice('openrouter:voyageai/voyage-4-nano').kind).toBe('unknown');
+  });
+});
+
 describe('lookupEmbeddingPrice — nested gateway ids (#2504)', () => {
   // Router providers (openrouter, generic gateways) wrap the upstream vendor
   // in the model segment. The router bills the vendor's per-token rate, so
@@ -114,6 +141,7 @@ describe('lookupEmbeddingPrice — nested gateway ids (#2504)', () => {
     ['openrouter:openai/text-embedding-3-large', 0.13, 'openai:text-embedding-3-large'],
     ['openrouter:voyage/voyage-4', 0.06, 'voyage:voyage-4'],
     ['openrouter:mistral/mistral-embed', 0.10, 'mistral:mistral-embed'],
+    ['openrouter:google/gemini-embedding-001', 0.15, 'google:gemini-embedding-001'],
   ])('%s falls back to the nested vendor row', (model, expected, key) => {
     const r = lookupEmbeddingPrice(model as string);
     expect(r.kind).toBe('known');
@@ -208,5 +236,21 @@ describe('#4344 — every hosted voyage recipe model has a pricing entry', () =>
     const r = lookupEmbeddingPrice(model);
     expect(r.kind).toBe('known');
     if (r.kind === 'known') expect(r.pricePerMTok).toBe(expected);
+  });
+});
+
+// Same coverage gate as #4344, for the `google` recipe: every embedding model
+// the recipe offers as HOSTED must have a pricing row, so the class (#4953 —
+// gemini-embedding-001 / gemini-embedding-2 shipped in the recipe with no
+// rows, every cost surface read "unavailable") cannot recur when Google ships
+// the next generation. Folded from #4989 (credit: dov-kela).
+describe('every hosted google recipe model has a pricing entry', () => {
+  test('recipe models ⊆ pricing table', async () => {
+    const { google } = await import('../src/core/ai/recipes/google.ts');
+    const models: string[] = (google as any).touchpoints.embedding.models;
+    expect(models).toContain('gemini-embedding-001');
+    expect(models).toContain('gemini-embedding-2');
+    const missing = models.filter((m) => lookupEmbeddingPrice(`google:${m}`).kind !== 'known');
+    expect(missing).toEqual([]);
   });
 });

@@ -11,9 +11,8 @@
  *   - Disabled-builtin honored
  *   - Timezone warning (D19) emitted when frontmatter timezone missing
  *
- * Pure-function tests; no PGLite, no LLM. The LLM polish/fallback
- * tests live in `llm-base.test.ts`, `llm-polish.test.ts`,
- * `llm-fallback.test.ts` (T4).
+ * Pure-function tests; no PGLite, no LLM. The LLM fallback tests
+ * live in `llm-base.test.ts` and `llm-fallback.test.ts` (T4).
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -23,6 +22,7 @@ import {
   applyPattern,
   scorePattern,
   scorePatternFull,
+  createPatternDetector,
 } from '../../src/core/conversation-parser/parse.ts';
 import {
   BUILTIN_PATTERNS,
@@ -678,9 +678,9 @@ describe('bold-time-dash pattern (normalized Slack Markdown)', () => {
       '2026-04-09T09:15:00Z',
     );
     expect(withoutTimezone.timezone_warning).toContain('bold-time-dash');
-    // Current time-only policy records the captured wall-clock fields with Z;
-    // timezone metadata suppresses the warning but does not convert the time.
-    expect(withTimezone.messages[0].timestamp).toBe('2026-04-09T09:15:00Z');
+    // #5430 (W14 P1.9): a declared zone converts the wall-clock time (09:15
+    // PDT is 16:15Z) and suppresses the warning; before, it only suppressed.
+    expect(withTimezone.messages[0].timestamp).toBe('2026-04-09T16:15:00Z');
     expect(withTimezone.timezone_warning).toBeUndefined();
   });
 
@@ -767,6 +767,82 @@ describe('bold-name-no-time pattern (Circleback/Granola/Zoom, no timestamp)', ()
     expect(r.messages).toHaveLength(3);
     // No fallbackDate → epoch default, still anchors at 00:00:00.
     expect(r.messages[0].timestamp).toBe('1970-01-01T00:00:00Z');
+  });
+
+  // gbrain-evals N12-1: a status note with three one-off bold labels is
+  // not a conversation. Full-body density (3/26 ≈ 0.115) clears the floor,
+  // so the gate is structural: three or more turns with no speaker ever
+  // speaking twice is a list of labels, not an exchange.
+  test('REGRESSION (N12-1): a status note with one-off bold labels is no_match', () => {
+    const filler = Array.from({ length: 22 }, (_, i) => `Paragraph ${i + 1}: the team agreed in principle and will review the plan this week.`);
+    const body = ['# Project status', '', '**Status:** green', '**Owner:** Alice Example', '**Next step:** ship the draft', '', ...filler, ''].join('\n');
+    const r = parseConversation(body, { noFallback: true, noPolish: true, page: { frontmatter: { date: '2026-04-01' } } } as any);
+    expect(r.phase).toBe('no_match');
+    expect(r.messages).toEqual([]);
+  });
+
+  // GST-3251: a documented `**Speaker** (YYYY-MM-DD h:mm AM): text` transcript whose
+  // first answer lists `**Label:** text` lines. bold-name-no-time wins the head
+  // pass, the label-list gate rejects it, and the page used to end no_match
+  // (counted as pages_skipped_unparsed) though imessage-slack clears the floor.
+  test('REGRESSION (GST-3251): a gated label list hands over to the transcript format', () => {
+    const body = [
+      '**User** (2024-03-15 9:00 AM): compare the options',
+      '**Assistant** (2024-03-15 9:01 AM): Here they are:',
+      ...['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((x) => `**Option ${x}:** detail ${x}`),
+      '**User** (2024-03-15 9:02 AM): thanks',
+    ].join('\n');
+    const r = parseConversation(body, { fallbackDate: '2024-03-15' });
+    expect(r.matched_pattern_id).toBe('imessage-slack');
+    expect(r.messages.map((m) => m.speaker)).toEqual(['User', 'Assistant', 'User']);
+    const detector = createPatternDetector();
+    detector.push(body);
+    expect(detector.finish()).toBe('imessage-slack');
+  });
+
+  // GST-3347: a short session whose one long answer leads many lines with bold
+  // text. Every `**` line used to count as a near-miss anchor, so two turns
+  // over 45 bold lines scored 4% and the page ended below the 5% floor.
+  for (const [shape, line] of [['bold headings', (i: number) => `**Step ${i}** do thing ${i}`], ['bold labels', (i: number) => `**Step ${i}:** do thing ${i}`]] as const) {
+    test(`REGRESSION (GST-3347): a two-turn transcript whose answer has 45 lines of ${shape} parses`, () => {
+      const body = [
+        '**User** (2024-03-15 9:00 AM): what is the plan?',
+        '**Assistant** (2024-03-15 9:01 AM): Here it is:',
+        ...Array.from({ length: 45 }, (_, i) => line(i + 1)),
+      ].join('\n');
+      const r = parseConversation(body, { fallbackDate: '2024-03-15' });
+      expect(r.matched_pattern_id).toBe('imessage-slack');
+      expect(r.messages.map((m) => m.speaker)).toEqual(['User', 'Assistant']);
+      expect(r.messages[1]!.text.split('\n')).toHaveLength(46);
+      const detector = createPatternDetector();
+      detector.push(body);
+      expect(detector.finish()).toBe('imessage-slack');
+    });
+  }
+
+  test('GST-3347 control: one stray transcript line in bold-heavy notes stays no_match', () => {
+    const body = ['Notes from the offsite.', '**Alice Example** (2024-03-15 9:00 AM): one quoted line',
+      ...Array.from({ length: 30 }, (_, i) => `**Item ${i}** detail ${i}`), ...Array.from({ length: 30 }, (_, i) => `prose line ${i}`)].join('\n');
+    expect(parseConversation(body, { fallbackDate: '2024-03-15' }).phase).toBe('no_match');
+  });
+
+  test('GST-3251: a no_match names why and the best pattern', () => {
+    const body = ['A', 'B', 'C', 'D'].map((x) => `**Option ${x}:** detail ${x}`).join('\n');
+    const r = parseConversation(body, { fallbackDate: '2026-04-01' });
+    expect(r.no_match).toEqual({ reason: 'label_list', pattern_id: 'bold-name-no-time', score: expect.any(Number) });
+    expect(parseConversation('Plain prose only.\nNothing else here.', {}).no_match?.reason).toBe('below_floor');
+  });
+
+  test('N12-1 control: a three-person exchange where someone speaks twice still parses', () => {
+    const body = [
+      '**Alice Example:** shall we start?',
+      '**Bob Example:** ready.',
+      '**Carol Example:** me too.',
+      '**Alice Example:** great, first item.',
+    ].join('\n');
+    const r = parseConversation(body, { fallbackDate: '2026-04-01' });
+    expect(r.matched_pattern_id).toBe('bold-name-no-time');
+    expect(r.messages).toHaveLength(4);
   });
 
   // REGRESSION: must NOT shadow bold-paren-time. A `**Name** (00:00): text`
@@ -1336,5 +1412,64 @@ describe('unrecognized_headings — folded speaker headings surface (#4136)', ()
       source: 'explicit',
     });
     expect(messages.length).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Date-fallback anchoring (#4681 narrow cut): an anchor whose date cannot be
+// reconstructed still opens its own message instead of being dropped and
+// folding its body into the previous speaker.
+// ---------------------------------------------------------------------------
+
+describe('date-fallback anchoring applies to every pattern (#4681)', () => {
+  test('a telegram anchor with an unknown month opens a fallback-dated message instead of folding', () => {
+    // buildIso() returning null used to drop the anchor; on a multi_line
+    // pattern the body then folded into the PREVIOUS speaker while the parse
+    // still returned regex_match (silent misattribution). Reachable on
+    // telegram-text-export with any non-English 3-letter month.
+    const body = [
+      'Alice Doe, [Mar 15, 2024 at 6:37:00 PM]',
+      'hello',
+      'Bob Roe, [Xyz 15, 2024 at 6:38:00 PM]',
+      'bad month',
+      'Alice Doe, [Mar 15, 2024 at 6:39:00 PM]',
+      'bye',
+    ].join('\n');
+    const r = parseConversation(body, { fallbackDate: '2024-03-15' });
+    expect(r.matched_pattern_id).toBe('telegram-text-export');
+    expect(r.messages).toHaveLength(3);
+    expect(r.messages[0].text).toBe('hello');
+    expect(r.messages[1].speaker).toContain('Bob');
+    expect(r.messages[1].text).toBe('bad month');
+    // Inherits the previous anchor's timestamp (NOT midnight): a midnight
+    // stamp mid-page would open a new too-short segment downstream in
+    // extract-conversation-facts and lose the following message.
+    expect(r.messages[1].timestamp).toBe('2024-03-15T18:37:00Z');
+    expect(r.messages[2].text).toBe('bye');
+    expect(r.date_fallback_count).toBe(1);
+  });
+
+  test('a first-anchor date failure anchors at midnight of the page fallback date', () => {
+    const body = [
+      'Bob Roe, [Xyz 15, 2024 at 6:38:00 PM]',
+      'bad month',
+      'Alice Doe, [Mar 15, 2024 at 6:39:00 PM]',
+      'bye',
+    ].join('\n');
+    const r = parseConversation(body, { fallbackDate: '2024-03-15' });
+    expect(r.matched_pattern_id).toBe('telegram-text-export');
+    expect(r.messages).toHaveLength(2);
+    expect(r.messages[0].speaker).toContain('Bob');
+    expect(r.messages[0].text).toBe('bad month');
+    expect(r.messages[0].timestamp).toBe('2024-03-15T00:00:00Z');
+    expect(r.date_fallback_count).toBe(1);
+  });
+
+  test('healthy pages carry no date_fallback_count (JSON stays byte-identical)', () => {
+    const body = ['Alice Doe, [Mar 15, 2024 at 6:37:00 PM]', 'hello', 'Bob Roe, [Mar 15, 2024 at 6:38:00 PM]', 'hi'].join('\n');
+    const r = parseConversation(body, { fallbackDate: '2024-03-15' });
+    expect(r.messages).toHaveLength(2);
+    expect(r.date_fallback_count).toBeUndefined();
+    expect('date_fallback_count' in JSON.parse(JSON.stringify(r))).toBe(false);
   });
 });
