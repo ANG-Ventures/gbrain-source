@@ -206,4 +206,11 @@ Left for the owner:
      maintenance-fence patch (gbrain-source deploy/stack), rail_render.py/grounding.sh lines (cosmetic).
   6. Drop the fork artifacts on green (73-schema-cleanup.sql) or keep any of them; blue keeps them 7 days either way.
 
-deviations: none on live. Rehearsal containers/DBs on ace-media scratch only.
+deviations: none on live. Rehearsal containers/DBs on ace-media scratch only; removed at the end with readback
+(container count 0, /srv/ci/scratch/t_f628f63e gone). The source dump is untouched: 9,086,039,174 bytes, mtime 08:31:56.
+
+follow-ups:
+- gbrain-source deploy/stack: land proposed/deploy-stack-maintenance-fence.patch (+ its test) before the window
+- hermes-agent plugins/memory/mem0/gbrain_recall.py: land proposed/hermes-agent-gbrain_recall.patch, gateway restart
+- ~/gbrain/rail_render.py is untracked on the Studio (score printer); track it in ANG-Ventures/gbrain
+- deploy/stack/tests/*.py still run in no CI workflow (152 pass locally with the patch)
