@@ -63,15 +63,19 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       keywordOrFallback: true,
       tokenBudget: 4000,
       expansion: false,
+      // ranker wave — null = legacy weighting (byte-identical to pre-knob fusion).
+      expansion_variant_budget: null,
       searchLimit: 10,
       reranker_enabled: false,
-      reranker_model: 'voyage:rerank-2.5',
+      reranker_model: 'voyage:rerank-3-lite',
       reranker_top_n_in: 30,
       reranker_top_n_out: null,
       reranker_timeout_ms: 5000,
       floor_ratio: undefined,
       title_boost: 1.25,
       evidence_cosine_floor: 0.8,
+      reranker_gate: 'off',
+      reranker_gate_min_gap: 0.05,
       ...CROSS_MODAL_DEFAULTS,
       graph_signals: false,
       ...CR_DISABLED_DEFAULT,
@@ -84,6 +88,21 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       // v0.43 — relational recall OFF for conservative.
       relationalRetrieval: false,
       relational_retrieval_depth: 2,
+      // ranker wave (R1) — relational rerank pin, 3 in every bundle (0 = off).
+      relational_rerank_pin: 3,
+      relational_planner: false,
+      relational_orient_onehop: false,
+      relational_chain_slots: 10,
+      diverse_pool_depth: 0,
+      collapse: true,
+      rank_priors: true,
+      keyword_phrase: false,
+      qualified_aliases: false,
+      title_qualified: false,
+      // ranker wave (Phase E2) — keyword-arm confidence floor OFF in every bundle until the Cat 13 receipt.
+      keyword_arm_confidence_floor: null,
+      // ranker wave (Phase E3) — metadata boost gate `lexical` in every bundle since the Cat 13 held-out receipt (`always` = pre-wave pipeline).
+      metadata_boost_gate: 'lexical',
     });
   });
 
@@ -98,9 +117,10 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       keywordOrFallback: true,
       tokenBudget: 12000,
       expansion: false,
+      expansion_variant_budget: null,
       searchLimit: 25,
       reranker_enabled: true,
-      reranker_model: 'voyage:rerank-2.5',
+      reranker_model: 'voyage:rerank-3-lite',
       // v0.42.3.0 D4: topNIn = searchLimit (25), was 30.
       reranker_top_n_in: 25,
       reranker_top_n_out: null,
@@ -108,18 +128,35 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       floor_ratio: undefined,
       title_boost: 1.25,
       evidence_cosine_floor: 0.8,
+      reranker_gate: 'off',
+      reranker_gate_min_gap: 0.05,
       ...CROSS_MODAL_DEFAULTS,
       graph_signals: true,
       ...CR_DISABLED_DEFAULT,
       contextual_retrieval: 'title',
-      // v0.42.3.0 — autocut ON.
-      autocut: true,
+      // autocut OFF since the ranker wave (rule R2 receipt).
+      autocut: false,
       autocut_jump: 0.2,
       autocut_min_top: 0.35,
       autocut_min_keep: 1,
       // v0.43 — relational recall ON for balanced.
       relationalRetrieval: true,
       relational_retrieval_depth: 2,
+      // ranker wave (R1) — relational rerank pin, 3 in every bundle (0 = off).
+      relational_rerank_pin: 3,
+      relational_planner: true,
+      relational_orient_onehop: false,
+      relational_chain_slots: 10,
+      diverse_pool_depth: 0,
+      collapse: true,
+      rank_priors: true,
+      keyword_phrase: false,
+      qualified_aliases: false,
+      title_qualified: false,
+      // ranker wave (Phase E2) — keyword-arm confidence floor OFF in every bundle until the Cat 13 receipt.
+      keyword_arm_confidence_floor: null,
+      // ranker wave (Phase E3) — metadata boost gate `lexical` in every bundle since the Cat 13 held-out receipt (`always` = pre-wave pipeline).
+      metadata_boost_gate: 'lexical',
     });
   });
 
@@ -131,10 +168,12 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       intentWeighting: true,
       keywordOrFallback: true,
       tokenBudget: undefined,
-      expansion: true,
+      // GBRA-94 (2026-10-14): off, like the other two bundles.
+      expansion: false,
+      expansion_variant_budget: null,
       searchLimit: 50,
       reranker_enabled: true,
-      reranker_model: 'voyage:rerank-2.5',
+      reranker_model: 'voyage:rerank-3-lite',
       // v0.42.3.0 D4: topNIn = searchLimit (50), was 30.
       reranker_top_n_in: 50,
       reranker_top_n_out: null,
@@ -142,18 +181,35 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       floor_ratio: undefined,
       title_boost: 1.25,
       evidence_cosine_floor: 0.8,
+      reranker_gate: 'off',
+      reranker_gate_min_gap: 0.05,
       ...CROSS_MODAL_DEFAULTS,
       graph_signals: true,
       ...CR_DISABLED_DEFAULT,
       contextual_retrieval: 'per_chunk_synopsis',
-      // v0.42.3.0 — autocut ON.
-      autocut: true,
+      // autocut OFF since the ranker wave (rule R2 receipt).
+      autocut: false,
       autocut_jump: 0.2,
       autocut_min_top: 0.35,
       autocut_min_keep: 1,
       // v0.43 — relational recall ON for tokenmax.
       relationalRetrieval: true,
       relational_retrieval_depth: 2,
+      // ranker wave (R1) — relational rerank pin, 3 in every bundle (0 = off).
+      relational_rerank_pin: 3,
+      relational_planner: true,
+      relational_orient_onehop: false,
+      relational_chain_slots: 10,
+      diverse_pool_depth: 0,
+      collapse: true,
+      rank_priors: true,
+      keyword_phrase: false,
+      qualified_aliases: false,
+      title_qualified: false,
+      // ranker wave (Phase E2) — keyword-arm confidence floor OFF in every bundle until the Cat 13 receipt.
+      keyword_arm_confidence_floor: null,
+      // ranker wave (Phase E3) — metadata boost gate `lexical` in every bundle since the Cat 13 held-out receipt (`always` = pre-wave pipeline).
+      metadata_boost_gate: 'lexical',
     });
   });
 
@@ -252,19 +308,19 @@ describe('resolveSearchMode resolution chain', () => {
   test('per-call false-y values (false / 0) still beat fallback', () => {
     const r = resolveSearchMode({
       mode: 'tokenmax',
-      perCall: { expansion: false, cache_enabled: false },
+      perCall: { reranker_enabled: false, cache_enabled: false },
     });
-    expect(r.expansion).toBe(false); // beat tokenmax's true
+    expect(r.reranker_enabled).toBe(false); // beat tokenmax's true
     expect(r.cache_enabled).toBe(false); // beat tokenmax's true
   });
 
   test('undefined fields in perCall fall through (not coerced to false)', () => {
     const r = resolveSearchMode({
       mode: 'tokenmax',
-      perCall: { tokenBudget: undefined, expansion: undefined },
+      perCall: { tokenBudget: undefined, reranker_enabled: undefined },
     });
     expect(r.tokenBudget).toBeUndefined(); // from tokenmax bundle
-    expect(r.expansion).toBe(true); // from tokenmax bundle, NOT overridden
+    expect(r.reranker_enabled).toBe(true); // from tokenmax bundle, NOT overridden
   });
 });
 
@@ -307,12 +363,12 @@ describe('v0.40.6.1 — reranker_timeout_ms threads recipe default through resol
     expect(r.reranker_timeout_ms).toBe(100);
   });
 
-  test('ZE (no recipe default) regression: still gets bundle default of 5000ms', () => {
-    // ZeroEntropy's recipe does not declare default_timeout_ms — its hosted
+  test('Voyage (no recipe default) regression: still gets bundle default of 5000ms', () => {
+    // Voyage's recipe does not declare default_timeout_ms — its hosted
     // path is fast enough that the bundle default suffices.
     const r = resolveSearchMode({
       mode: 'balanced',
-      overrides: { reranker_model: 'zeroentropyai:zerank-2' },
+      overrides: { reranker_model: 'voyage:rerank-2.5' },
     });
     expect(r.reranker_timeout_ms).toBe(5000);
   });
@@ -335,12 +391,20 @@ describe('attributeKnob source attribution', () => {
     expect(a.value).toBe(999);
   });
 
-  test('override source labels the config key path', () => {
-    const input = { mode: 'conservative', overrides: { cache_enabled: false } };
+  test('override source labels the REAL config key path, not the knob name (#4605)', () => {
+    // `gbrain search modes` prints source_detail verbatim as a copy-pasteable
+    // `gbrain config set` target, so it must be the key mode.ts reads.
+    const input = {
+      mode: 'conservative',
+      overrides: { cache_enabled: false, reranker_top_n_in: 5, relationalRetrieval: false },
+    };
     const resolved = resolveSearchMode(input);
     const a = attributeKnob('cache_enabled', input, resolved);
     expect(a.source).toBe('override');
-    expect(a.source_detail).toContain('search.cache_enabled');
+    expect(a.source_detail).toContain('search.cache.enabled');
+    expect(a.source_detail).not.toContain('search.cache_enabled');
+    expect(attributeKnob('reranker_top_n_in', input, resolved).source_detail).toBe('config: search.reranker.top_n_in');
+    expect(attributeKnob('relationalRetrieval', input, resolved).source_detail).toBe('config: search.relational_retrieval');
   });
 
   test('mode source labels the mode name', () => {
@@ -416,7 +480,7 @@ describe('knobsHash determinism + cross-mode separation (CDX-4)', () => {
     // v0.43: bumped 9→10 for the relational recall arm (rel=/reld=) — a
     // relational-on write must not be served to a relational-off lookup.
     // #1400: bumped 10→11 for the asymmetric input_type fix — embedQuery()
-    // now produces query-side vectors for asymmetric providers (zembed-1,
+    // now produces query-side vectors for asymmetric providers (voyage-4,
     // Voyage v3+), so rows keyed on pre-fix document-side query vectors
     // must not be served to post-fix lookups.
     // #2825: bumped 11→12 to fold the resolved hard-exclude prefix list
@@ -456,7 +520,17 @@ describe('knobsHash determinism + cross-mode separation (CDX-4)', () => {
     // 27→28: compiledTruthBoost suppresses the 2x boost for synthetic
     // chunkless title rows (#4256, fixes #3695's fusion path) — reorders
     // fused rows for identical knobs; version-only invalidation.
-    expect(KNOBS_HASH_VERSION).toBe(28);
+    // 28→29: evb= expansion variant budget fold (ranker wave) — budget-weighted
+    // variant fusion reorders rows for identical knobs; null hashes as legacy.
+    // v=29 ALSO carries rrp= (relational rerank pin, ranker wave R1) — same
+    // epoch, no extra bump: neither part had shipped in a release yet.
+    // v=29 ALSO carries kacf= (keyword-arm confidence floor, ranker wave
+    // Phase E2 / Cat 13) — same unshipped epoch; null hashes as off.
+    // v=29 ALSO carries mbg= (metadata boost gate, ranker wave Phase E3 /
+    // Cat 13) — same unshipped epoch; a partial literal hashes as always.
+    // 29→30 (#5889): exact-title-first title-arm order + weight-A remote
+    // title predicate reorder rows for identical knobs; version-only.
+    expect(KNOBS_HASH_VERSION).toBe(32);
   });
 
   test('#3515: detail set vs unset produces DIFFERENT hashes (cache contamination prevention)', () => {
@@ -486,7 +560,15 @@ describe('knobsHash determinism + cross-mode separation (CDX-4)', () => {
     // adaptive-on calls now cache instead of skipping.
     // 27→28: compiledTruthBoost synthetic-row suppression (#4256/#3695) —
     // version-only invalidation.
-    expect(KNOBS_HASH_VERSION).toBe(28);
+    // 28→29: evb= expansion variant budget fold (ranker wave) — budget-weighted
+    // variant fusion reorders rows for identical knobs; null hashes as legacy.
+    // v=29 ALSO carries rrp= (relational rerank pin, ranker wave R1) — same
+    // epoch, no extra bump: neither part had shipped in a release yet.
+    // v=29 ALSO carries kacf= (keyword-arm confidence floor, ranker wave
+    // Phase E2 / Cat 13) — same unshipped epoch; null hashes as off.
+    // v=29 ALSO carries mbg= (metadata boost gate, ranker wave Phase E3 /
+    // Cat 13) — same unshipped epoch; a partial literal hashes as always.
+    expect(KNOBS_HASH_VERSION).toBe(32);
   });
 
   test('#4352 follow-up: excludePrivate true vs false produces DIFFERENT hashes (cache contamination prevention)', () => {
@@ -702,14 +784,22 @@ describe('v0.40.4 — graph_signals knob', () => {
 });
 
 describe('v0.42.3.0 — autocut knobs', () => {
-  test('KNOBS_HASH_VERSION is 28 (…; 24→25 keywordOrFallback knob kof=; 25→26 salience/recency + intent_patterns fold #4415; 26→27 adaptive-return gate + intent fold E5b/F11; 27→28 compiledTruthBoost synthetic-row suppression #4256)', () => {
-    expect(KNOBS_HASH_VERSION).toBe(28);
+  test('KNOBS_HASH_VERSION is 32 (…; 25→26 salience/recency + intent_patterns fold #4415; 26→27 adaptive-return gate + intent fold E5b/F11; 27→28 compiledTruthBoost synthetic-row suppression #4256; 28→29 evb= expansion variant budget fold; 30→31 rrg=/rrgg=/ecf= rerank gate fold W3)', () => { // pregate-literal: KNOBS_HASH_VERSION=31 the title lists the version history (30→31)
+    // 28→29: evb= expansion variant budget fold (ranker wave) — budget-weighted
+    // variant fusion reorders rows for identical knobs; null hashes as legacy.
+    // v=29 ALSO carries rrp= (relational rerank pin, ranker wave R1) — same
+    // epoch, no extra bump: neither part had shipped in a release yet.
+    // v=29 ALSO carries kacf= (keyword-arm confidence floor, ranker wave
+    // Phase E2 / Cat 13) — same unshipped epoch; null hashes as off.
+    // v=29 ALSO carries mbg= (metadata boost gate, ranker wave Phase E3 /
+    // Cat 13) — same unshipped epoch; a partial literal hashes as always.
+    expect(KNOBS_HASH_VERSION).toBe(32);
   });
 
-  test('bundle defaults: conservative off, balanced/tokenmax on @0.20', () => {
+  test('bundle defaults: autocut off in every bundle (ranker wave rule R2), jump 0.20 kept for operators who re-enable it', () => {
     expect(MODE_BUNDLES.conservative.autocut).toBe(false);
-    expect(MODE_BUNDLES.balanced.autocut).toBe(true);
-    expect(MODE_BUNDLES.tokenmax.autocut).toBe(true);
+    expect(MODE_BUNDLES.balanced.autocut).toBe(false);
+    expect(MODE_BUNDLES.tokenmax.autocut).toBe(false);
     for (const m of ['conservative', 'balanced', 'tokenmax'] as const) {
       expect(MODE_BUNDLES[m].autocut_jump).toBe(0.2);
     }
@@ -747,9 +837,10 @@ describe('v0.42.3.0 — autocut knobs', () => {
   });
 
   test('knobsHash includes ac= / acj= — autocut-on vs off differ', () => {
-    const on = knobsHash(resolveSearchMode({ mode: 'balanced' })); // autocut true
-    const off = knobsHash(resolveSearchMode({ mode: 'balanced', perCall: { autocut: false } }));
+    const off = knobsHash(resolveSearchMode({ mode: 'balanced' })); // autocut false (bundle default)
+    const on = knobsHash(resolveSearchMode({ mode: 'balanced', perCall: { autocut: true } }));
     expect(on).not.toBe(off);
+    expect(knobsHash(resolveSearchMode({ mode: 'balanced', perCall: { autocut: false } }))).toBe(off);
   });
 
   test('knobsHash differs on jump sensitivity', () => {
@@ -882,13 +973,15 @@ describe('v0.46.15 — retrieval-wave knobs (evidence_cosine_floor + autocut_min
     expect(base).not.toBe(tuned);
   });
 
-  test('evidence_cosine_floor is label-only — deliberately NOT in knobsHash', () => {
-    // The floor relabels evidence strings on already-fetched results; it never
-    // changes WHICH rows come back, so folding it into the cache key would
-    // fragment the cache for zero isolation benefit.
+  test('evidence_cosine_floor folds into knobsHash (ecf=, v=31): it decides the rerank gate grade', () => { // pregate-literal: KNOBS_HASH_VERSION=31 ecf= joined the hash at version 31
+    // Label-only until W3: the floor now decides whether a high_vector_match
+    // rank-1 is gate-strong, so a row written under one floor must not serve
+    // a lookup under another. An explicit bundle-default floor hashes as the default.
     const base = knobsHash(resolveSearchMode({ mode: 'balanced' }));
     const relabeled = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { evidence_cosine_floor: 0.5 } }));
-    expect(relabeled).toBe(base);
+    const same = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { evidence_cosine_floor: 0.8 } }));
+    expect(relabeled).not.toBe(base);
+    expect(same).toBe(base);
   });
 });
 
@@ -938,5 +1031,161 @@ describe('adaptive-return knobs hash fold (v=27, 2026-08 fix wave E5b)', () => {
 
   test('differing resolved intent class diverges (outside-voice F11: an entity-capped row cannot serve a concept lookup via semantic similarity)', () => {
     expect(ar({ intent: 'entity' })).not.toBe(ar({ intent: 'concept' }));
+  });
+});
+
+describe('ranker wave — expansion_variant_budget knob (null = legacy weighting)', () => {
+  test('every bundle lands at null (behavior-preserving; weighting flips only on receipt)', () => {
+    for (const m of SEARCH_MODES) {
+      expect(MODE_BUNDLES[m].expansion_variant_budget).toBeNull();
+    }
+  });
+
+  test('loadOverridesFromConfig parses a number in (0, 4] and the legacy literal', () => {
+    expect(loadOverridesFromConfig({ 'search.expansion_variant_budget': '0.5' }).expansion_variant_budget).toBe(0.5);
+    expect(loadOverridesFromConfig({ 'search.expansion_variant_budget': '4' }).expansion_variant_budget).toBe(4);
+    expect(loadOverridesFromConfig({ 'search.expansion_variant_budget': 'legacy' }).expansion_variant_budget).toBeNull();
+    expect(loadOverridesFromConfig({ 'search.expansion_variant_budget': 'null' }).expansion_variant_budget).toBeNull();
+    expect(loadOverridesFromConfig({ 'search.expansion_variant_budget': 'LEGACY' }).expansion_variant_budget).toBeNull();
+  });
+
+  test('out-of-range / non-numeric values are ignored (fall through to the bundle)', () => {
+    expect(loadOverridesFromConfig({ 'search.expansion_variant_budget': '0' }).expansion_variant_budget).toBeUndefined();
+    expect(loadOverridesFromConfig({ 'search.expansion_variant_budget': '5' }).expansion_variant_budget).toBeUndefined();
+    expect(loadOverridesFromConfig({ 'search.expansion_variant_budget': '-1' }).expansion_variant_budget).toBeUndefined();
+    expect(loadOverridesFromConfig({ 'search.expansion_variant_budget': 'x' }).expansion_variant_budget).toBeUndefined();
+    expect(loadOverridesFromConfig({})).not.toHaveProperty('expansion_variant_budget');
+    // Unset key → bundle value (null) resolves through the pick chain.
+    expect(resolveSearchMode({ mode: 'tokenmax', overrides: loadOverridesFromConfig({ 'search.expansion_variant_budget': '5' }) }).expansion_variant_budget).toBeNull();
+  });
+
+  test('resolution chain: per-call > config override > bundle (null override is honored, not skipped)', () => {
+    expect(resolveSearchMode({ mode: 'tokenmax', overrides: { expansion_variant_budget: 0.5 } }).expansion_variant_budget).toBe(0.5);
+    expect(resolveSearchMode({ mode: 'tokenmax', overrides: { expansion_variant_budget: 0.5 }, perCall: { expansion_variant_budget: 2 } }).expansion_variant_budget).toBe(2);
+    // An explicit `legacy` (null) override must win over a hypothetical non-null bundle — pick() keys on !== undefined.
+    expect(resolveSearchMode({ mode: 'tokenmax', overrides: { expansion_variant_budget: null }, perCall: {} }).expansion_variant_budget).toBeNull();
+    expect(attributeKnob('expansion_variant_budget', { mode: 'tokenmax', overrides: { expansion_variant_budget: null } }, resolveSearchMode({ mode: 'tokenmax', overrides: { expansion_variant_budget: null } })).source).toBe('override');
+  });
+
+  test('SEARCH_MODE_CONFIG_KEYS carries the key (modes --reset clears it)', () => {
+    expect(SEARCH_MODE_CONFIG_KEYS).toContain('search.expansion_variant_budget');
+  });
+
+  test('knobsHash folds the budget: legacy vs 0.5 vs 1.0 all differ; legacy is stable', () => {
+    const legacy = knobsHash(resolveSearchMode({ mode: 'tokenmax' }));
+    const legacyExplicit = knobsHash(resolveSearchMode({ mode: 'tokenmax', overrides: { expansion_variant_budget: null } }));
+    const half = knobsHash(resolveSearchMode({ mode: 'tokenmax', overrides: { expansion_variant_budget: 0.5 } }));
+    const one = knobsHash(resolveSearchMode({ mode: 'tokenmax', overrides: { expansion_variant_budget: 1.0 } }));
+    expect(legacy).toBe(legacyExplicit);
+    expect(half).not.toBe(legacy);
+    expect(one).not.toBe(legacy);
+    expect(one).not.toBe(half);
+  });
+});
+
+describe('ranker wave (R1) — relational_rerank_pin knob (relational rows bypass reranker demotion)', () => {
+  test('every bundle pins 3 (the R1 receipt fix rides the default path — conservative has no reranker, so it is a no-op there)', () => {
+    for (const m of SEARCH_MODES) {
+      expect(MODE_BUNDLES[m].relational_rerank_pin).toBe(3);
+    }
+  });
+
+  test('loadOverridesFromConfig parses a non-negative integer <= 10 and the off literal', () => {
+    expect(loadOverridesFromConfig({ 'search.relational_rerank_pin': '0' }).relational_rerank_pin).toBe(0);
+    expect(loadOverridesFromConfig({ 'search.relational_rerank_pin': '5' }).relational_rerank_pin).toBe(5);
+    expect(loadOverridesFromConfig({ 'search.relational_rerank_pin': '10' }).relational_rerank_pin).toBe(10);
+    expect(loadOverridesFromConfig({ 'search.relational_rerank_pin': 'off' }).relational_rerank_pin).toBe(0);
+    expect(loadOverridesFromConfig({ 'search.relational_rerank_pin': 'OFF' }).relational_rerank_pin).toBe(0);
+    expect(loadOverridesFromConfig({ 'search.relational_rerank_pin': 'false' }).relational_rerank_pin).toBe(0);
+  });
+
+  test('out-of-range / non-integer / garbage values are ignored (fall through to the bundle)', () => {
+    for (const bad of ['11', '-1', '2.5', 'x', '', 'true']) {
+      expect(loadOverridesFromConfig({ 'search.relational_rerank_pin': bad })).not.toHaveProperty('relational_rerank_pin');
+    }
+    expect(loadOverridesFromConfig({})).not.toHaveProperty('relational_rerank_pin');
+    expect(resolveSearchMode({ mode: 'balanced', overrides: loadOverridesFromConfig({ 'search.relational_rerank_pin': '11' }) }).relational_rerank_pin).toBe(3);
+  });
+
+  test('resolution chain: per-call > config override > bundle (an explicit 0 override is honored, not skipped)', () => {
+    expect(resolveSearchMode({ mode: 'balanced', overrides: { relational_rerank_pin: 0 } }).relational_rerank_pin).toBe(0);
+    expect(resolveSearchMode({ mode: 'balanced', overrides: { relational_rerank_pin: 0 }, perCall: { relational_rerank_pin: 5 } }).relational_rerank_pin).toBe(5);
+    expect(resolveSearchMode({ mode: 'balanced', overrides: { relational_rerank_pin: 1 }, perCall: {} }).relational_rerank_pin).toBe(1);
+    expect(attributeKnob('relational_rerank_pin', { mode: 'balanced', overrides: { relational_rerank_pin: 0 } }, resolveSearchMode({ mode: 'balanced', overrides: { relational_rerank_pin: 0 } })).source).toBe('override');
+    expect(attributeKnob('relational_rerank_pin', { mode: 'balanced' }, resolveSearchMode({ mode: 'balanced' })).source).toBe('mode');
+  });
+
+  test('SEARCH_MODE_CONFIG_KEYS carries the key (modes --reset clears it)', () => {
+    expect(SEARCH_MODE_CONFIG_KEYS).toContain('search.relational_rerank_pin');
+  });
+
+  test('knobsHash folds the pin (rrp=): 3 vs 0 vs 1 all differ; explicit 3 equals the bundle default', () => {
+    const dflt = knobsHash(resolveSearchMode({ mode: 'balanced' }));
+    const three = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { relational_rerank_pin: 3 } }));
+    const off = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { relational_rerank_pin: 0 } }));
+    const one = knobsHash(resolveSearchMode({ mode: 'balanced', perCall: { relational_rerank_pin: 1 } }));
+    expect(three).toBe(dflt);
+    expect(off).not.toBe(dflt);
+    expect(one).not.toBe(dflt);
+    expect(one).not.toBe(off);
+    // The pin rides KNOBS_HASH_VERSION 29 together with evb= — no separate bump.
+    expect(KNOBS_HASH_VERSION).toBe(32);
+  });
+});
+
+describe('multi-hop planner knobs (relational_planner, relational_orient_onehop)', () => {
+  test('balanced and tokenmax ship the planner on (held-out verdict); conservative off; one-hop orientation opt-in everywhere', () => {
+    expect(MODE_BUNDLES.conservative.relational_planner).toBe(false);
+    for (const m of ['balanced', 'tokenmax'] as const) expect(MODE_BUNDLES[m].relational_planner).toBe(true);
+    for (const m of ['conservative', 'balanced', 'tokenmax'] as const) expect(MODE_BUNDLES[m].relational_orient_onehop).toBe(false);
+  });
+
+  test('config booleans parse; garbage falls through', () => {
+    expect(loadOverridesFromConfig({ 'search.relational_planner': 'true' }).relational_planner).toBe(true);
+    expect(loadOverridesFromConfig({ 'search.relational_planner': 'off' }).relational_planner).toBe(false);
+    expect(loadOverridesFromConfig({ 'search.relational_planner': 'maybe' }).relational_planner).toBeUndefined();
+    expect(loadOverridesFromConfig({ 'search.relational_orient_onehop': '0' }).relational_orient_onehop).toBe(false);
+    expect(loadOverridesFromConfig({ 'search.relational_chain_slots': '3' }).relational_chain_slots).toBe(3);
+    expect(loadOverridesFromConfig({ 'search.relational_chain_slots': '11' }).relational_chain_slots).toBeUndefined();
+  });
+
+  test('knobsHash: planner off ignores chain slots; on folds slots and orientation in', () => {
+    const dflt = knobsHash(resolveSearchMode({ mode: 'balanced' }));
+    const explicitOn = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { relational_planner: true, relational_orient_onehop: false } }));
+    const off = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { relational_planner: false } }));
+    const offSlots = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { relational_planner: false, relational_chain_slots: 3 } }));
+    const onSlots = knobsHash(resolveSearchMode({ mode: 'balanced', perCall: { relational_chain_slots: 0 } }));
+    const orient = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { relational_orient_onehop: true } }));
+    expect(explicitOn).toBe(dflt);
+    expect(offSlots).toBe(off);
+    expect(new Set([dflt, off, onSlots, orient]).size).toBe(4);
+  });
+});
+
+describe('qualified_aliases / title_qualified mode knobs', () => {
+  test('off in every bundle', () => {
+    for (const m of ['conservative', 'balanced', 'tokenmax'] as const) {
+      expect(MODE_BUNDLES[m].qualified_aliases).toBe(false);
+      expect(MODE_BUNDLES[m].title_qualified).toBe(false);
+    }
+  });
+
+  test('config parses into the overrides; a bad value is ignored', () => {
+    expect(loadOverridesFromConfig({ 'search.qualified_aliases': 'true' }).qualified_aliases).toBe(true);
+    expect(loadOverridesFromConfig({ 'search.title_qualified': 'on' }).title_qualified).toBe(true);
+    expect(loadOverridesFromConfig({ 'search.qualified_aliases': 'false' }).qualified_aliases).toBe(false);
+    expect(loadOverridesFromConfig({ 'search.qualified_aliases': 'maybe' }).qualified_aliases).toBeUndefined();
+    expect(loadOverridesFromConfig({ 'search.title_qualified': 'yes please' }).title_qualified).toBeUndefined();
+    expect(resolveSearchMode({ mode: 'balanced', overrides: { qualified_aliases: true } }).qualified_aliases).toBe(true);
+  });
+
+  test('knobsHash: off keeps every existing key; each knob on segregates the cache on its own', () => {
+    const dflt = knobsHash(resolveSearchMode({ mode: 'balanced' }));
+    const explicitOff = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { qualified_aliases: false, title_qualified: false } }));
+    const qa = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { qualified_aliases: true } }));
+    const tq = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { title_qualified: true } }));
+    const both = knobsHash(resolveSearchMode({ mode: 'balanced', overrides: { qualified_aliases: true, title_qualified: true } }));
+    expect(explicitOff).toBe(dflt);
+    expect(new Set([dflt, qa, tq, both]).size).toBe(4);
   });
 });

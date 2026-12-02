@@ -5,10 +5,10 @@
 > migration files that `gbrain upgrade` / `gbrain post-upgrade` route through),
 > plus `CHANGELOG.md` for release history. Use this file to catch a
 > long-diverged fork up through the versions it covers; for anything after
-> v0.36.5.0, walk the migration files and CHANGELOG. Time-critical: the
-> ZeroEntropy hosted-API shutdown (2026-09-04) — every fork still embedding or
-> reranking through `zeroentropyai:*` must run `skills/migrations/v0.46.3.0.md`
-> before that date.
+> v0.36.5.0, walk the migration files and CHANGELOG. For an unsupported
+> embedding provider, follow `skills/migrations/v0.46.3.0.md`: inspect the
+> brain, preview a supported target and obtain explicit approval before any
+> schema change or paid re-embed. Upgrading alone does not migrate vectors.
 
 GBrain ships skills in `skills/`. Downstream agents (custom OpenClaw deployments,
 agent forks of any kind) often **copy** these skill files into their own workspace and
@@ -21,8 +21,9 @@ Cross-reference against your fork's local skill files.
 
 ## Why this exists
 
-`gbrain upgrade` ships the new binary. `gbrain post-upgrade [--execute --yes]` runs
-the schema migrations and backfills the data. But the **skill files themselves**
+`gbrain upgrade` ships the new binary and runs `gbrain post-upgrade`, which applies
+the schema migrations and backfills the data (`gbrain apply-migrations --yes` runs
+them by hand). But the **skill files themselves**
 that tell the agent how to behave — those are user-owned. If your `~/git/<your-agent>/workspace/skills/brain-ops/SKILL.md`
 says `# Based on gbrain v0.10.0` at the top, it doesn't know about v0.12.0 features.
 
@@ -37,9 +38,69 @@ not know to backfill the structured timeline.
 3. Apply the diff (paste the new block in the indicated location).
 4. Update the version banner at the top of your fork (`# Based on gbrain v0.12.0`).
 5. Verify: ask the agent to write a test page and confirm the response includes
-   `auto_links: { created, removed, errors }`.
+   `auto_links: { created, removed, errors }`. (Local CLI writes only — MCP
+   writes, stdio included, return `auto_links: { skipped: "remote" }` and are
+   reconciled later by the serve maintenance sweep or `gbrain sweep --once`.)
 
 Total time: ~10 minutes for all four skills.
+
+## Upgrading a production agent's brain: the stable channel
+
+A downstream agent whose brain is large or always on (an OpenClaw deployment, a
+team brain behind `gbrain serve --http`) should not track every PATCH release,
+and by default it doesn't: installs follow the **stable channel**, the newest
+release promoted after the production-shaped soak passed on that
+release's exact git tree. A twice-daily scheduled check promotes important
+fixes and keeps stable at most a week behind; maintainers can also promote
+by hand ([daily stable check](RELEASING.md#daily-stable-check)). `git show stable`
+prints the promoted version, the soak run and its scoreboard link.
+
+```bash
+gbrain self-upgrade --check-only --json   # channel, its source and the stable release offered
+gbrain upgrade                            # installs the stable release, then restarts every gbrain process onto it
+```
+
+`gbrain config set self_upgrade.channel alpha` (or `--channel alpha` for one
+run) follows every release instead. The stable channel never downgrades: a
+build at or above the stable release changes nothing
+([channels](guides/upgrades-auto-update.md#stable-channel)).
+
+**Restarts are part of the upgrade.** `gbrain upgrade` restarts serve, autopilot,
+the jobs supervisor and its worker onto the new build, then verifies that every
+gbrain process on the host reports one build and that serve's warm CLI socket
+accepts it. When a process cannot be restarted automatically it refuses before
+installing anything (`restart_refused`, exit 3) and names the exact step for
+each one. Teach your agent's upgrade skill to handle that refusal:
+
+1. Read the refusal's `fix`. When it is `ask_user` (only MCP servers block the
+   restart), relay `user_message`; after the user agrees, run the `fix.argv` it
+   names (the same upgrade with `--stop-mcp`) and reconnect gbrain in each
+   harness afterwards.
+2. When it is `tell_user_to_run`, a serve, worker or autopilot was started by
+   hand, or a `gbrain sync` is running: give the user the listed steps, then run
+   the upgrade again. Run serve and autopilot under their installed services
+   (`gbrain autopilot --install`) and workers under
+   `gbrain jobs supervisor start --detach` so later upgrades restart them on
+   their own.
+3. A process that starts from another gbrain install (a second Bun global copy
+   the serve service points at, often pinned to a tag or commit) would come back
+   on the old build, so the upgrade replaces that copy first (`bun remove -g`,
+   then `bun add -g` the release tag, under the copy's own `BUN_INSTALL`; a
+   plain `bun add` or `bun update` keeps a pin) and refuses for any other kind
+   of install (a git clone) with its exact commands. If a process still comes
+   back on another build, `restart_unverified` names the install it runs from
+   and its `fix` is that replacement followed by `gbrain upgrade --restart-only`
+   (`ask_user`: relay `user_message`, run the chain after the user agrees).
+4. Verify with `gbrain doctor --only runtime_build_skew --json`: it fails while
+   two builds run, and its fix (`gbrain upgrade --restart-only`, after the user
+   agrees) restarts every process onto the installed build.
+
+`gbrain upgrade --restart-only --dry-run --json` lists every gbrain process on
+the host with its build and how it restarts, and changes nothing. A routine
+upgrade-and-restart onto the stable release is a good candidate for a standing
+approval from the operator; data-changing repairs still need a yes each time.
+Full reference: [upgrades](guides/upgrades-auto-update.md#stable-channel) and
+[restart](guides/upgrades-auto-update.md#restart).
 
 ---
 
@@ -52,18 +113,25 @@ agent's mental model says it must call `gbrain link` after every `put_page`, whi
 is redundant and can cause double-add warnings.
 
 ```markdown
-### Phase 2.5: Structured Graph Updates (automatic)
+### Phase 2.5: Structured Graph Updates (auto-link)
 
-Every `put_page` call automatically extracts entity references and writes them
-to the graph (`links` table) with inferred relationship types. Stale links
-(refs no longer in the page text) are removed in the same call. This is
-"auto-link" reconciliation.
+"Auto-link" reconciliation extracts entity references from a page and writes
+them to the graph (`links` table) with inferred relationship types; stale
+links (refs no longer in the page text) are removed. WHO runs it depends on
+the write path:
 
-- No manual `add_link` calls needed for ordinary page writes.
+- **Trusted local writes** (`gbrain put`, `gbrain capture`,
+  `gbrain call put_page`) auto-link inline and return
+  `auto_links: { created, removed, errors }`.
+- **MCP callers (stdio AND HTTP)** return `auto_links: { skipped: "remote", hint }`
+  and `auto_timeline: { skipped: "remote" }`. Body wikilinks are saved as text;
+  edges are reconciled asynchronously by the serve's maintenance sweep
+  (at startup and on 10-minute idle ticks), or on demand with
+  `gbrain sweep --once` / `gbrain extract links --source db`. Use `add_link`
+  for relationships you need immediately. Untrusted body text can plant
+  ranking-boosting edges, which is why the inline path is local-only.
 - Inferred link types: `attended` (meeting -> person), `works_at`, `invested_in`,
   `founded`, `advises`, `source` (frontmatter), `mentions` (default).
-- The `put_page` MCP response includes `auto_links: { created, removed, errors }`
-  so the agent can verify outcomes.
 - To disable: `gbrain config set auto_link false`. Default is on.
 - Timeline entries with specific dates still need explicit `gbrain timeline-add`
   (or batch via `gbrain extract timeline --source db`).
@@ -74,7 +142,8 @@ on every brain write (Iron Law)" without qualification, append:
 
 ```markdown
 **v0.12.0 update:** Auto-link satisfies the Iron Law for entity-reference links
-on every `put_page`. The agent's Iron Law obligation is now: include the
+on every `put_page` (inline for trusted local writes; for MCP writes, once the
+serve maintenance sweep runs). The agent's Iron Law obligation is now: include the
 entity reference in the page content (e.g., `[Alice](people/alice)`); auto-link
 handles the structured row. Manual `add_link` calls are reserved for
 relationships you can't express in markdown content.
@@ -153,8 +222,11 @@ New (paste):
 **Note (v0.12.0):** Links between brain pages are auto-created on every
 `put_page` call (auto-link post-hook). Step 7 focuses on content
 cross-references (updating related pages' compiled truth with new signal
-from this enrichment), not on creating links. Verify via the `auto_links`
-field in the put_page response (`{ created, removed, errors }`).
+from this enrichment), not on creating links. On a trusted local write the
+put_page response carries `auto_links: { created, removed, errors }`; MCP
+writes (stdio and HTTP) return `auto_links: { skipped: "remote", hint }`
+instead — edges are reconciled by the serve maintenance sweep or
+`gbrain sweep --once`, and `add_link` covers an edge you need immediately.
 Timeline entries still need explicit `gbrain timeline-add` calls.
 ```
 
@@ -178,7 +250,9 @@ Timeline entries still need explicit `gbrain timeline-add` calls.
 
 3. **Verify auto-link works:** ask the agent to write a test page that references
    `[Some Person](people/some-person)`. Confirm the put_page response includes
-   `auto_links: { created: 1, removed: 0, errors: 0 }`.
+   `auto_links: { created: 1, removed: 0, errors: 0 }`. (Local CLI write; an
+   MCP write returns `auto_links: { skipped: "remote" }` — run
+   `gbrain sweep --once`, then check the edge with `gbrain graph-query`.)
 
 4. **Verify graph traversal works:**
    ```bash
@@ -340,8 +414,10 @@ do not opt in are unaffected.
 
 To adopt, follow `skills/migrations/v0.14.0.md`. The short version:
 
-1. Set `GBRAIN_ALLOW_SHELL_JOBS=1` on the worker process, then `gbrain jobs work`
-   (Postgres). On PGLite, every crontab invocation uses `--follow` for inline
+1. Start the worker with `gbrain jobs work --allow-shell-jobs` (equivalently,
+   export `GBRAIN_ALLOW_SHELL_JOBS=1` on the worker process; a `.env` in the
+   worker's directory cannot set it) (Postgres). On PGLite, every crontab
+   invocation uses `--follow` for inline
    execution; no persistent worker.
 2. Classify each of your host's cron entries: LLM-requiring (keep on gateway) vs
    deterministic (candidate for shell). Typical splits:
@@ -625,4 +701,3 @@ job + `inherit:` for `localOnly` admin ops (`sync`, `embed`, `dream`,
 | `shell: inherit entries must be non-empty strings` | Element was empty, non-string, or null. | Use snake_case config-key names. |
 | `shell: inherit name "<X>" must match [a-z][a-z0-9_]*` | Name failed snake_case regex (uppercase, leading underscore, etc.). | Use the config-key verbatim — `database_url`, not `DATABASE_URL`. |
 | `shell: inherit requested "<X>" but worker has no <X> configured` | Worker can't resolve the name from its `loadConfig()`. | Run `gbrain config set <X> <value>` on the worker host. |
-

@@ -47,7 +47,8 @@ import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
 import { verbOperations } from '../src/core/verbs.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
-import { hasScope } from '../src/core/scope.ts';
+import { hasScope, operationScopesAllowed } from '../src/core/scope.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 
 let engine: PGLiteEngine;
 
@@ -55,13 +56,15 @@ beforeAll(async () => {
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
-});
+}, 60_000);
 
 afterAll(async () => {
+  await disposePersistenceConsumer(engine);
   await engine.disconnect();
 });
 
 beforeEach(async () => {
+  await disposePersistenceConsumer(engine);
   await resetPgliteState(engine);
 });
 
@@ -72,7 +75,7 @@ beforeEach(async () => {
 function makeContext(overrides: Partial<OperationContext> = {}): OperationContext {
   return {
     engine: engine as any,
-    config: {} as any,
+    config: { engine: 'pglite', embedding_disabled: true },
     logger: console as any,
     dryRun: false,
     remote: true,
@@ -99,7 +102,7 @@ describe('operations contract — every op has scope + correct mutability shape'
     // Remote-gated exception (#2598, same allowlist as test/oauth.test.ts):
     // `think` is read-scoped for OAuth/MCP because its handler forces
     // save/take OFF for remote callers before persistence — pinned by
-    // test/takes-mcp-allowlist.serial.test.ts. Local CLI can still persist.
+    // test/takes-mcp-allowlist.test.ts. Local CLI can still persist.
     // WP4/D9: request_tools is read-scoped + mutating — its only write (the
     // {surface} persist branch) self-enforces the D2 ceiling, the operator
     // lock, and a per-client rate limit (test/request-tools.test.ts pins all
@@ -107,6 +110,14 @@ describe('operations contract — every op has scope + correct mutability shape'
     const REMOTE_READ_ONLY_MUTATING_OPS = new Set(['think', 'request_tools']);
     for (const op of operations) {
       if (op.mutating === true) {
+        if (['join_brain', 'sync_brain_skills', 'leave_brain'].includes(op.name)) {
+          expect(op.scope).toBe('read');
+          expect(op.requiredScopes).toEqual(['skills_member_self']);
+          expect(operationScopesAllowed(['read'], op)).toBe(false);
+          expect(operationScopesAllowed(['admin'], op)).toBe(false);
+          expect(operationScopesAllowed(['read', 'skills_member_self'], op)).toBe(true);
+          continue;
+        }
         if (REMOTE_READ_ONLY_MUTATING_OPS.has(op.name)) {
           expect(op.scope, `remote-gated mutating op "${op.name}" should be read-scoped`).toBe('read');
           continue;
@@ -224,12 +235,27 @@ describe('mcpOperations filter — localOnly ops are excluded from the HTTP-expo
       'entity_identity_unlink',
       'extraction_review',
       'file_list',
+      'file_register',
       'file_upload',
       'file_url',
+      'file_verify',
       'get_recent_transcripts',
+      'get_skill_retention',
+      // GST-3825 H1: recomputes household readers on the brain host only (gbrain household replace).
+      'household_replace',
+      'import_skill_proposal',
       'migrate_embeddings',
+      'prune_skill_revisions',
       'purge_deleted_pages',
+      'retain_skill_revision',
+      'sources_inspect',
+      // GST-1943: the storage manifest's writers run from the trusted local CLI only.
+      'storage_register',
+      'storage_update',
       'sync_brain',
+      // W9F item 8: the CLI delegates rebuild to a resident owner over IPC.
+      'takes_rebuild',
+      'takes_remove',
     ];
     const derived = operations.filter(o => o.localOnly).map(o => o.name).sort();
     expect(derived).toEqual(LOCAL_ONLY_SNAPSHOT);
@@ -304,19 +330,12 @@ describe('handler invocation — historically-broken trust-boundary classes', ()
     expect(submitJob).toBeDefined();
     const ctx = makeContext({ remote: true });
 
-    let threw = false;
-    let message = '';
-    try {
-      await submitJob!.handler(ctx, { name: 'shell', data: { cmd: 'echo hi' } });
-    } catch (e) {
-      threw = true;
-      message = e instanceof Error ? e.message : String(e);
-    }
-    expect(threw, 'submit_job(shell) with remote=true MUST reject').toBe(true);
-    // Should mention the protected status — "permission_denied" is the
-    // canonical OperationError code, plus the user-facing string names
-    // the rejected name.
-    expect(message.toLowerCase()).toContain('shell');
+    await expect(submitJob!.handler(ctx, { name: 'shell', data: { cmd: 'echo hi' } })).rejects.toMatchObject({
+      code: 'permission_denied',
+      // Bounded diagnostics identify the supported alternatives, without
+      // echoing caller-controlled job names or payloads.
+      message: expect.stringContaining('only sync, import, lint and lint-fix'),
+    });
   });
 
   test('submit_job allows shell when ctx.remote=false (local CLI is trusted)', async () => {
@@ -452,7 +471,8 @@ describe('handler invocation — historically-broken trust-boundary classes', ()
     // still reaches the handler rows — the post-filter must classify it
     // private-only via includeDeleted:true or it slips through.
     const del = operations.find(op => op.name === 'delete_page')!;
-    await del.handler(local, { slug: 'people/tb-priv-example' });
+    const beforeDelete = (await engine.readPageSnapshot('people/tb-priv-example', { sourceId: 'default' }))!;
+    await del.handler(local, { slug: beforeDelete.page.slug, expected_revision: beforeDelete.revision });
     const salienceAfterDelete = JSON.stringify(await salience.handler(remote, {}));
     expect(salienceAfterDelete).not.toContain('people/tb-priv-example');
     expect(salienceAfterDelete).not.toContain('TB_PRIVATE_TITLE_PROOF');
@@ -470,8 +490,10 @@ describe('ops-module system-access containment — top-level fs/child_process im
   // GRANULARITY (the closest enforceable version of the file→ops mapping):
   //   - DETECTION is per-FILE and text-based: a static top-level ESM
   //     import/re-export of 'fs' / 'fs/promises' / 'child_process' (with or
-  //     without the node: prefix). Static import statements are top-level by
-  //     ESM grammar, so matching the `from '<specifier>'` clause is exact.
+  //     without the node: prefix), or of src/core/spawn.ts, the seam every
+  //     src/ subprocess launch goes through. Static import statements are
+  //     top-level by ESM grammar, so matching the `from '<specifier>'`
+  //     clause is exact.
   //     Lazy dynamic `await import('node:fs')` INSIDE a handler is
   //     deliberately out of scope (schema-packs.ts and skillopt.ts use that
   //     form today) — it is runtime-gated per call site, the same doctrine
@@ -507,7 +529,7 @@ describe('ops-module system-access containment — top-level fs/child_process im
   // import keyword at a line start) or commented-out imports (`//` and `*`
   // are not whitespace, so the line-start anchor excludes them).
   const SYSTEM_IMPORT_RE =
-    /(?:^|\n)\s*(?:import|export)\s+(?:[^;]*?\bfrom\s+)?['"](?:node:)?(?:fs|fs\/promises|child_process)['"]/;
+    /(?:^|\n)\s*(?:import|export)\s+(?:[^;]*?\bfrom\s+)?['"](?:(?:node:)?(?:fs|fs\/promises|child_process)|\.\.\/spawn\.ts)['"]/;
 
   /**
    * Canonical ops contributed by one ops module: import it, walk every
@@ -544,6 +566,8 @@ describe('ops-module system-access containment — top-level fs/child_process im
     expect(SYSTEM_IMPORT_RE.test(`import {\n  readFileSync,\n  writeFileSync,\n} from 'fs/promises';`)).toBe(true);
     expect(SYSTEM_IMPORT_RE.test(`import 'node:fs';`)).toBe(true);
     expect(SYSTEM_IMPORT_RE.test(`export { execSync } from 'node:child_process';`)).toBe(true);
+    expect(SYSTEM_IMPORT_RE.test(`import { execFileSync } from '../spawn.ts';`)).toBe(true);
+    expect(SYSTEM_IMPORT_RE.test(`import { buildSpawnInvocation } from '../minions/spawn-helpers.ts';`)).toBe(false);
     expect(SYSTEM_IMPORT_RE.test(`const nodeFs = await import('node:fs');`)).toBe(false);
     expect(SYSTEM_IMPORT_RE.test(`import { resolve } from 'node:path';`)).toBe(false);
     expect(SYSTEM_IMPORT_RE.test(`code();\n// import { x } from 'node:fs'`)).toBe(false);
@@ -557,7 +581,7 @@ describe('ops-module system-access containment — top-level fs/child_process im
     // one of the memory verbs from src/core/verbs.ts — nothing else.
     expect(opsFiles).toContain('files.ts');
     expect(opsFiles).toContain('jobs.ts');
-    expect(await contributedOps('files.ts')).toEqual(['file_list', 'file_upload', 'file_url']);
+    expect(await contributedOps('files.ts')).toEqual(['file_list', 'file_register', 'file_upload', 'file_url', 'file_verify']);
     expect(await contributedOps('jobs.ts')).toContain('submit_job');
 
     const attributed = new Set<string>(verbOperations.map(op => op.name));

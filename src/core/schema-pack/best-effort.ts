@@ -22,17 +22,19 @@
 // pack-load problem) — not silent (results look normal but contradict
 // user intent).
 
-import { loadConfig, loadConfigFileOnly } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../operations.ts';
-import { loadActivePack } from './load-active.ts';
+import { loadActivePackForEngine } from './engine-resolution.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+export { readDbSchemaPack } from './engine-resolution.ts';
 import type { ResolvedPack } from './registry.ts';
 
 /**
  * Best-effort loader for the active schema pack. Returns null on any
  * failure path so callers can apply empty-filter semantics.
  *
- * NEVER throws. Never logs to stderr (callers don't need the noise on
+ * Never throws, except a capability refusal when the caller passes
+ * `rethrowRefusal`. Never logs to stderr (callers don't need the noise on
  * routine queries; the underlying pack-load errors surface through
  * `gbrain doctor`'s schema_pack_coverage / schema_pack_writability
  * checks).
@@ -47,14 +49,16 @@ import type { ResolvedPack } from './registry.ts';
  */
 export async function loadActivePackBestEffort(
   ctx: OperationContext,
+  opts: { rethrowRefusal?: boolean } = {},
 ): Promise<ResolvedPack | null> {
   try {
-    return await loadActivePack({
-      cfg: loadConfig(),
+    return await loadActivePackForEngine(ctx.engine, {
       remote: ctx.remote ?? true,
       sourceId: ctx.sourceId,
     });
-  } catch {
+  } catch (e) {
+    // `rethrowRefusal`: a capability refusal (an engine that cannot read config) throws instead of reading as no pack.
+    if (opts.rethrowRefusal) rethrowCapabilityRefusal(e);
     return null;
   }
 }
@@ -62,40 +66,18 @@ export async function loadActivePackBestEffort(
 /**
  * Resolve the active pack for a LOCAL, engine-backed surface.
  *
- * Prefer this over `loadActivePackBestEffort` anywhere you hold a live engine
- * and are running locally. It differs in the two ways that bite such callers:
- *
- *   - **`remote: false`.** `loadActivePackBestEffort` defaults
- *     `remote: ctx.remote ?? true`, so a caller that has no real
- *     OperationContext (and passes something like `{ engine } as never`)
- *     silently runs under REMOTE trust gating. A tier-1 trust rejection then
- *     returns null — indistinguishable from "there is no pack".
- *   - **DB-side pack visibility.** Reads the engine's `schema_pack` config key
- *     and pairs it with FILE-ONLY config, so a post-unify DB-side pack flip is
- *     visible. Full `loadConfig()` merges transient env/database state and can
- *     resolve a DIFFERENT pack than the onboard checks do — which is how a
- *     recommender and its handler end up disagreeing about the same brain.
- *
  * Same null contract as `loadActivePackBestEffort` (D4): null means the pack
  * could not be resolved and is NOT a license to fall back to hardcoded
  * defaults. Callers acting on a *capability* question must additionally
  * surface null DISTINCTLY from "resolved, but lacks the capability" —
  * collapsing the two converts a loud failure into a silent one.
- *
- * Does not thread tier-3 `sourceId`: the callers here ask a brain-wide
- * question, and the previous `{ engine } as never` shape passed no sourceId
- * either, so this is behavior-neutral on that tier.
  */
 export async function loadActivePackForLocalEngine(
   engine: Pick<BrainEngine, 'getConfig'>,
+  options: { sourceId?: string } = {},
 ): Promise<ResolvedPack | null> {
   try {
-    let dbConfig: string | undefined;
-    try {
-      dbConfig = (await engine.getConfig('schema_pack')) ?? undefined;
-    } catch { /* engine.config may not exist on very old brains */ }
-    return await loadActivePack({ cfg: loadConfigFileOnly(), remote: false, dbConfig })
-      .catch(() => null);
+    return await loadActivePackForEngine(engine, { remote: false, ...options });
   } catch {
     return null;
   }

@@ -9,7 +9,10 @@
  * inside sql-ranking.ts). Defaults grounded in the composition of the
  * canonical brain at ~/git/brain/.
  *
- * Override via env: GBRAIN_SOURCE_BOOST="originals/:1.8,openclaw/chat/:0.3"
+ * Per brain: `gbrain config set search.source_boosts "wiki/:1.3,daily/:1.0"`
+ * (`none` drops the defaults). Per process (wins over the brain per prefix;
+ * `none` drops the defaults here too):
+ * GBRAIN_SOURCE_BOOST="originals/:1.8,openclaw/chat/:0.3"
  * Hard-exclude via env: GBRAIN_SEARCH_EXCLUDE="test/,scratch/"
  */
 
@@ -51,6 +54,9 @@ export const DEFAULT_SOURCE_BOOSTS: Record<string, number> = {
   // `dream_generated: true` in their frontmatter; demote here keeps them
   // findable but ranked below all curated user content.
   'extracts/': 0.3,
+  // L2 action ledger entries and weekly digests: private bookkeeping of what agents did,
+  // findable but ranked below the user's own pages.
+  'actions/': 0.3,
 };
 
 /**
@@ -103,14 +109,24 @@ export function parseHardExcludesEnv(env: string | undefined): string[] {
 }
 
 /**
- * Resolve the effective boost map by merging defaults with env override.
- * Env entries override defaults (shallow merge); env-only entries are added.
+ * Resolve the effective boost map: defaults, then the brain's
+ * `search.source_boosts` config, then the GBRAIN_SOURCE_BOOST env override
+ * (both in the same `prefix:factor` format). A bare `none` entry in either
+ * one drops the defaults so a brain or process with a different layout starts
+ * from a neutral map (#9876: the env value used to ignore it); `none` in the
+ * env value keeps the brain's own entries. Shallow merges; later layers win
+ * per prefix.
  */
 export function resolveBoostMap(
   envValue: string | undefined = process.env.GBRAIN_SOURCE_BOOST,
+  configValue?: string | null,
 ): Record<string, number> {
-  const override = parseSourceBoostEnv(envValue);
-  return { ...DEFAULT_SOURCE_BOOSTS, ...override };
+  const dropDefaults = [configValue, envValue].some(v => (v ?? '').split(',').some(entry => entry.trim() === 'none'));
+  return {
+    ...(dropDefaults ? {} : DEFAULT_SOURCE_BOOSTS),
+    ...parseSourceBoostEnv(configValue ?? undefined),
+    ...parseSourceBoostEnv(envValue),
+  };
 }
 
 /**

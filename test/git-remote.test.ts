@@ -20,7 +20,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { gitStderrLeads } from './helpers/git-stderr-probe.ts';
 
 // ---------------------------------------------------------------------------
-// Fake-git harness: write a shell script that records its argv to a log file,
+// Fake-git harness: write a Bun script that records its argv to a log file,
 // then prepend its dir to PATH for the test. Lets us assert exact argv shape
 // without invoking real git.
 // ---------------------------------------------------------------------------
@@ -35,17 +35,23 @@ function writeFakeGit(): void {
   writeFileSync(FAKE_GIT_MODE, 'ok');
   // Per-invocation argv goes into argv.log (one JSON array per line).
   writeFileSync(FAKE_GIT_LOG, '');
-  const script = `#!/usr/bin/env bash
-# Fake git for git-remote.test.ts
-{ printf '['; for arg in "$@"; do printf '%s,' "$(printf '%s' "$arg" | jq -Rs .)"; done; printf 'null]\\n'; } >> "${FAKE_GIT_LOG}"
-mode=$(cat "${FAKE_GIT_MODE}" 2>/dev/null || echo ok)
-case "$mode" in
-  fail) exit 1 ;;
-  url-drift) echo "https://github.com/different/url" ;;
-  url-match) echo "https://github.com/expected/url" ;;
-  *) ;;
-esac
-exit 0
+  const recorder = join(FAKE_GIT_DIR, 'record-argv.ts');
+  writeFileSync(recorder, `
+import { appendFileSync, readFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(FAKE_GIT_LOG)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+const mode = readFileSync(${JSON.stringify(FAKE_GIT_MODE)}, 'utf8');
+if (mode === 'fail') process.exit(1);
+if (mode === 'url-drift') console.log('https://github.com/different/url');
+if (mode === 'url-match') console.log('https://github.com/expected/url');
+// #6530: pullRepo locates the checkout's commit lock with rev-parse --git-path.
+const gitPath = process.argv.indexOf('--git-path');
+if (gitPath !== -1) console.log(${JSON.stringify(FAKE_GIT_DIR)} + '/locks/' + process.argv[gitPath + 1]);
+`);
+  // Use the already-required Bun executable: optional host tools such as jq
+  // must not decide whether argv security assertions can run in CI.
+  const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  const script = `#!/bin/sh
+exec ${shellQuote(process.execPath)} --no-env-file ${shellQuote(recorder)} "$@"
 `;
   const path = join(FAKE_GIT_DIR, 'git');
   writeFileSync(path, script);
@@ -57,10 +63,7 @@ function readArgvLog(): string[][] {
   return raw
     .split('\n')
     .filter(Boolean)
-    .map(line => {
-      const arr = JSON.parse(line) as (string | null)[];
-      return arr.filter((x): x is string => x !== null);
-    });
+    .map(line => JSON.parse(line) as string[]);
 }
 
 function clearArgvLog(): void {
@@ -79,6 +82,12 @@ beforeEach(() => {
 });
 
 const fakePath = (): string => `${FAKE_GIT_DIR}:${process.env.PATH ?? ''}`;
+
+test('fake git records exact argument boundaries without external JSON tools', () => {
+  const args = ['', 'with spaces', 'quote"and\'slash\\', 'first\nsecond', '$(literal-command); &'];
+  execFileSync(join(FAKE_GIT_DIR, 'git'), args);
+  expect(readArgvLog()).toEqual([args]);
+});
 
 // ---------------------------------------------------------------------------
 // GIT_SSRF_FLAGS — pinned shape (snapshot test). If a future flag is added,
@@ -324,25 +333,27 @@ describe('cloneRepo', () => {
 // ---------------------------------------------------------------------------
 
 describe('pullRepo', () => {
-  test('happy path: invokes git -C path with GIT_SSRF_FLAGS + pull --ff-only', async () => {
+  test('happy path (#6530): fetch with GIT_SSRF_FLAGS, then merge --ff-only (merge.autoStash=false) under the commit lock; never git pull', async () => {
     const repo = join(FAKE_GIT_DIR, 'pull-target');
     mkdirSync(repo, { recursive: true });
     await withEnv({ PATH: fakePath() }, async () => {
-      pullRepo(repo);
+      await pullRepo(repo);
     });
-    const argv = readArgvLog()[0];
+    const calls = readArgvLog();
+    const argv = calls[0];
     expect(argv[0]).toBe('-C');
     expect(argv[1]).toBe(repo);
     expect(argv.slice(2, 2 + GIT_SSRF_FLAGS.length)).toEqual([...GIT_SSRF_FLAGS]);
-    expect(argv).toContain('pull');
-    expect(argv).toContain('--ff-only');
+    expect(argv).toContain('fetch');
     // v0.34 fix wave: subcommand flag position assertion.
-    const pullIdx = argv.indexOf('pull');
-    expect(pullIdx).toBeGreaterThan(-1);
+    const fetchIdx = argv.indexOf('fetch');
     for (const subFlag of GIT_SSRF_SUBCOMMAND_FLAGS) {
-      const flagIdx = argv.indexOf(subFlag);
-      expect(flagIdx).toBeGreaterThan(pullIdx);
+      expect(argv.indexOf(subFlag)).toBeGreaterThan(fetchIdx);
     }
+    expect(calls.some(call => call.includes('pull') || call.includes('rebase') || call.includes('stash'))).toBe(false);
+    const merge = calls.find(call => call.includes('merge'))!;
+    expect(merge.slice(merge.indexOf('merge'))).toContain('--ff-only');
+    expect(merge[merge.indexOf('merge.autoStash=false') - 1]).toBe('-c');
     rmSync(repo, { recursive: true, force: true });
   });
 
@@ -351,7 +362,7 @@ describe('pullRepo', () => {
     mkdirSync(repo, { recursive: true });
     setMode('fail');
     await withEnv({ PATH: fakePath() }, async () => {
-      expect(() => pullRepo(repo)).toThrow(GitOperationError);
+      await expect(pullRepo(repo)).rejects.toThrow(GitOperationError);
     });
     rmSync(repo, { recursive: true, force: true });
   });
@@ -514,11 +525,11 @@ describe('#1315 — stderr-first GitOperationError (real git, file-origin repo)'
   // skipIf: pins "git's own fatal: appears within the first 200 chars" —
   // unrunnable behind an ambient git PATH shim that prints its own stderr
   // first (e.g. Conductor's auth-broker wrapper). See helpers/git-stderr-probe.
-  test.skipIf(!gitStderrLeads())('pullRepo message leads with the real git stderr, not the Command-failed envelope', () => {
+  test.skipIf(!gitStderrLeads())('pullRepo message leads with the real git stderr, not the Command-failed envelope', async () => {
     const mirror = mkFileOriginMirror();
     let threw: GitOperationError | undefined;
     try {
-      pullRepo(mirror);
+      await pullRepo(mirror);
     } catch (e) {
       threw = e as GitOperationError;
     }

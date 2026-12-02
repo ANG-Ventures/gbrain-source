@@ -1,10 +1,13 @@
+import { withCompanyBrainSource } from './company-brain/profile.ts';
 /**
  * Sync anchor + chunker-version state helpers (source-scoped vs legacy
  * global-config storage). Peeled out of src/commands/sync.ts (containment
  * sprint C13-C14) as a pure move.
  */
 import { realpathSync } from 'fs';
+import { syncDispatchRow } from './sync-dispatch-read.ts';
 import { resolve as pathResolve } from 'path';
+import { isHostAbsolutePath } from './path-confine.ts';
 import type { BrainEngine } from './engine.ts';
 import type { SyncOpts } from '../commands/sync.ts';
 import { ownsGlobalSyncAnchor, sameRepoDir } from './sync.ts';
@@ -23,6 +26,9 @@ export async function readSyncAnchor(
   which: 'repo_path' | 'last_commit',
 ): Promise<string | null> {
   if (sourceId) {
+    // GBRA-133: inside a CLI sync's routing scope the source's routing row answers the repo path (sync-dispatch-read.ts).
+    const routing = which === 'repo_path' ? await syncDispatchRow(engine, sourceId) : undefined;
+    if (routing) return routing.local_path;
     const col = which === 'repo_path' ? 'local_path' : 'last_commit';
     const rows = await engine.executeRaw<Record<string, string | null>>(
       `SELECT ${col} AS value FROM sources WHERE id = $1`,
@@ -73,6 +79,10 @@ export async function readSyncAnchor(
  * commit runs `git add -A` at the git root (there's no file list yet to
  * scope it to — collection happens after this point) — see the P2 review
  * finding on `createSyncBaselineCommit`'s callers.
+ *
+ * #7630: a relative stored anchor (a legacy `local_path` of ".") proves
+ * nothing: it realpath-resolves against the process cwd, so it "equals"
+ * whatever directory the sync runs from. Only an absolute anchor can.
  */
 export async function isAnchorOwnedSyncPath(
   engine: BrainEngine,
@@ -82,7 +92,7 @@ export async function isAnchorOwnedSyncPath(
   if (opts.srcSubpath) return false;
   if (opts.sourceId && opts.sourceId !== 'default') return false;
   const anchor = await readSyncAnchor(engine, opts.sourceId, 'repo_path');
-  if (anchor === null) return false;
+  if (anchor === null || !isHostAbsolutePath(anchor)) return false;
   try {
     return realpathSync(anchor) === realpathSync(repoPath);
   } catch {
@@ -134,6 +144,7 @@ export async function ownsSourceSyncAnchor(
     );
     const configured = rows[0]?.local_path ?? null;
     if (configured === null) return { owns: true, configured: null };
+    if (!isHostAbsolutePath(configured)) return { owns: false, configured };
     return { owns: sameRepoDir(configured, dir), configured };
   } catch {
     return { owns: true, configured: null };
@@ -185,8 +196,10 @@ function sameOrNestedRepoDir(a: string, b: string): boolean {
  * Identity resolution mirrors `ownsGlobalSyncAnchor` for `'default'` (global
  * `sync.repo_path` key first, else the row's `local_path`); other ids use the
  * row's `local_path`. A null identity bootstraps (first sync of a
- * freshly-registered source). Best-effort: a failed read fails OPEN — a
- * guard bug must never block anchor writes.
+ * freshly-registered source); #7646: a relative `sync.repo_path` behind a null
+ * `default` row is a stored identity that proves nothing, so it refuses rather
+ * than bootstraps. Best-effort: a failed read fails OPEN — a guard bug must
+ * never block anchor writes.
  */
 export async function sourceCommitAnchorAllowed(
   engine: BrainEngine,
@@ -195,17 +208,21 @@ export async function sourceCommitAnchorAllowed(
 ): Promise<SourceAnchorOwnership> {
   try {
     let configured: string | null = null;
+    let relativeGlobal: string | null = null;
     if (sourceId === 'default') {
-      configured = (await engine.getConfig('sync.repo_path')) || null;
+      const globalPath = (await engine.getConfig('sync.repo_path')) || null;
+      if (globalPath && isHostAbsolutePath(globalPath)) configured = globalPath;
+      else relativeGlobal = globalPath;
     }
     if (configured === null) {
       const rows = await engine.executeRaw<{ local_path: string | null }>(
         `SELECT local_path FROM sources WHERE id = $1`,
         [sourceId],
       );
-      configured = rows[0]?.local_path ?? null;
+      configured = rows[0]?.local_path ?? relativeGlobal;
     }
     if (configured === null) return { owns: true, configured: null };
+    if (!isHostAbsolutePath(configured)) return { owns: false, configured };
     return { owns: sameOrNestedRepoDir(configured, repoDir), configured };
   } catch {
     return { owns: true, configured: null };
@@ -230,6 +247,7 @@ export async function writeSyncAnchor(
   // it on a legacy-path last_commit write keep pre-#2114 behavior.
   repoDir?: string,
 ): Promise<void> {
+  return withCompanyBrainSource(engine, sourceId, async engine => {
   if (sourceId) {
     const col = which === 'repo_path' ? 'local_path' : 'last_commit';
     // last_sync_at bookmarked on every last_commit advance.
@@ -245,11 +263,14 @@ export async function writeSyncAnchor(
       if (repoDir !== undefined) {
         const { owns, configured } = await sourceCommitAnchorAllowed(engine, sourceId, repoDir);
         if (!owns) {
-          serr(
-            `[sync] sources.last_commit for "${sourceId}" not advanced — syncing repo ` +
-            `"${repoDir}" is neither the registered directory ${configured ?? '(unset)'} nor ` +
-            `within the same tree. Sync from the registered directory, or re-register the ` +
-            `source to move it intentionally.`,
+          serr(configured !== null && !isHostAbsolutePath(configured)
+            ? `[sync] sources.last_commit for "${sourceId}" not advanced — its stored path "${configured}" is not an ` +
+              `absolute directory on this host, so it cannot prove "${repoDir}" is its tree. Ask the user which directory ` +
+              `holds it, then run: gbrain sources set-path ${sourceId} <absolute-directory>`
+            : `[sync] sources.last_commit for "${sourceId}" not advanced — syncing repo ` +
+              `"${repoDir}" is neither the registered directory ${configured ?? '(unset)'} nor ` +
+              `within the same tree. Sync from the registered directory, or re-register the ` +
+              `source to move it intentionally.`,
           );
           return;
         }
@@ -268,6 +289,8 @@ export async function writeSyncAnchor(
           [value, sourceId],
         );
       }
+      // GBRA-133 PR 2a: the host that advanced a classic source is the one whose resident notifier watches it.
+      await (await import('./notifier/store.ts')).recordLocalSyncer(engine, sourceId);
     } else {
       // #4369: repo_path repoints require directory-identity EQUALITY
       // (ownsSourceSyncAnchor); last_commit advances above use the weaker
@@ -310,6 +333,7 @@ export async function writeSyncAnchor(
     }
   }
   await engine.setConfig(`sync.${which}`, value);
+  });
 }
 
 /**
@@ -342,11 +366,13 @@ export async function writeChunkerVersion(
   sourceId: string | undefined,
   version: string,
 ): Promise<void> {
+  return withCompanyBrainSource(engine, sourceId, async engine => {
   if (!sourceId) return;
   await engine.executeRaw(
     `UPDATE sources SET chunker_version = $1 WHERE id = $2`,
     [version, sourceId],
   );
+  });
 }
 
 // ─── #4342 — sticky per-source slug-root mode ─────────────────────────────
@@ -371,15 +397,13 @@ function asSlugRootMode(raw: unknown): SlugRootMode | null {
   return raw === 'git-root' || raw === 'source-root' ? raw : null;
 }
 
+export const SLUG_ROOT_MODE_SQL = `SELECT config->>'slug_root_mode' AS mode FROM sources WHERE id = $1`;
 export async function readSlugRootMode(
   engine: BrainEngine,
   sourceId: string | undefined,
 ): Promise<SlugRootMode | null> {
   if (sourceId) {
-    const rows = await engine.executeRaw<{ mode: string | null }>(
-      `SELECT config->>'slug_root_mode' AS mode FROM sources WHERE id = $1`,
-      [sourceId],
-    );
+    const rows = await engine.executeRaw<{ mode: string | null }>(SLUG_ROOT_MODE_SQL, [sourceId]);
     return asSlugRootMode(rows[0]?.mode);
   }
   return asSlugRootMode(await engine.getConfig('sync.slug_root_mode'));

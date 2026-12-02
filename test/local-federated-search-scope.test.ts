@@ -26,6 +26,9 @@
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { localFederatedSourceIds } from '../src/core/source-resolver.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { serializeMarkdown } from '../src/core/markdown.ts';
+import { stubSourceMembers } from './helpers/source-members-stub.ts';
 import {
   federatedSearchScope,
   operations,
@@ -71,12 +74,10 @@ beforeAll(async () => {
     ['old/topic', 'oldnews', 'oldnews'],
   ];
   for (const [slug, sourceId, where] of pages) {
-    await engine.putPage(slug, {
-      type: 'note', title: `Topic in ${where}`, compiled_truth: `the zebra telescope in ${where}`, frontmatter: {},
-    }, { sourceId });
-    await engine.upsertChunks(slug, [
-      { chunk_index: 0, chunk_text: `the zebra telescope in ${where}`, chunk_source: 'compiled_truth' },
-    ], { sourceId });
+    const result = await importFromContent(engine, slug,
+      serializeMarkdown({}, `the zebra telescope in ${where}`, '', { type: 'note', title: `Topic in ${where}`, tags: [] }),
+      { sourceId, noEmbed: true, forceRechunk: true });
+    expect(result.status).toBe('imported');
   }
   // Keyword-only search path: no embedding provider needed in tests.
   await engine.setConfig('search.mcp_keyword_only', 'true');
@@ -102,23 +103,23 @@ describe('localFederatedSourceIds — CLI-side scope computation', () => {
   });
 
   test('single federated source (the resolved one) keeps the scalar fast path', async () => {
-    const solo = { executeRaw: async () => [{ id: 'default', config: { federated: true } }] } as any;
+    const solo = stubSourceMembers([{ id: 'default', config: { federated: true } }]) as any;
     expect(await localFederatedSourceIds(solo, 'default', 'seed_default')).toBeUndefined();
   });
 
   test('historical string and array config shapes remain federated', async () => {
-    const historical = {
-      executeRaw: async () => [
-        { id: 'default', config: { federated: true }, archived: false },
-        { id: 'nested', config: JSON.stringify(JSON.stringify({ federated: true })), archived: false },
-        { id: 'array', config: ['{"remote_url":"x"}', { federated: true }], archived: false },
-        { id: 'archived', config: ['{}', { federated: true }], archived: true },
-      ],
-    } as any;
+    // (ids sort in the order listed: the source read is ORDER BY id.)
+    // Config shapes a brain once stored: a JSON string scalar, and an array holding a string and an object.
+    const historical = stubSourceMembers([
+      { id: 'default', config: { federated: true } },
+      { id: 'a-nested', config: JSON.stringify(JSON.stringify({ federated: true })) as never },
+      { id: 'b-array', config: ['{"remote_url":"x"}', { federated: true }] as never },
+      { id: 'archived', config: ['{}', { federated: true }] as never, archived: true },
+    ]) as any;
     expect(await localFederatedSourceIds(historical, 'default', 'seed_default')).toEqual([
       'default',
-      'nested',
-      'array',
+      'a-nested',
+      'b-array',
     ]);
   });
 });

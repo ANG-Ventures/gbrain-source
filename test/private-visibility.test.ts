@@ -26,6 +26,8 @@ import {
 import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { serializeMarkdown } from '../src/core/markdown.ts';
 
 let engine: PGLiteEngine;
 
@@ -33,37 +35,18 @@ beforeAll(async () => {
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
-  await engine.putPage('notes/world-page', {
-    title: 'Zebra Widget World',
-    type: 'concept',
-    frontmatter: { visibility: 'world' },
-    compiled_truth: 'zebra widget public knowledge body',
-    timeline: '',
-  });
-  await engine.putPage('notes/private-page', {
-    title: 'Zebra Widget Private',
-    type: 'concept',
-    frontmatter: { visibility: 'private' },
-    compiled_truth: 'zebra widget secret private knowledge body',
-    timeline: '',
-  });
-  // No visibility key at all → defaults to world (visible everywhere).
-  await engine.putPage('notes/unmarked-page', {
-    title: 'Zebra Widget Unmarked',
-    type: 'concept',
-    frontmatter: {},
-    compiled_truth: 'zebra widget unmarked knowledge body',
-    timeline: '',
-  });
-  // putPage doesn't chunk; the keyword/chunk arms search content_chunks.
-  for (const [slug, body] of [
-    ['notes/world-page', 'zebra widget public knowledge body'],
-    ['notes/private-page', 'zebra widget secret private knowledge body'],
-    ['notes/unmarked-page', 'zebra widget unmarked knowledge body'],
+  // Real imports certify current chunks; these tests exercise page visibility,
+  // independently of the separate block on old, unrebuilt chunk indexes.
+  for (const [slug, title, body, frontmatter] of [
+    ['notes/world-page', 'Zebra Widget World', 'zebra widget public knowledge body', { visibility: 'world' }],
+    ['notes/private-page', 'Zebra Widget Private', 'zebra widget secret private knowledge body', { visibility: 'private' }],
+    // No visibility key at all → defaults to world (visible everywhere).
+    ['notes/unmarked-page', 'Zebra Widget Unmarked', 'zebra widget unmarked knowledge body', {}],
   ] as const) {
-    await engine.upsertChunks(slug, [
-      { chunk_index: 0, chunk_text: body, chunk_source: 'compiled_truth' },
-    ]);
+    const result = await importFromContent(engine, slug,
+      serializeMarkdown(frontmatter, body, '', { type: 'concept', title, tags: [] }),
+      { noEmbed: true, forceRechunk: true });
+    expect(result.status).toBe('imported');
   }
 });
 
@@ -80,7 +63,7 @@ describe('buildVisibilityClause (#4352)', () => {
 
   test('excludePrivate: adds the COALESCE predicate', () => {
     const clause = buildVisibilityClause('p', 's', { excludePrivate: true });
-    expect(clause).toContain(`COALESCE(p.frontmatter->>'visibility', 'world') <> 'private'`);
+    expect(clause).toContain(`COALESCE(p.frontmatter->>'visibility', CASE WHEN (p.type IN ('atom', 'question') OR (p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)) THEN 'private' ELSE 'world' END) <> 'private'`);
   });
 });
 
@@ -391,9 +374,9 @@ describe('sibling read ops (#4352 remediation — no bypass around get_page)', (
 
 describe('shared private predicate lives once (#4352 remediation)', () => {
   test('entity-card composes privatePagesFilterFragment instead of hand-rolling the predicate', () => {
-    // test-reads-source-ok: structural "lives ONCE" guard — a duplicated predicate behaves identically until visibility semantics drift, so only the text can catch it (#4352)
+    // test-reads-source-ok[trust-boundary]: structural "lives ONCE" guard — a duplicated predicate behaves identically until visibility semantics drift, so only the text can catch it (#4352)
     const src = readFileSync(join(import.meta.dir, '../src/core/verbs/entity-card.ts'), 'utf8');
-    expect(src).toContain('privatePagesFilterFragment');
+    expect(src).toMatch(/privatePagesFilter(Fragment|ForCaller)\(/);
     // The predicate TEXT must not be duplicated — silent drift risk if
     // visibility semantics ever change (sql-ranking.ts's "lives ONCE" claim).
     expect(src).not.toMatch(/frontmatter->>\s*'visibility'/);

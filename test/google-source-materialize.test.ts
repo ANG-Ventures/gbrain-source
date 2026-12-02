@@ -62,6 +62,9 @@ beforeEach(async () => {
 
 const NOW_MS = Math.floor(Date.now() / 1000) * 1000;
 const daysAgoMs = (n: number): number => NOW_MS - n * 86_400_000;
+/** Fix wave 4: a thread's item-hold record in the cursor state. */
+const heldRecord = (state: { item_holds?: unknown }, tid: string) =>
+  (state.item_holds as { items?: Record<string, { attempts: number; state: string; code: string }> } | undefined)?.items?.[tid];
 const hoursAgoMs = (n: number): number => NOW_MS - n * 3_600_000;
 
 // ── Thread / message id constants (hex only — emailCitation validates) ──────
@@ -91,6 +94,9 @@ interface FakeGoogle {
   historyResponseId: string;
   historyExpired: boolean;
   failThreads: Set<string>;
+  /** Threads that 429 (rate-limited) on every fetch — retry-after: 0 so tests
+   *  don't actually sleep through the client's real backoff schedule. */
+  rateLimitThreads: Set<string>;
   contacts: unknown[];
   contactsDelta: unknown[];
   calendarEvents: unknown[];
@@ -100,6 +106,8 @@ interface FakeGoogle {
   threadFetches: number;
   tokenPosts: number;
   onThreadFetch?: () => void;
+  /** Real Gmail semantics: history.list from the latest historyId is empty. */
+  historyHonorsStart?: boolean;
 }
 
 function emptyFx(): FakeGoogle {
@@ -111,6 +119,7 @@ function emptyFx(): FakeGoogle {
     historyResponseId: '1000',
     historyExpired: false,
     failThreads: new Set(),
+    rateLimitThreads: new Set(),
     contacts: [],
     contactsDelta: [],
     calendarEvents: [],
@@ -127,12 +136,13 @@ function b64url(s: string): string {
 }
 
 function buildFetch(fx: FakeGoogle): FetchImpl {
-  const json = (body: unknown, status = 200): Response =>
-    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const json = (body: unknown, status = 200, headers: Record<string, string> = {}): Response =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 
-  return async (url: string): Promise<Response> => {
+  return async (url: string, init?: RequestInit): Promise<Response> => {
     const u = new URL(url);
     fx.calls.push(u.pathname + (u.search ? u.search : ''));
+    if (init?.signal?.aborted && u.pathname.endsWith('/users/me/messages')) throw new DOMException('The operation was aborted.', 'AbortError');
 
     if (u.hostname === 'oauth2.googleapis.com') {
       fx.tokenPosts++;
@@ -164,7 +174,8 @@ function buildFetch(fx: FakeGoogle): FetchImpl {
       if (fx.historyExpired) return json({ error: { code: 404, message: 'Start history id is too old' } }, 404);
       return json({
         historyId: fx.historyResponseId,
-        history: fx.history.map((tids) => ({ messages: tids.map((tid) => ({ threadId: tid })) })),
+        history: (fx.historyHonorsStart && u.searchParams.get('startHistoryId') === fx.historyResponseId ? [] : fx.history)
+          .map((tids) => ({ messages: tids.map((tid) => ({ threadId: tid })) })),
       });
     }
 
@@ -174,6 +185,11 @@ function buildFetch(fx: FakeGoogle): FetchImpl {
       fx.threadFetches++;
       fx.onThreadFetch?.();
       if (fx.failThreads.has(tid)) return json({ error: { code: 500, message: 'backend error' } }, 500);
+      if (fx.rateLimitThreads.has(tid)) {
+        // retry-after: 0 → the client's real (patient) retry loop still
+        // runs its full attempt budget, but with zero actual delay.
+        return json({ error: { message: 'rate limit' } }, 429, { 'retry-after': '0' });
+      }
       const msgs = fx.messages
         .filter((m) => m.threadId === tid)
         .sort((a, b) => b.internalDateMs - a.internalDateMs); // served newest-first
@@ -204,10 +220,13 @@ function buildFetch(fx: FakeGoogle): FetchImpl {
     }
 
     if (u.pathname.includes('/people/me/connections')) {
+      // #10246: like the People API, send a person's `metadata` (and with it a tombstone's `deleted`) only when the field mask asks.
+      const masked = (people: unknown[]) => (u.searchParams.get('personFields') ?? '').split(',').includes('metadata')
+        ? people : people.map((p) => { const { metadata: _metadata, ...rest } = p as Record<string, unknown>; return rest; });
       if (u.searchParams.get('syncToken')) {
-        return json({ connections: fx.contactsDelta, nextSyncToken: 'ppl-sync-2' });
+        return json({ connections: masked(fx.contactsDelta), nextSyncToken: 'ppl-sync-2' });
       }
-      return json({ connections: fx.contacts, nextSyncToken: 'ppl-sync-1' });
+      return json({ connections: masked(fx.contacts), nextSyncToken: 'ppl-sync-1' });
     }
 
     return json({ error: { message: `unhandled ${u.pathname}` } }, 400);
@@ -478,6 +497,12 @@ describe('google-source materialize', () => {
         expect(res.deleted).toBe(0);
         expect(res.chunksCreated).toBeGreaterThan(0);
         expect(fx.tokenPosts).toBe(0); // fresh vault token — no refresh HTTP
+        // #5621: noEmbed connector imports stamp the wrapping convention.
+        const unstamped = await engine.executeRaw<{ n: number }>(
+          `SELECT count(*)::int AS n FROM pages
+            WHERE source_id = 'gsrc' AND page_kind = 'markdown' AND contextual_retrieval_mode IS NULL`,
+        );
+        expect(unstamped[0].n).toBe(0);
 
         // Contacts → person pages with aliases projected into page_aliases.
         expect(await slugsWhere(`slug LIKE 'people/%'`)).toEqual(['people/alice-example', 'people/dana-example']);
@@ -573,6 +598,48 @@ describe('google-source materialize', () => {
         const aMd = readFileSync(join(dir, `${aSlug}.md`), 'utf-8');
         expect(aMd).toContain('One more question about rollout timing?');
         expect(aMd).toContain('message_id: "18c2f4a9b3d21e05"'); // latest id moved
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('delta lane: a rate-limited thread is not poisoned, the sweep stops at it, and the cursor is held (wave review)', async () => {
+    // The backfill loop broke out of a batch on the first rate-limited thread;
+    // the delta loop kept walking every remaining flagged thread through the
+    // client's full retry budget against the same exhausted per-user quota.
+    const dir = mkdtempSync(join(tmpdir(), 'gsrc-delta-ratelimit-'));
+    const fx = emptyFx();
+    gmailFixture(fx);
+    const vault = makeVault();
+    try {
+      await insertGoogleSource(dir);
+      await withHome(async () => {
+        await sweep(dir, fx, vault, {}, 'gmail');
+        expect(readGoogleState(dir).gmail_history_id).toBe('1000');
+
+        // History flags A then B; A is throttled on every fetch.
+        fx.history = [[T_A], [T_B]];
+        fx.historyResponseId = '1010';
+        fx.rateLimitThreads.add(T_A);
+        const callsBefore = fx.calls.length;
+
+        const res = await sweep(dir, fx, vault, {}, 'gmail');
+        expect(res.status).toBe('partial');
+        expect(res.failedFiles).toBe(1);
+        const state = readGoogleState(dir);
+        expect(state.gmail_fail_counts?.[T_A]).toBeUndefined(); // never poisoned
+        expect(heldRecord(state, T_A)).toBeUndefined(); // a rate limit never counts toward a hold
+        expect(state.gmail_history_id).toBe('1000'); // cursor held
+        // The sweep stopped at the throttled thread: B (behind A) was not fetched.
+        expect(fx.calls.slice(callsBefore).some((c) => c.includes(`/threads/${T_B}`))).toBe(false);
+
+        // Quota back: the same window drains (unchanged content → up_to_date)
+        // and the cursor advances.
+        fx.rateLimitThreads.clear();
+        const res2 = await sweep(dir, fx, vault, {}, 'gmail');
+        expect(res2.status).not.toBe('partial');
+        expect(readGoogleState(dir).gmail_history_id).toBe('1010');
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -699,6 +766,80 @@ describe('google-source materialize', () => {
     }
   });
 
+  test('#10473 aborted backfill: a floor banked on a thread dated mid-second does not list that thread again', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gsrc-floor-ms-'));
+    const fx = emptyFx();
+    const vault = makeVault();
+    const tids = ['17aa00000000f101', '17aa00000000f102', '17aa00000000f103', '17aa00000000f104'];
+    tids.forEach((tid, i) => fx.messages.push(gmsg(`18c2f4a9b3d21f1${i + 1}`, tid, daysAgoMs(40 + i) + 250, {
+      headers: { From: 'Peer Example <peer@example.com>', To: 'a@example.com', Subject: `Archive item ${i}` },
+      body: `Archive item body ${i}.`,
+    })));
+    const fetches = (tid: string) => fx.calls.filter((c) => c.includes(`/threads/${tid}`)).length;
+    try {
+      await insertGoogleSource(dir);
+      await withHome(async () => {
+        const controller = new AbortController();
+        fx.onThreadFetch = () => { if (fx.threadFetches >= 2) controller.abort(); };
+        await sweep(dir, fx, vault, { signal: controller.signal }, 'gmail');
+        expect(readGoogleState(dir).gmail_backfill_floor_ms).toBe(daysAgoMs(41));
+        fx.onThreadFetch = undefined;
+        expect((await sweep(dir, fx, vault, {}, 'gmail')).added).toBe(2);
+        expect(tids.map(fetches)).toEqual([1, 1, 1, 1]);
+        expect(readGoogleState(dir).gmail_backfill_done).toBe(true);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('aborted delta drain banks landed threads; the next run resumes only the remainder', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gsrc-delta-abort-'));
+    const fx = emptyFx();
+    fx.historyHonorsStart = true;
+    const vault = makeVault();
+    const tids = ['17aa00000000e001', '17aa00000000e002', '17aa00000000e003', '17aa00000000e004', '17aa00000000e005', '17aa00000000e006'];
+    for (let i = 0; i < 6; i++) {
+      fx.messages.push(
+        gmsg(`18c2f4a9b3d21e1${i + 1}`, tids[i], daysAgoMs(40 + i), {
+          headers: { From: 'Peer Example <peer@example.com>', To: 'a@example.com', Subject: `Delta topic ${i}` },
+          body: `Delta body ${i}.`,
+        }),
+      );
+    }
+    try {
+      await insertGoogleSource(dir);
+      await withHome(async () => {
+        await sweep(dir, fx, vault, {}, 'gmail');
+        expect(readGoogleState(dir).gmail_history_id).toBe('1000');
+
+        // History flags all six threads; the wall-clock budget expires after two.
+        fx.history = [tids];
+        fx.historyResponseId = '1010';
+        const controller = new AbortController();
+        fx.onThreadFetch = () => {
+          if (fx.threadFetches >= 8) controller.abort();
+        };
+        const res1 = await sweep(dir, fx, vault, { signal: controller.signal }, 'gmail');
+        expect(res1.status).toBe('partial');
+        let state = readGoogleState(dir);
+        expect(state.gmail_history_id).toBe('1010');
+        expect(state.gmail_pending_thread_ids).toEqual(tids.slice(2));
+
+        // Resume: only the four unlanded threads are fetched, then the backlog clears.
+        fx.onThreadFetch = undefined;
+        const fetchesBefore = fx.threadFetches;
+        await sweep(dir, fx, vault, {}, 'gmail');
+        expect(fx.threadFetches - fetchesBefore).toBe(4);
+        state = readGoogleState(dir);
+        expect(state.gmail_history_id).toBe('1010');
+        expect(state.gmail_pending_thread_ids).toEqual([]);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('contacts: deleted contact removes its page; hand-authored person pages are never rewritten', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gsrc-contacts-'));
     const fx = emptyFx();
@@ -768,7 +909,7 @@ describe('google-source materialize', () => {
     }
   });
 
-  test('poison ledger: failed runs never stamp last_sync_at and increment the ledger; the 4th run skips the poisoned thread; --full retries it', async () => {
+  test('item holds (formerly the poison ledger): failed runs never stamp last_sync_at and count toward a hold; the 4th run skips the held thread; --full retries it', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gsrc-poison-'));
     const fx = emptyFx();
     gmailFixture(fx);
@@ -797,7 +938,8 @@ describe('google-source materialize', () => {
           expect(res.status).toBe('partial');
           expect(res.failedFiles).toBe(1);
           const state = readGoogleState(dir);
-          expect(state.gmail_fail_counts?.[T_B]).toBe(run);
+          expect(heldRecord(state, T_B)).toMatchObject({ attempts: run, state: run < 3 ? 'failing' : 'held', code: 'http_5xx' });
+          expect(state.gmail_fail_counts).toBeUndefined();
           expect(state.gmail_backfill_done).toBe(false);
           expect(await lastSyncAt()).toBe(seededSyncAt); // NOT updated
         }
@@ -813,7 +955,7 @@ describe('google-source materialize', () => {
         const state4 = readGoogleState(dir);
         expect(state4.gmail_backfill_done).toBe(true);
         expect(state4.gmail_backfill_floor_ms).toBeNull();
-        expect(state4.gmail_fail_counts?.[T_B]).toBe(3); // skip is not forgiveness
+        expect(heldRecord(state4, T_B)).toMatchObject({ attempts: 3, state: 'held' }); // skip is not forgiveness
         expect(await lastSyncAt()).not.toBe(seededSyncAt); // stamped at last
         // The poisoned thread never materialized.
         const slugs4 = await slugsWhere(`slug LIKE 'emails/%'`);
@@ -829,9 +971,109 @@ describe('google-source materialize', () => {
         expect(res5.status).toBe('synced');
         expect(res5.added).toBe(1);
         const state5 = readGoogleState(dir);
-        expect(state5.gmail_fail_counts ?? {}).toEqual({}); // reset + success
+        expect(heldRecord(state5, T_B)).toBeUndefined(); // reset + success
         const slugs5 = await slugsWhere(`slug LIKE 'emails/%'`);
         expect(slugs5.some((s) => s.includes('contract-question'))).toBe(true);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('rate-limited thread: partial every run like a real failure, but NEVER poisoned — the ledger stays empty across many runs', async () => {
+    // The production bug this pins: a transient 429/403 rate-limit failure
+    // used to count toward MAX_THREAD_FAILURES exactly like a hard failure,
+    // so a burst of rate limiting during a big backfill would poison
+    // (silently skip, without --full) mail that was never actually bad.
+    const dir = mkdtempSync(join(tmpdir(), 'gsrc-ratelimit-'));
+    const fx = emptyFx();
+    gmailFixture(fx);
+    // A thread listed BEHIND the rate-limited one in the same batch (older, so
+    // the newest-first listing puts it after T_B).
+    fx.messages.push(
+      gmsg('18c2f4a9b3d21e08', T_C, daysAgoMs(4), {
+        headers: { From: 'Erin Example <erin@example.com>', To: 'a@example.com', Subject: 'Older thread' },
+        body: 'An older thread behind the rate-limited one.',
+      }),
+    );
+    const vault = makeVault();
+    try {
+      await insertGoogleSource(dir);
+      await withHome(async () => {
+        fx.rateLimitThreads.add(T_B);
+        // Run this MORE times than MAX_THREAD_FAILURES (3) would take to
+        // poison a hard failure — if rate-limit failures were still counted,
+        // run 4 would already skip T_B instead of retrying it.
+        for (let run = 1; run <= 5; run++) {
+          const res = await sweep(dir, fx, vault, {}, 'gmail');
+          expect(res.status).toBe('partial');
+          expect(res.failedFiles).toBe(1);
+          const state = readGoogleState(dir);
+          // The ledger entry for T_B never appears — a rate-limit failure is
+          // never counted toward the poison threshold, no matter how many
+          // times it happens in a row.
+          expect(state.gmail_fail_counts?.[T_B]).toBeUndefined();
+          expect(heldRecord(state, T_B)).toBeUndefined();
+          expect(state.gmail_backfill_done).toBe(false);
+        }
+
+        // The thread was actually FETCHED every run (never skipped as
+        // poisoned) — proof the loop kept retrying it, not silently giving up.
+        const fetchCalls = fx.calls.filter((c) => c.includes(`/threads/${T_B}`));
+        expect(fetchCalls.length).toBeGreaterThan(0);
+        // ...and once one thread in the batch is rate limited, the rest of the
+        // batch is deferred to the next run instead of hammering the same
+        // exhausted quota: T_C (listed behind T_B) is never fetched while T_B
+        // is throttled. Nothing is lost — the floor didn't advance, so the
+        // next run re-lists it.
+        expect(fx.calls.some((c) => c.includes(`/threads/${T_C}`))).toBe(false);
+
+        // Once the rate limit clears, the thread imports normally and the
+        // backfill completes — nothing was permanently lost.
+        fx.rateLimitThreads.clear();
+        const resFinal = await sweep(dir, fx, vault, {}, 'gmail');
+        expect(resFinal.status).toBe('synced');
+        const stateFinal = readGoogleState(dir);
+        expect(stateFinal.gmail_backfill_done).toBe(true);
+        const slugsFinal = await slugsWhere(`slug LIKE 'emails/%'`);
+        expect(slugsFinal.some((s) => s.includes('contract-question'))).toBe(true);
+        expect(slugsFinal.some((s) => s.includes('older-thread'))).toBe(true);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('#10473 backfill: a thread rate limited inside the first batch on every run still lets the floor move past the threads that landed ahead of it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gsrc-10473-'));
+    const fx = emptyFx();
+    const vault = makeVault();
+    // Four single-message threads, days 40..43 ago; the third is rate limited on every fetch.
+    const tids = ['17aa00000000e001', '17aa00000000e002', '17aa00000000e003', '17aa00000000e004'];
+    tids.forEach((tid, i) => fx.messages.push(gmsg(`18c2f4a9b3d21d0${i + 1}`, tid, daysAgoMs(40 + i), {
+      headers: { From: 'Peer Example <peer@example.com>', To: 'a@example.com', Subject: `Archive note ${i}` },
+      body: `Archive note body ${i}.`,
+    })));
+    fx.rateLimitThreads.add(tids[2]);
+    const fetches = (tid: string) => fx.calls.filter((c) => c.includes(`/threads/${tid}`)).length;
+    try {
+      await insertGoogleSource(dir);
+      await withHome(async () => {
+        expect((await sweep(dir, fx, vault, {}, 'gmail')).status).toBe('partial');
+        expect(readGoogleState(dir).gmail_backfill_floor_ms).toBe(daysAgoMs(41));
+        expect([fetches(tids[0]), fetches(tids[1]), fetches(tids[3])]).toEqual([1, 1, 0]);
+
+        // The next run resumes at the throttled thread: the landed prefix is not walked again.
+        expect((await sweep(dir, fx, vault, {}, 'gmail')).status).toBe('partial');
+        expect(readGoogleState(dir).gmail_backfill_floor_ms).toBe(daysAgoMs(41));
+        expect([fetches(tids[0]), fetches(tids[1]), fetches(tids[3])]).toEqual([1, 1, 0]);
+
+        fx.rateLimitThreads.clear();
+        expect((await sweep(dir, fx, vault, {}, 'gmail')).status).toBe('synced');
+        const state = readGoogleState(dir);
+        expect(state.gmail_backfill_done).toBe(true);
+        expect([fetches(tids[0]), fetches(tids[1]), fetches(tids[3])]).toEqual([1, 1, 1]);
+        expect((await slugsWhere(`slug LIKE 'emails/%'`)).length).toBe(4);
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -940,6 +1182,53 @@ describe('google-source materialize', () => {
         expect(after.length).toBe(1);
         expect(after[0].status).toBe('done');
         expect(after[0].closed_by).toBe('reply_detected');
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('#10094 loops.owner_addresses: mail from a configured owner mailbox opens no loop, and a reply from it closes one as reply_detected', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gsrc-owner-addresses-'));
+    const fx = emptyFx();
+    const vault = makeVault();
+    fx.messages.push(
+      gmsg('18c2f4a9b3d21e11', T_A, daysAgoMs(3), {
+        headers: { From: 'A Other <owner@example.net>', To: 'a@example.com', Subject: 'Fwd: Travel receipts' },
+        body: 'Forwarding the travel receipts to myself so they are in one inbox.',
+      }),
+      gmsg('18c2f4a9b3d21e03', T_B, daysAgoMs(3), {
+        headers: { From: 'Dana Example <dana@example.com>', To: 'a@example.com', Subject: 'Contract question' },
+        body: 'Could you confirm the contract terms?',
+      }),
+    );
+    try {
+      await insertGoogleSource(dir);
+      await engine.setConfig('loops.owner_addresses', 'A Other <Owner@Example.net>, other@example.org');
+      await withHome(async () => {
+        await sweep(dir, fx, vault, {}, 'gmail');
+        const open = await engine.executeRaw<{ loop_type: string; status: string; counterparty_email: string; thread_id: string }>(
+          `SELECT loop_type, status, counterparty_email, thread_id FROM open_loops WHERE source_id = 'gsrc' ORDER BY thread_id`,
+        );
+        expect(open.map((l) => [l.thread_id, l.loop_type, l.status, l.counterparty_email])).toEqual([
+          [T_B, 'unanswered_inbound', 'open', 'dana@example.com'],
+        ]);
+
+        // The owner answers from the forwarded mailbox: no SENT label on the connected account.
+        fx.messages.push(
+          gmsg('18c2f4a9b3d21e17', T_B, hoursAgoMs(2), {
+            headers: { From: 'A Other <owner@example.net>', To: 'dana@example.com', Subject: 'Re: Contract question' },
+            body: 'Confirmed, terms attached.',
+          }),
+        );
+        fx.history = [[T_B]];
+        fx.historyResponseId = '1010';
+        await sweep(dir, fx, vault, {}, 'gmail');
+
+        const after = await engine.executeRaw<{ thread_id: string; status: string; closed_by: string | null }>(
+          `SELECT thread_id, status, closed_by FROM open_loops WHERE source_id = 'gsrc' AND loop_type = 'unanswered_inbound'`,
+        );
+        expect(after).toEqual([{ thread_id: T_B, status: 'done', closed_by: 'reply_detected' }]);
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1157,6 +1446,111 @@ describe('google-source materialize', () => {
 });
 
 // ── Secondary calendars (one calendar per source) ────────────────────────────
+
+describe('google-source gmail recent-first cursors', () => {
+  const sweepDays = (dir: string, fx: FakeGoogle, vault: FakeVault, days: number, opts: Partial<SyncOpts> = {}) =>
+    runGoogleSync(
+      engine,
+      'gsrc',
+      parseGoogleSourceConfig({ kind: 'google', g_account: 'a@example.com', g_services: 'gmail', g_history_days: days, g_dir: dir }, dir),
+      { sourceId: 'gsrc', noEmbed: true, noExtract: true, ...opts },
+      buildFetch(fx),
+      vault,
+    );
+  const tid = (p: string, i: number) => `17aa0000000${p}${String(i).padStart(4, '0')}`;
+  const msg = (p: string, i: number, ms: number) =>
+    gmsg(`18c2f4a9b3d${p}${String(i).padStart(4, '0')}`, tid(p, i), ms, {
+      headers: { From: 'Peer Example <peer@example.com>', To: 'a@example.com', Subject: `Topic ${p} ${i}` },
+      body: `Body ${p} ${i}.`,
+    });
+  const lastSyncAt = async () =>
+    (await engine.executeRaw<{ last_sync_at: unknown }>(`SELECT last_sync_at FROM sources WHERE id = 'gsrc'`))[0].last_sync_at;
+
+  test('expired history: a gap larger than one bounded listing drains fully, resumes after an abort, and is never called fresh early', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gsrc-gap-'));
+    const fx = emptyFx();
+    fx.messages.push(msg('e', 0, daysAgoMs(20)));
+    const vault = makeVault();
+    try {
+      await insertGoogleSource(dir);
+      await withHome(async () => {
+        await sweepDays(dir, fx, vault, 90);
+        const stamped = await lastSyncAt();
+
+        // History expires while 30 messages arrive; one listing holds only 20
+        // ids (maxPages 20 x page 1), which the old bookmark fallback dropped.
+        fx.historyExpired = true;
+        fx.profileHistoryId = '2000';
+        fx.messagesPageSize = 1;
+        for (let i = 1; i <= 30; i++) fx.messages.push(msg('e', i, hoursAgoMs(31 - i)));
+        const controller = new AbortController();
+        const before = fx.threadFetches;
+        fx.onThreadFetch = () => { if (fx.threadFetches - before >= 10) controller.abort(); };
+        const r1 = await sweepDays(dir, fx, vault, 90, { signal: controller.signal });
+        expect(r1.status).toBe('partial');
+        let state = readGoogleState(dir);
+        expect(state.gmail_history_id).toBe('2000'); // re-anchored with the gap, atomically
+        expect(state.gmail_gap_floor_ms).not.toBeNull();
+        expect(await lastSyncAt()).toEqual(stamped); // gap open → not fresh
+
+        fx.onThreadFetch = undefined;
+        fx.historyExpired = false;
+        fx.historyHonorsStart = true;
+        fx.historyResponseId = '2000';
+        await sweepDays(dir, fx, vault, 90);
+        state = readGoogleState(dir);
+        expect(state.gmail_gap_floor_ms).toBeNull();
+        expect(state.gmail_gap_after_ms).toBeNull();
+        expect(await lastSyncAt()).not.toEqual(stamped);
+        const slugs = await slugsWhere(`slug LIKE 'emails/%'`);
+        expect(slugs.length).toBe(31); // every gap message landed; none skipped
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('history window: narrowing mid-backfill keeps the covered bound; widening again resumes below it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gsrc-window-'));
+    const fx = emptyFx();
+    for (let i = 0; i < 6; i++) fx.messages.push(msg('d', i, daysAgoMs(40 + 10 * i))); // 40..90 days
+    const vault = makeVault();
+    try {
+      await insertGoogleSource(dir);
+      await withHome(async () => {
+        // Abort after two archive threads: floor sits at 50 days.
+        const controller = new AbortController();
+        fx.onThreadFetch = () => { if (fx.threadFetches >= 2) controller.abort(); };
+        await sweepDays(dir, fx, vault, 120, { signal: controller.signal });
+        expect(readGoogleState(dir).gmail_backfill_floor_ms).toBe(daysAgoMs(50));
+
+        // A 4-day scoped window: nothing to fetch, and the done bound records
+        // what was really covered (50 days), not the narrow 4-day cutoff.
+        fx.onThreadFetch = undefined;
+        const fetches = fx.threadFetches;
+        await sweepDays(dir, fx, vault, 4);
+        expect(fx.threadFetches).toBe(fetches);
+        let state = readGoogleState(dir);
+        expect(state.gmail_backfill_done).toBe(true);
+        expect(state.gmail_backfill_cutoff_ms).toBe(daysAgoMs(50));
+
+        // Back to 120 days: only the four unimported archive threads are fetched.
+        await sweepDays(dir, fx, vault, 120);
+        expect(fx.threadFetches - fetches).toBe(4);
+        state = readGoogleState(dir);
+        expect(state.gmail_backfill_done).toBe(true);
+        expect((await slugsWhere(`slug LIKE 'emails/%'`)).length).toBe(6);
+
+        // Wider still: 200 days reopens below the covered 120-day bound.
+        fx.messages.push(msg('d', 9, daysAgoMs(150)));
+        await sweepDays(dir, fx, vault, 200);
+        expect((await slugsWhere(`slug LIKE 'emails/%'`)).length).toBe(7);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('google-source secondary calendar', () => {
   test('a source with g_calendar_id sweeps THAT calendar, URL-encoded, and materializes its events', async () => {

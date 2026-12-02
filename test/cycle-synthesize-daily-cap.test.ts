@@ -119,8 +119,8 @@ async function seedPassingFile(rig: Rig, name: string): Promise<string> {
 /** Seed a recent (or old) synth-v2 submission row for the cap counter. */
 async function seedSubmissionRow(rig: Rig, opts: { ageHours?: number; status?: string; sourceId?: string; tag: string }): Promise<void> {
   await rig.engine.executeRaw(
-    `INSERT INTO minion_jobs (name, queue, status, data, idempotency_key, created_at)
-     VALUES ('subagent', 'dream-inline-old-run', $1,
+    `INSERT INTO minion_jobs (submission_authority, name, queue, status, data, idempotency_key, created_at)
+     VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'dream-inline-old-run', $1,
              jsonb_build_object('source_id', $2::text),
              $3,
              now() - ($4 || ' hours')::interval)`,
@@ -209,6 +209,65 @@ describe('daily cap — engaged', () => {
       const capSkips = details.skips.filter(s => s.reason.startsWith('daily_cap_reached'));
       expect(capSkips).toHaveLength(1);
       expect(capSkips[0].reason).toMatch(/daily_cap_reached: 1\/1/);
+    } finally {
+      await rig.cleanup();
+    }
+  }, 60_000);
+
+  test('a transcript whose synth-v2 child already completed is skipped before any work; a cancelled row does not count', async () => {
+    const rig = await setupRig();
+    try {
+      const done = await seedPassingFile(rig, '2026-08-05-done.txt');
+      const redo = await seedPassingFile(rig, '2026-08-06-redo.txt');
+      const key = (name: string) => {
+        const content = `conversation in ${name}\n`.repeat(200);
+        const hash16 = createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 16);
+        return `dream:synth-v2:default:filename:${name}:${hash16}`;
+      };
+      await rig.engine.executeRaw(
+        `INSERT INTO minion_jobs (submission_authority, name, queue, status, data, idempotency_key, created_at, finished_at)
+         VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'dream-inline-old-run', 'completed', '{"source_id":"default"}'::jsonb, $1, now() - interval '2 days', now() - interval '2 days'),
+                ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'dream-inline-old-run', 'cancelled', '{"source_id":"default"}'::jsonb, $2, now() - interval '2 days', now() - interval '2 days')`,
+        [key('2026-08-05-done.txt'), key('2026-08-06-redo.txt')],
+      );
+      const details = await runPhase(rig);
+      const doneSkip = details.skips.find(s => s.filePath === done);
+      expect(doneSkip?.reason).toBe('already_synthesized_v2_single_chunk');
+      expect(details.skips.find(s => s.filePath === redo)).toBeUndefined();
+      expect(details.children_submitted).toBe(1);
+    } finally {
+      await rig.cleanup();
+    }
+  }, 60_000);
+
+  test('a transcript whose synth-v2 CHUNKED set fully completed is skipped; a partial chunk set is resubmitted', async () => {
+    const rig = await setupRig();
+    try {
+      const full = await seedPassingFile(rig, '2026-08-07-chunked-full.txt');
+      const partial = await seedPassingFile(rig, '2026-08-08-chunked-partial.txt');
+      const chunkKey = (name: string, i: number, n: number) => {
+        const content = `conversation in ${name}\n`.repeat(200);
+        const hash16 = createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 16);
+        return `dream:synth-v2:default:filename:${name}:${hash16}:c${i}of${n}`;
+      };
+      // full: c0of2 + c1of2 completed (a whole set). partial: only c0of3 —
+      // the transcript would ship with holes, so it must be re-synthesized.
+      await rig.engine.executeRaw(
+        `INSERT INTO minion_jobs (submission_authority, name, queue, status, data, idempotency_key, created_at, finished_at)
+         VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'dream-inline-old-run', 'completed', '{"source_id":"default"}'::jsonb, $1, now() - interval '2 days', now() - interval '2 days'),
+                ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'dream-inline-old-run', 'completed', '{"source_id":"default"}'::jsonb, $2, now() - interval '2 days', now() - interval '2 days'),
+                ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'dream-inline-old-run', 'completed', '{"source_id":"default"}'::jsonb, $3, now() - interval '2 days', now() - interval '2 days')`,
+        [
+          chunkKey('2026-08-07-chunked-full.txt', 0, 2),
+          chunkKey('2026-08-07-chunked-full.txt', 1, 2),
+          chunkKey('2026-08-08-chunked-partial.txt', 0, 3),
+        ],
+      );
+      const details = await runPhase(rig);
+      expect(details.skips.find(s => s.filePath === full)?.reason).toBe('already_synthesized_v2_chunked');
+      expect(details.skips.find(s => s.filePath === partial)).toBeUndefined();
+      // Only the partial transcript submits (small fixture → one chunk).
+      expect(details.children_submitted).toBe(1);
     } finally {
       await rig.cleanup();
     }
@@ -306,8 +365,8 @@ describe('daily cap — engaged', () => {
       const hash16 = createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 16);
       const key = `dream:synth-v2:default:filename:${encodeURIComponent('2026-08-09-retry.txt')}:${hash16}`;
       await rig.engine.executeRaw(
-        `INSERT INTO minion_jobs (name, queue, status, data, idempotency_key)
-         VALUES ('subagent', 'dream-inline-1700000000000-deadbeef', 'waiting', '{}'::jsonb, $1)`,
+        `INSERT INTO minion_jobs (submission_authority, name, queue, status, data, idempotency_key)
+         VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'dream-inline-1700000000000-deadbeef', 'waiting', '{}'::jsonb, $1)`,
         [key],
       );
       const details = await runPhase(rig, { excludeQueue: 'dream-inline-1700000000000-deadbeef' });
@@ -321,7 +380,7 @@ describe('daily cap — engaged', () => {
     }
   }, 60_000);
 
-  test('fail-open: a throwing count query warns to stderr and skips the cap for the run', async () => {
+  test('fail-closed (C-13): a throwing count query warns to stderr and submits nothing this run', async () => {
     const rig = await setupRig();
     try {
       await rig.engine.setConfig('dream.synthesize.max_submissions_per_source_per_day', '1');
@@ -350,14 +409,126 @@ describe('daily cap — engaged', () => {
       };
       try {
         const details = await runPhase(rig);
-        expect(details.children_submitted).toBe(1); // cap skipped, phase proceeded
+        expect(details.children_submitted).toBe(0);
+        expect(details.skips.map(s => s.reason)).toEqual(['daily_cap_unavailable: count query failed']);
       } finally {
         (process.stderr as unknown as { write: typeof origWrite }).write = origWrite;
         // Remove the own-property patch so the SHARED engine's prototype
         // method is restored for subsequent tests in this file.
         delete (rig.engine as unknown as { executeRaw?: unknown }).executeRaw;
       }
-      expect(stderrChunks.join('')).toMatch(/daily-cap count query failed.*skipping the cap/s);
+      expect(stderrChunks.join('')).toMatch(/daily-cap count query failed.*submitting nothing/s);
+    } finally {
+      await rig.cleanup();
+    }
+  }, 60_000);
+});
+
+describe('USD budget gate (C-13)', () => {
+  test('the default budget admits a normal run', async () => {
+    const rig = await setupRig();
+    try {
+      await seedPassingFile(rig, '2026-08-10-a.txt');
+      const details = await runPhase(rig) as CapDetails & { budget_usd: number; estimated_spend_usd: number };
+      expect(details.children_submitted).toBe(1);
+      expect(details.budget_usd).toBe(5);
+      expect(details.estimated_spend_usd).toBeGreaterThan(0);
+    } finally {
+      await rig.cleanup();
+    }
+  }, 60_000);
+
+  /** The meter's estimate for one seeded file under the default cap (a throwaway rig on the shared engine). */
+  async function oneFileEstimate(name: string): Promise<number> {
+    const rig = await setupRig();
+    try {
+      await rig.engine.setConfig('models.dream.synthesize', 'anthropic:claude-sonnet-4-6');
+      await seedPassingFile(rig, name);
+      return (await runPhase(rig) as CapDetails & { estimated_spend_usd: number }).estimated_spend_usd;
+    } finally {
+      await rig.cleanup();
+      await resetPgliteState(engine);
+      await engine.setConfig('version', schemaVersion);
+    }
+  }
+
+  test('a submission whose estimate crosses dream.synthesize.budget_usd is deferred before any spend', async () => {
+    // #7307 audit: two files that each fit the cap but not together (a file over the cap alone is skipped, below).
+    const each = await oneFileEstimate('2026-08-11-a.txt');
+    expect(each).toBeGreaterThan(0);
+    const rig = await setupRig();
+    try {
+      await rig.engine.setConfig('models.dream.synthesize', 'anthropic:claude-sonnet-4-6');
+      await rig.engine.setConfig('dream.synthesize.budget_usd', (each * 1.5).toFixed(6));
+      await seedPassingFile(rig, '2026-08-11-a.txt');
+      await seedPassingFile(rig, '2026-08-12-b.txt');
+      const details = await runPhase(rig) as CapDetails & { budget_deferred_transcripts: string[] };
+      expect(details.children_submitted).toBe(1);
+      expect(details.budget_deferred_transcripts).toEqual(['2026-08-12-b.txt']);
+      expect(await rig.engine.getConfig('dream.synthesize.last_completion_ts')).toBeNull();
+    } finally {
+      await rig.cleanup();
+    }
+  }, 60_000);
+
+  test('#7307 audit: a transcript over the cap on its own is skipped with its reason, and later transcripts still submit', async () => {
+    const small = await oneFileEstimate('2026-08-12-small.txt');
+    const rig = await setupRig();
+    try {
+      await rig.engine.setConfig('models.dream.synthesize', 'anthropic:claude-sonnet-4-6');
+      await rig.engine.setConfig('dream.synthesize.budget_usd', (small * 1.2).toFixed(6));
+      const bigName = '2026-08-01-big.txt';
+      const big = `conversation in ${bigName} with a long planning thread for acme-example\n`.repeat(4000);
+      const bigPath = join(rig.corpusDir, bigName);
+      writeFileSync(bigPath, big);
+      await rig.engine.putDreamVerdict(bigPath, createHash('sha256').update(big, 'utf8').digest('hex'), {
+        worth_processing: true, reasons: ['seed'], score: 0.9, content_type: null, segments: [], entities: [], model: TIER_DEFAULTS.utility, triage_version: TRIAGE_VERSION,
+      });
+      await seedPassingFile(rig, '2026-08-12-small.txt');
+      const details = await runPhase(rig) as CapDetails & { budget_deferred_transcripts: string[] };
+      expect({ submitted: details.children_submitted, deferred: details.budget_deferred_transcripts }).toEqual({ submitted: 1, deferred: [] });
+      const skip = details.skips.find(s => s.filePath === bigPath);
+      expect(skip?.reason).toMatch(/^over_budget_alone: \$[0-9.]+ > \$[0-9.]+$/);
+    } finally {
+      await rig.cleanup();
+    }
+  }, 60_000);
+
+  test('"0" spends nothing; "unlimited" removes the cap', async () => {
+    const rig = await setupRig();
+    try {
+      await rig.engine.setConfig('dream.synthesize.budget_usd', '0');
+      await seedPassingFile(rig, '2026-08-13-a.txt');
+      expect((await runPhase(rig)).children_submitted).toBe(0);
+      await rig.engine.setConfig('dream.synthesize.budget_usd', 'unlimited');
+      expect((await runPhase(rig)).children_submitted).toBe(1);
+    } finally {
+      await rig.cleanup();
+    }
+  }, 60_000);
+});
+
+describe('synthesis completion survives job pruning', () => {
+  test('`jobs prune` of an old completed synth-v2 child does not make the transcript eligible again', async () => {
+    const rig = await setupRig();
+    try {
+      const done = await seedPassingFile(rig, '2026-07-01-pruned.txt');
+      const content = `conversation in 2026-07-01-pruned.txt\n`.repeat(200);
+      const hash16 = createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 16);
+      await rig.engine.executeRaw(
+        `INSERT INTO minion_jobs (submission_authority, name, queue, status, data, idempotency_key, created_at, finished_at, updated_at)
+         VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'dream-inline-old-run', 'completed', '{"source_id":"default"}'::jsonb, $1,
+                 now() - interval '40 days', now() - interval '40 days', now() - interval '40 days')`,
+        [`dream:synth-v2:default:filename:2026-07-01-pruned.txt:${hash16}`],
+      );
+      const { MinionQueue } = await import('../src/core/minions/queue.ts');
+      expect(await new MinionQueue(rig.engine).prune()).toBe(1);
+      const left = await rig.engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM minion_jobs WHERE name='subagent'`);
+      expect(left[0].n).toBe(0);
+
+      const details = await runPhase(rig);
+      expect(details.skips.find(s => s.filePath === done)?.reason).toBe('already_synthesized_v2_single_chunk');
+      expect(details.children_submitted).toBe(0);
     } finally {
       await rig.cleanup();
     }

@@ -10,18 +10,23 @@
  * pattern: by the time a handler runs, operations.ts has finished loading).
  */
 
-// WP4 (request_tools): the four static imports below are runtime leaves
+// WP4 (request_tools): the static imports below are runtime leaves
 // relative to operations.ts (no import cycles back into it). The cyclic
 // dependencies — src/mcp/surface.ts (→ brain-allowlist → operations),
 // src/mcp/publish-gates.ts (→ operations), and the assembled `operations`
 // array itself — are loaded via dynamic import inside the handler instead
 // (the verbs.ts house pattern).
 import { isUndefinedColumnError } from '../utils.ts';
-import { hasScope } from '../scope.ts';
+import { suggestNearest } from '../levenshtein.ts';
+import { hasScope, operationScopesAllowed } from '../scope.ts';
 import { RateLimiter } from '../../mcp/rate-limit.ts';
 import { writeSurfaceChangeAudit } from '../surface-audit.ts';
 import type { Operation, OperationContext } from './contract.ts';
-import { OperationError } from './contract.ts';
+import { OperationError, opError } from './contract.ts';
+import { hostFix, invalidParam } from './op-fix.ts';
+
+/** stdio and legacy bearer tokens have no per-client surface row: the server's own start flag decides. */
+const NO_CLIENT_SURFACE = 'no per-client surface on this transport; the server surface is set on the host with `gbrain serve --surface <verbs|starter|full>`';
 import { opAllowedForBoundClient } from './context.ts';
 
 // --- WP4 (T9): request_tools — discovery + pull-based per-client unlock ---
@@ -88,7 +93,7 @@ async function visibleOpsForCaller(
   if (!gateExempt) {
     try {
       const { disabledOpsForPublishGates } = await import('../../mcp/publish-gates.ts');
-      gateDisabled = await disabledOpsForPublishGates(ctx.engine, ctx.config);
+      gateDisabled = await disabledOpsForPublishGates(ctx.engine, ctx.config, { transport: ctx.transport });
     } catch {
       // Fail-closed: if the resolver can't even load, hide every gated op.
       gateDisabled = new Set(operations.filter(o => o.publishGateKey).map(o => o.name));
@@ -103,34 +108,101 @@ async function visibleOpsForCaller(
 
   return filterOpsForSurface(operations, ceiling).filter(op =>
     (canSeeLocalOnly || !op.localOnly)
-    && (scopes === null
-      || hasScope(scopes, op.scope ?? 'read')
-      || (op.agentCallable === true && hasScope(scopes, 'agent')))
+    && (ctx.remote === false || (scopes === null && !op.requiredScopes?.length)
+      || operationScopesAllowed(scopes ?? [], op))
     && opAllowedForBoundClient(ctx.auth, op)
     && !gateDisabled.has(op.name),
   );
 }
 
+/**
+ * MCP clients (initialize `clientInfo.name`) that build the model's tool list
+ * once and never take a tool request_tools adds in the same turn, read from
+ * their source: Codex 0.170 logs tools/list_changed and drops it (its refresh
+ * is the off-by-default `mcp_tool_list_changed` feature, read per turn), and
+ * OpenClaw 2026.11 drops its cached catalog on tools/list_changed but builds a
+ * run's tools when the run starts. For these clients request_tools says so
+ * instead of telling the model to call the new tools now.
+ */
+const NO_MIDTURN_RELOAD: Readonly<Record<string, string>> = {
+  'codex-mcp-client': 'Codex does not reload its tool list after tools/list_changed (unless its experimental mcp_tool_list_changed feature is on, and then only from the next turn), so you cannot call these tools in this turn. Answer with the tools already in your list. For every tool from the start of a session, the user re-registers gbrain with `gbrain setup codex --surface full`.',
+  'openclaw-bundle-mcp': "OpenClaw builds its tool list when a run starts, so these tools become callable from the user's next message in this session, not in this run. Answer now with the tools already in your list. For every tool from the start of a session, the user moves gbrain's OpenClaw entry to `serve --surface full` (`gbrain setup openclaw` prints the command).",
+};
+
+function midTurnReloadNote(ctx: OperationContext): string | undefined {
+  const client = ctx.mcpCaller?.client;
+  return client && Object.hasOwn(NO_MIDTURN_RELOAD, client) ? NO_MIDTURN_RELOAD[client] : undefined;
+}
+
+/**
+ * Stdio branch of the {surface} call: widen this session's allow-set (the
+ * one tools/list and dispatch share), never past `--access read-only` or
+ * GBRAIN_MCP_FORCE_SURFACE, then answer with the newly allowed tools'
+ * schemas so a client that ignores `tools/list_changed` can call them by
+ * name. Nothing is written; a new session starts at the registered surface.
+ */
+/**
+ * GST-4055: a client that opens a new MCP session for every call and keeps the tool list it read at registration (QM
+ * does both) never sees a session widen or a later tools/list. Nothing persists a stdio widen (stdio has no client
+ * identity to bind it to), so the registration has to carry the surface.
+ */
+const STATELESS_CLIENT_NOTE = (surface: string) =>
+  `A client that opens a new session for every call, or never re-reads tools/list, gets these tools only when gbrain is registered with them: --surface ${surface} --advertise ${surface} (a narrower --advertise or mcp.advertised_surface still hides them from tools/list).`;
+
+async function widenStdioSession(ctx: OperationContext, requested: 'verbs' | 'starter' | 'full'): Promise<Record<string, unknown>> {
+  const session = ctx.stdioSurface!;
+  const { clampSurface, sessionWidenAllowed, surfaceWiderThan } = await import('../../mcp/surface.ts');
+  session.widenAllowed = await sessionWidenAllowed(ctx.engine, ctx.config);
+  const persistent = `For a lasting change, set GBRAIN_SURFACE=${requested} in the env of this harness's MCP server entry for gbrain (or re-register the server with --surface ${requested}) and start a new session.`;
+  if (!session.widenAllowed) {
+    throw opError('permission_denied',
+      'Session widening is off on this brain (mcp.allow_session_widen is false), so request_tools cannot add tools to this stdio session.',
+      `${persistent} The user can turn session widening back on with \`gbrain config set mcp.allow_session_widen true\`.`,
+      { fix: hostFix(ctx, ['gbrain', 'config', 'set', 'mcp.allow_session_widen', 'true'],
+        `Turns stdio session widening back on (the brain owner turned it off). ${persistent}`) });
+  }
+  const target = clampSurface(requested);
+  if (!surfaceWiderThan(target, session.surface)) {
+    const lasting = session.surface === session.registered
+      ? 'in this session and in every new one'
+      : `in this session, which was widened earlier; a new session starts at the registered surface ('${session.registered}') again`;
+    return { persisted: false, scope: 'session', surface: session.surface, widened: false,
+      note: target !== requested
+        ? `GBRAIN_MCP_FORCE_SURFACE caps this server at '${target}', so this session stays at '${session.surface}'.`
+        : `This session already serves '${session.surface}', which includes everything in '${requested}'. Its tools are callable by name ${lasting}, even when tools/list shows fewer (a server started with --advertise lists only part of it). ${STATELESS_CLIENT_NOTE(requested)}` };
+  }
+  if (ctx.dryRun) return { persisted: false, scope: 'session', dry_run: true, surface: target, previous: session.surface };
+  const change = session.widen(target);
+  const added = new Set(change.added);
+  const { buildToolDefs } = await import('../../mcp/tool-defs.ts');
+  const { resolveStrictParamsMode } = await import('../../mcp/validate-params.ts');
+  const strictParams = (await resolveStrictParamsMode(ctx.engine, ctx.config)) === 'reject';
+  const visible = (await visibleOpsForCaller(ctx, target)).filter(op => added.has(op.name));
+  return {
+    persisted: false, scope: 'session', surface: target, previous: change.from,
+    tools: buildToolDefs(visible, { strictParams }),
+    note: `This session now serves '${target}' (tools/list_changed was sent). ${midTurnReloadNote(ctx) ?? 'Call the new tools by name now; their schemas are above.'} A new session starts at the registered surface again. ${STATELESS_CLIENT_NOTE(requested)} ${persistent}`,
+  };
+}
+
 const request_tools: Operation = {
   name: 'request_tools',
-  description:
-    'Discover this brain\'s tool catalog and optionally unlock a wider tool surface for your client. ' +
-    'No arguments → the catalog visible to YOUR credentials, grouped by area (tool names + one-line summaries). ' +
-    '{tools: ["name", ...]} → full read-only schemas for the visible subset of those names (unknown/hidden names are silently omitted). ' +
-    '{surface: "verbs"|"starter"|"full"} → persist that tool surface for this client (bounded by the server ceiling; denied when an operator pinned the surface; ~5 changes/hour), then re-issue tools/list to see the new catalog.',
+  idempotent: false,
+  outputRedaction: 'no_stored_text',
+  description: 'More tools and params: no arguments lists your catalog; {tools: [names]} returns schemas with every param you may pass; {surface} widens it (per client or stdio session).',
   area: 'discovery',
   // FOV-4: callable by read OR agent scope — discovery for every token class.
   agentCallable: true,
   params: {
     tools: {
       type: 'array',
-      items: { type: 'string', description: 'A tool name from the catalog.' },
-      description: 'Fetch full read-only tool schemas for these names. Names outside your visible surface are silently omitted (D5).',
+      items: { type: 'string' },
+      description: 'Tool names to fetch.',
     },
     surface: {
       type: 'string',
       enum: ['verbs', 'starter', 'full'],
-      description: 'Persist this tool surface for your client. Must not exceed the server ceiling; ignored surfaces stay available via no-arg discovery. Takes effect on your next tools/list.',
+      description: 'stdio: this session only.',
     },
   },
   scope: 'read',
@@ -140,39 +212,40 @@ const request_tools: Operation = {
   // self-enforces ceiling + operator lock + scopes + rate limit.
   mutating: true,
   handler: async (ctx, p) => {
-    const { surfaceWiderThan, isMcpSurface } = await import('../../mcp/surface.ts');
+    const { surfaceWiderThan, isMcpSurface, clampSurface } = await import('../../mcp/surface.ts');
     // Unset ceiling (local CLI / direct dispatch) = 'full' — trusted-local
     // callers were never surface-bounded.
     const ceiling = ctx.surfaceCeiling ?? 'full';
 
-    // D5: the three branches are mutually exclusive. {surface, tools}
-    // together is ambiguous (persist vs descriptor fetch) — reject loudly
-    // rather than silently persisting and ignoring the tools list.
+    // GBRA-449: {surface, tools} together runs the surface branch exactly as a surface-only call (its refusals
+    // included), then the descriptor branch against the resulting surface; surface_change carries the first answer.
     if (p.surface !== undefined && p.tools !== undefined) {
-      throw new OperationError(
-        'invalid_params',
-        'pass either {surface} (persist) or {tools} (descriptor fetch), not both.',
-      );
+      const surfaceChange = await request_tools.handler(ctx, { surface: p.surface }) as Record<string, unknown>;
+      const changed = !surfaceChange.dry_run && (surfaceChange.persisted === true || surfaceChange.scope === 'session') && isMcpSurface(surfaceChange.surface as string);
+      const described = changed ? { ...ctx, surface: surfaceChange.surface as OperationContext['surface'] } : ctx;
+      return { ...(await request_tools.handler(described, { tools: p.tools }) as Record<string, unknown>), surface_change: surfaceChange };
     }
 
-    // ── persist branch (D5: accepts ONLY {surface}) ─────────────────────
+    // ── persist branch ({surface}) ──────────────────────────────────────
     if (p.surface !== undefined) {
       const requested = p.surface as string;
       if (!isMcpSurface(requested)) {
         // Backstop for direct handler calls — MCP dispatch already rejects
         // via the enum in validateParams (invalid_params naming the valid set).
-        throw new OperationError('invalid_params', `surface must be one of: verbs, starter, full (got an unrecognized value)`);
+        throw invalidParam(ctx, 'request_tools', 'surface', 'surface must be one of: verbs, starter, full (got an unrecognized value)', { choices: ['verbs', 'starter', 'full'] });
       }
       const clientId = ctx.auth?.clientId;
+      if (!clientId && ctx.transport === 'stdio' && ctx.stdioSurface) return widenStdioSession(ctx, requested);
       if (!clientId) {
-        // stdio has no per-token identity; a surface persist has nowhere to land.
-        return { persisted: false, reason: 'no per-client surface on this transport; use --surface' };
+        // No per-token identity and no stdio session: a surface persist has nowhere to land.
+        return { persisted: false, reason: NO_CLIENT_SURFACE };
       }
       if (surfaceWiderThan(requested, ceiling)) {
-        const e = new OperationError(
+        const e = opError(
           'permission_denied',
           `surface '${requested}' is above this server's ceiling '${ceiling}' (D2: per-client surfaces narrow, never widen).`,
-          `The operator caps this transport at --surface ${ceiling}; widening requires a server restart with a wider --surface.`,
+          `The brain host's operator caps this server at surface '${ceiling}'; a wider surface needs that server restarted with \`gbrain serve --surface ${requested}\`. Tools outside '${ceiling}' stay unavailable on this connection until then.`,
+          { fix: hostFix(ctx, ['gbrain', 'serve', '--surface', requested], 'The surface ceiling is a server start flag; only the host that runs the server can widen it.') },
         );
         e.detail = `ceiling=${ceiling}`; // amendment 4 key=value denial grammar; ENG-11 assign-after
         throw e;
@@ -193,14 +266,16 @@ const request_tools: Operation = {
       }
       if (rows.length === 0) {
         // Legacy bearer tokens carry a clientId that is not an oauth_clients row.
-        return { persisted: false, reason: 'no per-client surface on this transport; use --surface' };
+        return { persisted: false, reason: NO_CLIENT_SURFACE };
       }
       const current = rows[0] as { surface?: string | null; surface_set_by?: string | null };
       const operatorLocked = () => {
-        const e = new OperationError(
+        const e = opError(
           'permission_denied',
           "this client's surface is operator-pinned and cannot be self-changed (amendment 19).",
           `Ask the brain operator to change it: gbrain auth rescope-client ${clientId} --surface ${requested}`,
+          { fix: hostFix(ctx, ['gbrain', 'auth', 'rescope-client', clientId, '--surface', requested],
+            'The operator pinned this client\'s surface; only the brain host\'s operator can change a pin.') },
         );
         e.detail = 'locked_by=operator';
         return e;
@@ -213,10 +288,10 @@ const request_tools: Operation = {
       }
       const rl = requestToolsPersistLimiter.check(clientId);
       if (!rl.allowed) {
-        throw new OperationError(
+        throw opError(
           'rate_limited',
           'surface persistence is rate-limited to ~5 changes per hour per client (D14.5).',
-          `Retry after ~${rl.retryAfter ?? 60}s.`,
+          `Nothing changed. Call request_tools with this surface again after ~${rl.retryAfter ?? 60}s.`,
         );
       }
       // Atomic re-check: a concurrent operator pin between the SELECT and
@@ -240,46 +315,103 @@ const request_tools: Operation = {
         new: requested,
         via: 'request_tools',
       });
-      return { persisted: true, surface: requested, note: 're-issue tools/list to see the new catalog' };
+      if (!ctx.notifyToolListChanged) return { persisted: true, surface: requested, note: 're-issue tools/list to see the new catalog' };
+      const sent = await ctx.notifyToolListChanged().then(() => true, () => false);
+      return { persisted: true, surface: requested, note: sent ? 'tools/list_changed was sent; re-issue tools/list to see the new catalog' : 're-issue tools/list to see the new catalog' };
     }
 
-    const visible = await visibleOpsForCaller(ctx, ceiling);
+    // A widenable stdio session lists what request_tools {surface} can add, not only what it serves now.
+    const session = ctx.transport === 'stdio' ? ctx.stdioSurface : undefined;
+    const catalogCeiling = session && session.widenAllowed && !session.readOnly ? clampSurface('full') : ceiling;
+    const visible = await visibleOpsForCaller(ctx, catalogCeiling);
+
+    const catalog = () => {
+      const groups = new Map<string, Array<{ name: string; one_line: string }>>();
+      for (const op of visible) {
+        // Area names are non-contractual grouping labels (amendment 22).
+        const area = op.area ?? 'other';
+        const bucket = groups.get(area) ?? [];
+        bucket.push({ name: op.name, one_line: firstSentenceOf(op.description) });
+        groups.set(area, bucket);
+      }
+      return [...groups.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([area, tools]) => ({ area, tools }));
+    };
+    const catalogNote = session
+      ? 'Call request_tools {tools: ["name", ...]} for full schemas, or {surface: "starter"|"full"} to add those tools to this session (nothing is written).'
+      : 'Call request_tools {tools: ["name", ...]} for full schemas, or {surface: "starter"|"full"} to persist a wider tool surface for your OAuth client (within the server ceiling), then re-issue tools/list.';
 
     // ── descriptor branch (D5: read-only) ───────────────────────────────
     if (p.tools !== undefined) {
       const requested = (p.tools as unknown[]).filter((t): t is string => typeof t === 'string');
-      const byName = new Map(visible.map(o => [o.name, o]));
+      // Registry definitions less the params dispatch refuses on this connection's surface (#9669): a starter op keeps the
+      // full-surface-only params on its reviewed list (STARTER_CALLABLE_PARAMS) and drops the rest.
+      const { operations } = await import('../operations.ts');
+      const { paramCallable } = await import('../../mcp/surface.ts');
+      const surfaceParams = (op: Operation): Operation => ({ ...op, params: Object.fromEntries(Object.entries(op.params).filter(([key]) => paramCallable(op, key, ctx.surface ?? 'full'))) });
+      const visibleSet = new Set(visible.map(o => o.name));
+      const byName = new Map(operations.filter(o => visibleSet.has(o.name)).map(o => [o.name, o]));
       const picked: Operation[] = [];
       const seen = new Set<string>();
       for (const name of requested) {
         if (seen.has(name)) continue;
         seen.add(name);
         const op = byName.get(name);
-        if (op) picked.push(op); // invisible names silently omitted (D5)
+        if (op) picked.push(surfaceParams(op)); // invisible names silently omitted (D5)
+      }
+      if (picked.length === 0) {
+        // D1: an empty or unknown-only list gets the catalog instead of `{tools: []}`.
+        // Suggestions come only from the caller-visible set and requested names are
+        // never echoed, so an existing-but-invisible name and a nonexistent one
+        // produce the same bytes (no existence oracle).
+        const visibleNames = visible.map(o => o.name);
+        const didYouMean = [...new Set([...seen].map(name => suggestNearest(name, visibleNames)).filter((n): n is string => n !== null))].sort();
+        return {
+          tools: [],
+          ...(didYouMean.length ? { did_you_mean: didYouMean } : {}),
+          catalog: catalog(),
+          total_tools: visible.length,
+          note: `${seen.size ? 'None of the requested names is a tool this connection can call. ' : ''}${didYouMean.length ? 'The closest callable names are in did_you_mean; the' : 'The'} catalog lists every tool you can call. ${catalogNote}`,
+        };
       }
       const { buildToolDefs } = await import('../../mcp/tool-defs.ts');
       const { resolveStrictParamsMode } = await import('../../mcp/validate-params.ts');
       const strictParams = (await resolveStrictParamsMode(ctx.engine, ctx.config)) === 'reject';
+      if (ctx.revealTools) {
+        // A widenable session's catalog reaches past what it serves; only tools it can call now are listed.
+        const callable = catalogCeiling === ceiling ? visibleSet : new Set((await visibleOpsForCaller(ctx, ceiling)).map(o => o.name));
+        const reachableOps = picked.filter(o => callable.has(o.name));
+        const reachable = reachableOps.map(o => o.name);
+        const outside = picked.filter(o => !callable.has(o.name)).map(o => `\`${o.name}\``);
+        const reload = midTurnReloadNote(ctx);
+        if (reload) {
+          // Only a tool the client's latest tools/list answer carried is callable now; anything else waits for its next tool list.
+          const served = ctx.toolAccess?.servedToClient, isListed = ctx.toolAccess?.isListed;
+          const grows = isListed ? (await Promise.all(reachableOps.map(o => isListed(o)))).some(listed => !listed) : reachable.length > 0;
+          if (reachable.length) ctx.revealTools(reachable);
+          const tick = (names: string[]) => names.map(n => `\`${n}\``).join(', ');
+          const fresh = reachable.filter(n => !served?.(n)), already = reachable.filter(n => served?.(n) === true);
+          const parts = [
+            fresh.length ? `${tick(fresh)} ${fresh.length === 1 ? 'is' : 'are'} now listed by this server${grows ? ' (tools/list_changed was sent)' : ''}.` : '',
+            already.length ? `${tick(already)} ${already.length === 1 ? 'is' : 'are'} already in your tool list; call ${already.length === 1 ? 'it' : 'them'} directly.` : '',
+            outside.length ? `${outside.join(', ')} ${outside.length === 1 ? 'is' : 'are'} outside this session's '${ceiling}' surface, so ${outside.length === 1 ? 'it is' : 'they are'} not listed; request_tools {"surface":"full"} adds ${outside.length === 1 ? 'it' : 'them'} to this session.` : '',
+            fresh.length || outside.length ? reload : '',
+          ];
+          return { tools: buildToolDefs(picked, { strictParams }), listed: !outside.length, note: parts.filter(Boolean).join(' ') };
+        }
+        if (reachable.length) ctx.revealTools(reachable);
+        if (!outside.length) return { tools: buildToolDefs(picked, { strictParams }), listed: true, note: 'These tools are now in your tool list (tools/list_changed was sent); call them directly.' };
+        return {
+          tools: buildToolDefs(picked, { strictParams }), listed: false,
+          note: `${reachable.length ? `${reachable.map(n => `\`${n}\``).join(', ')} are now in your tool list (tools/list_changed was sent). ` : ''}${outside.join(', ')} are outside this session's '${ceiling}' surface, so they are not listed and cannot be called yet: call request_tools {"surface":"full"} to add them to this session, then call them by name.`,
+        };
+      }
       return { tools: buildToolDefs(picked, { strictParams }) };
     }
 
     // ── catalog branch (no args) ────────────────────────────────────────
-    const groups = new Map<string, Array<{ name: string; one_line: string }>>();
-    for (const op of visible) {
-      // Area names are non-contractual grouping labels (amendment 22).
-      const area = op.area ?? 'other';
-      const bucket = groups.get(area) ?? [];
-      bucket.push({ name: op.name, one_line: firstSentenceOf(op.description) });
-      groups.set(area, bucket);
-    }
-    const catalog = [...groups.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([area, tools]) => ({ area, tools }));
-    return {
-      catalog,
-      total_tools: visible.length,
-      note: 'Call request_tools {tools: ["name", ...]} for full schemas, or {surface: "starter"|"full"} to persist a wider tool surface (within the server ceiling), then re-issue tools/list.',
-    };
+    return { catalog: catalog(), total_tools: visible.length, note: catalogNote };
   },
 };
 

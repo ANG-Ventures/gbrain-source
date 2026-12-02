@@ -30,7 +30,8 @@ knowledge, entity graphs, and durable memory that outlives a scope.
 Isolation model:
 
 - **Reads** are source-granular, SQL-enforced (`federated_read`): every
-  employee client reads `agents` + the read-only sources you grant.
+  employee client reads `agents` + the read-only sources you grant. Folder
+  rules can narrow reads inside a source (Known limitations).
 - **Writes** are slug-prefix-granular, server-enforced (`bound_slug_prefixes`): a client can only mutate pages under its own `emp-<slug>/`
   and its channels' `chan-<x>/` prefixes — on `put_page`, `delete_page`,
   `restore_page`, `add_tag`, `remove_tag`, `add_link`/`remove_link`,
@@ -46,7 +47,10 @@ Isolation model:
   later (or one carrying a bespoke scope) is denied until it is explicitly
   fenced and added to `CLIENT_FENCED_WRITE_OPS` (`src/core/operations.ts`).
   `think` is allow-listed because remote callers cannot persist from it;
-  `submit_agent` because it enforces this same column itself.
+  `submit_agent` because it enforces this same column itself; `remember`
+  (#5913) because it fences the one slug it writes and confines `replaces` to
+  the caller's entity. `forget`/`forget_fact` are not: a withdrawal's write set
+  reaches pages the fenced slug does not name.
 - **Indirect write paths are gated too, not just the ops.** `put_page`'s
   facts backstop would otherwise extract entities from the page body and
   write fact rows (and a `## Facts` fence on git-backed sources) onto
@@ -74,9 +78,15 @@ boundary, and it does not make every side effect prefix-clean:
   ranking. Fencing `to` would break legitimate cross-referencing into
   `org-wiki`, so this is deliberate — treat inbound-edge context as untrusted
   content, the same way you treat page bodies.
-- **Reads are source-granular, never prefix-granular.** Everyone entitled to
-  a source can read every prefix in it. If a scope needs genuine read
-  privacy, give it its own source.
+- **Reads are source-granular unless you add folder rules.** Without them,
+  everyone entitled to a source can read every prefix in it. To keep
+  `emp-<slug>/` to one employee inside `agents`, make them a member
+  (`gbrain access member add <slug>`), bind their client to it
+  (`gbrain auth rescope --client <id> --member <slug>`) and add a
+  folder rule (`gbrain access rule add --prefix emp-<slug>/ --readers <slug>
+  --source agents`, preview, then `--yes`); see Model C in the
+  [company-brain tutorial](../tutorials/company-brain.md). A separate source
+  remains the strongest separation.
 - **`put_page` can create one reverse graph edge outside the fence.** If a
   page body cites a code location (`src/x.ts:42`) and a code page for it
   exists *in the same source*, doc↔impl reconciliation adds an edge
@@ -84,34 +94,32 @@ boundary, and it does not make every side effect prefix-clean:
   page content. Unreachable in the layout above (the `agents` source is
   path-less and holds no code pages); it applies only if you point employee
   writes at a code-synced source.
-- **Contradiction findings are matched by slug, not source.** The brain-wide
-  read ops (`get_recent_salience`, `find_anomalies`, `find_contradictions`,
-  and `sources_list`/`sources_status`) honor the federated grant (`sources_status` answers `not_found` for an out-of-grant
-  id, indistinguishable from a nonexistent source). The residual is
-  `find_contradictions`: findings carry no source attribution, so the scope
-  check is slug existence within the grant — a finding derived from an
-  ungranted source stays visible when a granted source holds a page with
-  the same slug. Per-endpoint source attribution is the filed follow-up
-  (TODOS.md); withhold `find_contradictions` at the harness layer if that
-  residual matters for your deployment.
-- **Reads touch `last_retrieved_at`** on the pages they return, including
+- **Stored contradiction findings are filtered per caller.**
+  `find_contradictions` returns a harness client only the findings whose two
+  sides it can read in its grant, re-read live with `source_id` and
+  `trust_tier`; stored report text never leaves. Other brain-wide read ops (`get_recent_salience`,
+  `find_anomalies`, and `sources_list`/`sources_status`) honor the federated
+  grant; `sources_status` answers `not_found` for an out-of-grant ID.
+- **Reads touch `last_retrieved_at`** (in `page_retrievals`) on the pages they return, including
   pages in read-only sources. Freshness/usage signals are therefore
   writable-by-reading; nothing else about the page is.
 - **`POST /ingest` writes land in the calling client's granted source.** The
   write source is resolved server-side from `oauth_clients.source_id`; the
   caller-supplied `X-Gbrain-Source-Id` header does not route anything, so a
   client cannot choose its own write partition. A client registered without a
-  source writes to `default`, and a write falls back to `default` if its
-  source is unregistered, archived, or deleted mid-write (the job result
-  reports this via `source_fallback`). If you point a webhook integration at
+  source writes to `default`. If its source is unregistered, archived, or
+  deleted before the job runs (or deleted while it writes), the job fails with `source_changed`
+  (`detail: webhook_source_unavailable`) and nothing is written; restore the
+  source and run `gbrain jobs retry` on the job. If you point a webhook integration at
   this route, give its client an explicit `--source` so its captures do not
   accumulate in the brain's `default` source. Bound clients are still refused
   the route outright, because the slug fence cannot run on this path.
-- **Tradeoff to state out loud:** read isolation is per-source, so within the
-  shared `agents` source every employee can *read* every prefix (including
-  other employees' `emp-*/`). That matches qm's transparent-by-default,
+- **Tradeoff to state out loud:** without folder rules, read isolation is
+  per-source, so within the shared `agents` source every employee can *read*
+  every prefix (including other employees' `emp-*/`). That matches qm's transparent-by-default,
   everything-audited posture. If you need hard read privacy for personal
-  memory, give those employees their own write source instead of a prefix
+  memory, add a folder rule per `emp-<slug>/` (above), or give those
+  employees their own write source instead of a prefix
   (one `sources add emp-<slug>` + `--source emp-<slug>` per client) and keep
   channel prefixes in `agents` via a second, channels-only client — at the
   cost of two credentials in that sandbox.
@@ -132,10 +140,18 @@ gbrain config set mcp.publish_advisor true
 gbrain sources add org-wiki --path ~/brains/org-wiki
 gbrain sync --all        # cron this
 
-# 4. Serve over HTTP MCP (OAuth 2.1):
+# 4. Serve over HTTP MCP (OAuth 2.1), listing the 7 memory verbs:
 gbrain serve --http --bind 0.0.0.0 --port 3131 \
-  --public-url https://brain.acme-example.com
+  --public-url https://brain.acme-example.com --advertise verbs
 ```
+
+`--advertise verbs` is the registration default gbrain's own installers use
+(`--surface starter --advertise verbs` since v0.60.503.0). QM sends every listed
+tool schema on every request, so a bare serve costs each turn about 11,800 input
+tokens for 33 tool schemas; with `--advertise verbs` it lists the seven verbs
+plus `request_tools`. Every operation stays callable, so the `gbrain` tool in the
+sandbox keeps working: the server keeps the `full` ceiling here because the
+skill's `gbrain link` (`add_link`) is outside `starter`.
 
 Never hand sandboxes `DATABASE_URL` — direct DB access bypasses OAuth, source
 federation, and the write fence entirely.
@@ -169,7 +185,7 @@ In the org's qm deployment repo (the directory `qm init` produced):
 
 1. **Tool:** copy [`qm-harness-snippets/tool.json`](qm-harness-snippets/tool.json)
    to `sandbox/tools/gbrain/tool.json` and drop the compiled `gbrain` binary
-   beside it (`bun build --compile --outfile gbrain src/cli.ts`, built for
+   beside it (`bun build --compile --no-compile-autoload-bunfig --outfile gbrain src/cli.ts`, built for
    the sandbox image's OS/arch). `auth.credentialPaths` marks
    `~/.gbrain/config.json` as the scope's resident credential file;
    `auth.check` wires `gbrain whoami` into qm's connector status (read-scope;
@@ -234,6 +250,3 @@ gbrain search "test"                                            # sees agents + 
 - **MCP-native attach:** qm pins `strictMcpConfig` with only its in-process
   server, so gbrain's MCP-discovered brain-resident skillpacks don't reach
   qm agents; the sandbox skill above covers it.
-- **Read-side prefix fencing** (hard privacy for `emp-*/` inside a shared
-  source) — tracked upstream; the roster layout is forward-compatible with
-  it.
