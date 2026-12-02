@@ -1,0 +1,8 @@
+V1_vectors|1007584|0
+V2_identity|1007584|0|0|0|0
+V2b_duplicate_members|4628|3927|0
+V3_left|32735|45020342|20376|0|12359
+V3b_dropped_same_text|G3_page_updated_after_vector|12359
+V4_kept|openai:text-embedding-3-large|1007584|1007584|1007584
+V4_pages|50960|50960
+V4_queue|0

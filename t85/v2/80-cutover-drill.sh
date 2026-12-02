@@ -45,23 +45,4 @@ chk "v0.48 search on gbrain (rows)" "$n"
 phase cutover_again
 swap gbrain_v060 gbrain_v048
 chk "gbrain version" "$(ver gbrain)"
-phase lift
-chk "green fence off (tables)" "$(q gbrain -c "select t85_fence_off()")"
-# two pages that existed before the window (on blue, and on green through the copy): put on both sides first
-q postgres -c "alter database gbrain_v048 with allow_connections true" >/dev/null
-for side in "gbrain_v048 $A048" "gbrain $A060"; do set -- $side
-  printf -- '---\ntitle: t85 drill updated\n---\n\nversion one\n' | APP=$2 appi "$1" src/cli.ts put t85-drill/updated >/dev/null
-  printf -- '---\ntitle: t85 drill deleted\n---\n\nto be deleted\n' | APP=$2 appi "$1" src/cli.ts put t85-drill/deleted >/dev/null
-done
-q postgres -c "alter database gbrain_v048 with allow_connections false" >/dev/null
-sleep 1; LIFT=$(q gbrain -c "select now()"); sleep 1
-# DB-only writes on green after the lift: create, update, delete (synthetic probe pages, MCP-equivalent CLI writes)
-printf -- '---\ntitle: t85 drill created\n---\n\ncreated on green after the lift\n' | APP=$A060 appi gbrain src/cli.ts put t85-drill/created >/dev/null
-printf -- '---\ntitle: t85 drill updated\n---\n\nversion two, written on green after the lift\n' | APP=$A060 appi gbrain src/cli.ts put t85-drill/updated >/dev/null
-APP=$A060 app gbrain src/cli.ts delete t85-drill/deleted >/dev/null 2>&1 || true
-chk "green writes since lift (ledger rows)" "$(q gbrain -c "select count(*) from pages where updated_at > '$LIFT' or deleted_at > '$LIFT'")"
-phase rollback_L; t0
-swap gbrain_v048 gbrain_v060
-bash "$V2/81-rollback-replay.sh" gbrain_v060 gbrain "$LIFT"
-t1 rollback_L
-chk "after rollback L: gbrain version" "$(ver gbrain)"
+bash "$V2/82-lift-drill.sh"

@@ -1,0 +1,22 @@
+text_hash|openai:text-embedding-3-large|69250|0|0|0
+text_hash|zeroentropyai:zembed-1|959867|959867|0|0
+deleted_pages|0|50960
+page_updated_after_vector|0 not after|1016649
+page_updated_after_vector|4 >1d|12468
+pages_updated_after_last_vector|50935|5701|5701
+embed_day|2026-07-09|zeroentropyai:zembed-1|110173
+embed_day|2026-07-10|zeroentropyai:zembed-1|26375
+embed_day|2026-07-12|zeroentropyai:zembed-1|9974
+embed_day|2026-07-15|zeroentropyai:zembed-1|23512
+embed_day|2026-07-25|zeroentropyai:zembed-1|165980
+embed_day|2026-07-26|zeroentropyai:zembed-1|448475
+embed_day|2026-07-27|zeroentropyai:zembed-1|161010
+embed_day|2026-07-29|zeroentropyai:zembed-1|9114
+embed_day|2026-09-05|openai:text-embedding-3-large|35542
+embed_day|2026-10-16|openai:text-embedding-3-large|5356
+embed_day|2026-10-17|openai:text-embedding-3-large|6289
+SELECT 1006724
+CREATE INDEX
+ANALYZE
+same_title_pairs|4638|0.997520|0.994655|0.999961|4097|3408
+diff_title_pairs_ge|55608|17|433

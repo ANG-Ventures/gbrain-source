@@ -1,0 +1,14 @@
+SELECT 959867
+SELECT 69250
+CREATE INDEX
+CREATE INDEX
+ANALYZE
+ANALYZE
+SELECT 6441
+pairs_by_kind|f|f|3661|0.99645|0.6688|0.97641|0.999964|3263|3622|51 days 23:50:42.432946|100 days 01:55:51.173967
+pairs_by_kind|f|t|2780|1.00000|1.0000|1.00000|1.000000|2780|2780|52 days 00:07:09.832109|94 days 03:14:18.834227
+independent_any_page_hist|14|1
+independent_any_page_hist|17|1
+independent_any_page_hist|18|11
+independent_any_page_hist|19|26
+independent_any_page_hist|20|3622

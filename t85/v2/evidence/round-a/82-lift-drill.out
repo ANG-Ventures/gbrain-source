@@ -1,0 +1,12 @@
+2026-12-02T14:34:38-08:00 PHASE lift
+gbrain version at lift                 344
+green fence off (tables)               0
+green writes since lift (ledger rows)  3
+2026-12-02T14:34:47-08:00 PHASE rollback_L
+replay ledger: 3 page(s) since 2026-12-02 22:34:44.605107+00
+  put    t85-drill/created (105 bytes)
+  delete t85-drill/deleted
+  put    t85-drill/updated (118 bytes)
+replay check: 3 equal, 0 different
+2026-12-02T14:34:51-08:00 TIMING rollback_L 4s
+after rollback L: gbrain version       147

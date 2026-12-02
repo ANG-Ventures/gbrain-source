@@ -1,0 +1,19 @@
+Proposed one-line changes for the two per-call score printers (not in this repo; hand-over only). Per-call scripts:
+no restart. Both apply the same rule as hermes-agent-gbrain_recall.patch: the fused score is `fused_score` when v0.60
+set it, else `score` (v0.48, and v0.60 rows the rerank did not reorder).
+
+--- a/~/gbrain/rail_render.py   (Studio, untracked; line 44)
++++ b/~/gbrain/rail_render.py
+@@
+-            print(f"- **{r.get('slug', '?')}** — {r.get('title', '')}"
+-                  f"  [{round(float(r.get('score', 0)) * 100)}%]")
++            fused = r.get('fused_score', r.get('score', 0))
++            print(f"- **{r.get('slug', '?')}** — {r.get('title', '')}"
++                  f"  [{round(float(fused or 0) * 100)}%]")
+
+--- a/scripts/grounding.sh   (ANG-Ventures/hermes-home; line 114)
++++ b/scripts/grounding.sh
+@@
+-    score = ch.get("score", "")
++    score = ch.get("fused_score", ch.get("score", ""))
+     score_str = f"{score:.3f}" if isinstance(score, (int, float)) else str(score)

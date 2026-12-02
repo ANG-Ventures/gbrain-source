@@ -23,5 +23,5 @@ DK exec "$PG" pg_restore -j8 -U gbrain -d "$db" --no-owner --role=gbrain /dump/"
   echo "pg_restore rc=$? (errors below; a nonzero rc with only extension-comment errors is tolerated, judged below)"; }
 t1 "restore_$db"
 grep -c '^pg_restore: error' "$D/logs/restore-$db.log" || true
-grep '^pg_restore: error' "$D/logs/restore-$db.log" | sed -E 's/(VALUES|values) .*/\1 <elided>/' | head -20
+{ grep '^pg_restore: error' "$D/logs/restore-$db.log" || true; } | sed -E 's/(VALUES|values) .*/\1 <elided>/' | head -20
 q "$db" -c "select 'restored', (select value from config where key='version'), (select count(*) from pages), (select count(*) from content_chunks), (select count(embedding) from content_chunks), pg_size_pretty(pg_database_size('$db'))"

@@ -1,0 +1,21 @@
+2026-12-02T14:32:56-08:00 PHASE cutover_prepare
+blue version / fingerprint             147 / 50960 bedb58c865de4fe02f29ebc368edb3eb
+green fence on (tables)                174
+green version                          344
+2026-12-02T14:32:57-08:00 PHASE cutover
+2026-12-02T14:32:57-08:00 TIMING cutover_rename 0s
+after cutover: gbrain version          344
+v0.60 search on gbrain (rows)          5
+content write while held (rc!=0)       1
+2026-12-02T14:32:59-08:00 PHASE rollback_H
+2026-12-02T14:32:59-08:00 TIMING rollback_H_rename 0s
+after rollback H: gbrain version       147
+blue fingerprint unchanged             yes
+v0.48 search on gbrain (rows)          5
+2026-12-02T14:33:01-08:00 PHASE cutover_again
+gbrain version                         344
+2026-12-02T14:33:01-08:00 PHASE lift
+green fence off (tables)               174
+Error [revision_required]: The page already exists; an expected revision is required.
+Fix: The put_page write (request_id 49d77983-b765-4a60-bcde-e1d7052f3bf6) ended conflict with revision_required; it will not publish. Read the receipt and the current state before deciding to submit again; a new attempt needs a new request_id.
+Request: 49d77983-b765-4a60-bcde-e1d7052f3bf6 (conflict)

@@ -1,0 +1,15 @@
+page_modes|title|50960
+chunk_label_by_mode|title|zeroentropyai:zembed-1|compiled_truth|945957
+chunk_label_by_mode|title|openai:text-embedding-3-large|compiled_truth|52384
+chunk_label_by_mode|title|openai:text-embedding-3-large|fenced_code|13172
+chunk_label_by_mode|title|zeroentropyai:zembed-1|fenced_code|9221
+chunk_label_by_mode|title|zeroentropyai:zembed-1|timeline|4689
+chunk_label_by_mode|title|openai:text-embedding-3-large|timeline|3694
+SELECT 1006724
+CREATE INDEX
+ANALYZE
+SELECT 56026
+diff_title_pairs|openai:text-embedding-3-large|openai:text-embedding-3-large|399|0.99305|0.96888|0.99931|0.99979|228|67
+diff_title_pairs|openai:text-embedding-3-large|zeroentropyai:zembed-1|73|0.98087|0.96326|0.98287|0.99537|2|51
+diff_title_pairs|zeroentropyai:zembed-1|openai:text-embedding-3-large|195|0.99166|0.97448|0.99905|0.99963|99|36
+diff_title_pairs|zeroentropyai:zembed-1|zeroentropyai:zembed-1|55359|0.98750|0.97824|0.99025|0.99581|320|26758

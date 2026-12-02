@@ -7,9 +7,15 @@
 G=${1:-gbrain_v060}; B=${2:-gbrain}
 L=$D/logs/green-$G; mkdir -p "$L"
 TT=$(date +%s)
-phase clone; t0
-q postgres -c "drop database if exists $G" -c "create database $G template $B"
-t1 clone
+if [ "${SKIP_CLONE:-0}" != 1 ]; then
+  phase clone; t0
+  q postgres -c "drop database if exists $G" -c "create database $G template $B"
+  t1 clone
+fi
+# green inherits blue's write fence through the copy: lift it on green only (the build writes every content table)
+if [ -n "$(q "$G" -c "select 1 from pg_proc where proname='t85_fence_off'")" ]; then
+  q "$G" -c "select 'green_fence_off', t85_fence_off()"
+fi
 phase version_reset; t0
 # the fork's own v146/v147 occupy upstream's numbers: reset to 145 so upstream 146/147 run (RESULT.md 3a of round 2)
 n=$(q "$G" -c "update config set value='145' where key='version' and value='147' returning value" | grep -c '^145$' || true)

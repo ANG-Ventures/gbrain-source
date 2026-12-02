@@ -1,0 +1,28 @@
+label|zeroentropyai:zembed-1|959867|959867|1536|1536|2026-07-09|2026-09-02
+label|openai:text-embedding-3-large|69250|69250|1536|1536|2026-09-05|2026-12-02
+label_month|2026-07|zeroentropyai:zembed-1|959223
+label_month|2026-08|zeroentropyai:zembed-1|632
+label_month|2026-09|openai:text-embedding-3-large|37601
+label_month|2026-09|zeroentropyai:zembed-1|12
+label_month|2026-10|openai:text-embedding-3-large|13183
+label_month|2026-11|openai:text-embedding-3-large|14183
+label_month|2026-12|openai:text-embedding-3-large|4283
+label_days|openai:text-embedding-3-large|80|2026-09-05 10:30:43.576936+00|2026-12-02 11:36:29.850928+00
+label_days|zeroentropyai:zembed-1|23|2026-07-09 08:28:49.149174+00|2026-09-02 10:34:32.523159+00
+config|embedding_dimensions|1536
+config|embedding_model|openai:text-embedding-3-large
+config|version|147
+SELECT 959867
+SELECT 69250
+CREATE INDEX
+CREATE INDEX
+ANALYZE
+ANALYZE
+SELECT 6441
+pairs|f|6441|0.9980|0.6688|0.9591|1.0000|5836|6043|6428|0
+pairs_hist|7|1
+pairs_hist|9|12
+pairs_hist|10|6428
+control_random_pairs_same_label_openai|0.3969
+control_random_pairs_cross_label|0.2136
+mean_vector_cosine|0.6426

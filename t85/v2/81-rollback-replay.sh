@@ -14,13 +14,7 @@ for row in "${L[@]}"; do
   slug=${row%|*}; del=${row#*|}
   if [ "$del" = true ]; then APP=$A048 app "$B" src/cli.ts delete "$slug" >/dev/null 2>&1 || true; echo "  delete $slug"
   else
-    md=$(APP=$A060 app "$G" src/cli.ts get "$slug" --view markdown 2>/dev/null | python3 -c '
-import sys,json
-r=sys.stdin.read()
-try:
-    d=json.loads(r); print(d.get("content") or d.get("markdown") or d.get("body") or "", end="")
-except Exception:
-    print(r, end="")')
+    md=$(APP=$A060 app "$G" src/cli.ts get "$slug" --include-content 2>/dev/null)   # round-trip markdown on stdout
     printf '%s' "$md" | APP=$A048 appi "$B" src/cli.ts put "$slug" >/dev/null; echo "  put    $slug ($(printf '%s' "$md" | wc -c) bytes)"
   fi
 done

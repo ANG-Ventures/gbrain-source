@@ -1,0 +1,11 @@
+v048 fence_on_tables                    48
+v048 fence_status                       48|22
+v048 F2 read (search rows)              5
+v048 F3 page write rc                   1 gbrain maintenance fence (t_f628f63e): INSERT on pages refused
+v048 F3 probe page rows                 0
+v048 F4 raw content UPDATE              ERROR:  gbrain maintenance fence (t_f628f63e): UPDATE on pages refused
+v048 F4 operational INSERT              inserted
+v048 fence_off_tables                   48
+v048 F5 write after fence_off rc        0
+v048 F5 probe page rows                 1
+v048 F6 cleanup probe rows              0

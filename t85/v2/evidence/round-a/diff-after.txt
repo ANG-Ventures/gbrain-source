@@ -1,0 +1,11 @@
+object_keys 1497 1498
+only_upgraded | - | COMMENT | EXTENSION pg_stat_statements
+only_upgraded | - | EXTENSION | pg_stat_statements
+only_fresh | public | INDEX | pages_live_origin_key
+equal_after_normalization | public | TABLE | content_chunks
+equal_after_normalization | public | TABLE | minion_jobs
+equal_after_normalization | public | TABLE | oauth_clients
+equal_after_normalization | public | TABLE | page_versions
+equal_after_normalization | public | TABLE | pages
+equal_after_normalization | public | TABLE | session_context_state
+summary {'only_upgraded': 2, 'only_fresh': 1, 'equal_after_normalization': 6} total 9
