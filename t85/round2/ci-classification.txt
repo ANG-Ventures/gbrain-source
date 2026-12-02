@@ -1,0 +1,30 @@
+t_85e7b5f0 CI classification (round 2)
+run of record: 46953101981 (workflow_dispatch, full matrix) at PR head 1e104270
+baseline:      46934635993 (pure upstream v0.60.785.0 + the same runner mapping)
+round-1 run:   46933046112 at 1ccc88c0
+
+46953101981 failed jobs        verdict     evidence
+dependency-audit               INHERITED   red in baseline; bun.lock byte-identical to upstream tag (cross-spawn, fast-xml-parser)
+verify                         INHERITED   only check:public-surface + check:schema-migration-order, both red in baseline
+                                           (diff against old master: fork owns v146/v147)
+brainbench                     INHERITED   red in baseline, same "fixtures_hash changed ... corpus-bless" gate
+test-status, full-suite        AGGREGATE   test-status lists dependency-audit/verify/brainbench as the only failures
+failing test names             0           (round 1: 39 failing test names)
+
+PR-event workflows at 1e104270
+Test 46953064125               profile skips the matrix while verify is red; stress plan needs 500 shards > 256 cap (STRUCTURAL)
+OSV-Scanner 46953064714        INHERITED   the same 2 advisories in upstream's bun.lock
+Upgrade matrix 46953064065     STRUCTURAL  fetches upstream tag v0.60.784.0 from origin; our repo has no upstream tags
+
+round-1 reds that were OWN, fixed in af4d24c4 / 1e104270 (all green in 46953101981)
+access/upload Postgres arms (8 jobs)    fork getAllConfig TTL cache served stale config; cache dropped
+                                        local repro access-folder-rules pg: 28/9 with cache, 37/0 without, 37/0 upstream
+serial-tests (1) 300 s timeout          access-member-personal-sources.serial (same cache); passes in 46953101981
+export-surface golden                   caller-budget enum members + deadlineAt; golden regenerated
+adapter identity digest                 deadlineAt in HYBRID_BAG_KEYS; SHADOW_ADAPTER_VERSION 21
+check:silent-read-catches               caller-budget catch now rethrows capability refusals, marked silent-read-ok
+CI runner routing x5, checkout-stall,   runner-label mapping 1ccc88c0; fork marker + label-aware assertions
+data-safety-native, run-verify-parallel
+check:structural-manifest, regen-all    structural-suites.tsv regenerated
+check:docs-repo-paths, module-size,     fixed in e383ccf5 (round 1)
+function-size, serial-files row

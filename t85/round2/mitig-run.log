@@ -1,0 +1,8 @@
+migrate rc=0 s=128
+after-migrate vectors: 1029117
+stamp rc=0 s=1100
+after-stamp: 1029117|1029117
+drain rc=0 s=670
+after-drain chunks/vectors/pending: 1040319|68553|971766
+embed dry-run rc=0
+DONE

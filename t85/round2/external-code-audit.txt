@@ -1,0 +1,15 @@
+vendor high 7 medium 28
+   1 long-blob-line vendor/marked/marked-source.ts
+   6 long-blob-line vendor/marked/marked.umd.js
+third-party high 0 medium 0
+native high 8 medium 0
+   8 vendored-binary native/locks/prebuilds
+rust high 37 medium 554
+   1 curl-pipe-shell rust/README.md
+   1 curl-pipe-shell rust/scripts/build.ts
+   7 generic-bearer-secret rust/crates/gbrain-store
+   23 long-blob-line rust/crates/gbrain-store
+   5 long-blob-line rust/docs/store
+apple high 5 medium 1
+   4 generic-bearer-secret apple/helper/Tests
+   1 long-blob-line apple/helper/README.md

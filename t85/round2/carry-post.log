@@ -1,0 +1,13 @@
+embed-dryrun rc=0 s=2
+{'would_embed': 14536, 'total_chunks': 14536, 'would_restamp': 0, 'failures': 0}
+20254|0
+--- vector A/B: 21 query_cache queries, HNSW
+SUMMARY queries=21 mean_overlap@10=9.90 identical_top10=19 top1_same=20/21 mean_same_pages=8.10 new_nonempty=21/21
+--- vector A/B: 21 query_cache queries, exact
+SUMMARY queries=21 mean_overlap@10=9.90 identical_top10=19 top1_same=20/21 mean_same_pages=8.14 new_nonempty=21/21
+--- vector A/B: 200 random chunk vectors, HNSW
+SUMMARY queries=200 mean_overlap@10=9.48 identical_top10=179 top1_same=189/200 mean_same_pages=2.44 new_nonempty=200/200
+--- cutover probe (v0.60 serve on copy E)
+{"run": 1, "initialize_s": 0.75, "first_search_s": 1.61, "responded": true, "is_error": null, "rows": 0}
+{"run": 2, "initialize_s": 0.86, "first_search_s": 1.65, "responded": true, "is_error": null, "rows": 0}
+{"run": 3, "initialize_s": 0.63, "first_search_s": 1.43, "responded": true, "is_error": null, "rows": 0}

@@ -1,0 +1,4 @@
+2026-12-02T19:22:48Z before: 1040319|68553|971766
+2026-12-02T19:23:23Z copy-old rc=0/0 s=35 rows=1029117
+2026-12-02T19:23:24Z index s=1
+2026-12-02T19:50:12Z attempt1 UPDATE cancelled after ~27 min: HNSW index grew ~15 MB/min (~2,300 rows/min), heap+toast flat

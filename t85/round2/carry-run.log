@@ -1,0 +1,10 @@
+2026-12-02T19:50:12Z before: 1040319|68553|971766
+2026-12-02T19:50:13Z copy-old: reusing t85_old_vec (1029117 rows; copy measured 35 s + index 1 s in the first attempt)
+2026-12-02T19:50:13Z drop-hnsw s=0
+2026-12-02T20:03:04Z update rc=0 s=771 UPDATE 951512
+2026-12-02T20:05:05Z create-hnsw rc=0 s=121 CREATE INDEX
+2026-12-02T20:13:49Z stamp rc=0 s=524 {"dry":false,"pages":50960,"stamped":951512,"skipped_synopsis_pages":0,"seconds":519}
+2026-12-02T20:13:51Z after: 1040319|1020065|1020065|20254
+2026-12-02T20:14:11Z current-space: 1020065
+2026-12-02T20:15:24Z vacuum-analyze s=72
+2026-12-02T20:15:24Z DONE
