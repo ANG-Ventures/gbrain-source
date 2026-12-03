@@ -1,0 +1,43 @@
+
+2026-12-02T22:32:22-08:00 ===== W3s v0.48 serve + serve --http as the owner on fenced blue: 120 s idle + 2x10 searches
+2026-12-02T22:32:22-0800 soak start side=v048 db=gbrain idle_s=120 searches_per_transport=10 pg_log_since=2026-12-03T06:32:22Z
+http serve container started rc=0
+stdio initialize ok=True
+2026-12-02T22:32:25-0800 http /health at start: 200
+2026-12-02T22:33:25-0800 idle 60s http_running=true stdio_running=True
+2026-12-02T22:34:25-0800 idle 120s http_running=true stdio_running=True
+stdio search#1 isError=None rows=5 ms=201
+stdio search#2 isError=None rows=5 ms=29
+stdio search#3 isError=None rows=5 ms=22
+stdio search#4 isError=None rows=5 ms=24
+stdio search#5 isError=None rows=5 ms=26
+stdio search#6 isError=None rows=5 ms=30
+stdio search#7 isError=None rows=5 ms=25
+stdio search#8 isError=None rows=5 ms=32
+stdio search#9 isError=None rows=5 ms=27
+stdio search#10 isError=None rows=5 ms=29
+http {"op":"initialize","status":200,"ok":true,"err":null,"ms":23}
+http {"op":"search#1","status":200,"rows":5,"isError":null,"err":null,"ms":69}
+http {"op":"search#2","status":200,"rows":5,"isError":null,"err":null,"ms":36}
+http {"op":"search#3","status":200,"rows":5,"isError":null,"err":null,"ms":31}
+http {"op":"search#4","status":200,"rows":5,"isError":null,"err":null,"ms":30}
+http {"op":"search#5","status":200,"rows":5,"isError":null,"err":null,"ms":31}
+http {"op":"search#6","status":200,"rows":5,"isError":null,"err":null,"ms":27}
+http {"op":"search#7","status":200,"rows":5,"isError":null,"err":null,"ms":26}
+http {"op":"search#8","status":200,"rows":5,"isError":null,"err":null,"ms":28}
+http {"op":"search#9","status":200,"rows":5,"isError":null,"err":null,"ms":24}
+http {"op":"search#10","status":200,"rows":5,"isError":null,"err":null,"ms":25}
+2026-12-02T22:34:26-0800 end: http /health 200; http container running=true exit=0; stdio serve running=True
+fence_refusals_total 0 distinct 0
+other_pg_errors_total 0 distinct 0
+http_server_log lines=64 error_like=10 distinct=1
+  x10  write-back failed (best-effort): gbrain maintenance fence (t_bb653184): UPDATE on public.pages refused, writes are paused for the v0.N upgrade window
+stdio_server_log lines=14 error_like=11 distinct=2
+  x10  write-back failed (best-effort): gbrain maintenance fence (t_bb653184): UPDATE on public.pages refused, writes are paused for the v0.N upgrade window
+  x1  MCP server: graceful exit (stdin-end)
+2026-12-02T22:34:26-0800 soak done wall 124s
+window 2026-12-03T06:32:20Z .. 2026-12-03T06:34:30Z
+fence_refusals_total 21 distinct 2
+  REFUSED x20  [UPDATE on public.pages]  UPDATE pages SET last_retrieved_at = NOW() WHERE id = ANY($N::int[]) AND (last_retrieved_at IS NULL OR last_retrieved_at < NOW() - INTERVAL '?')
+  REFUSED x1  [UPDATE on public.pages]  UPDATE pages p SET links_extracted_at = v.ts::timestamptz FROM unnest($N::text[], $N::text[], $N::text[]) AS v(slug, source_id, ts) WHERE p.slug = v.slug AND p.source_id = v.source_id
+other_pg_errors_total 0 distinct 0

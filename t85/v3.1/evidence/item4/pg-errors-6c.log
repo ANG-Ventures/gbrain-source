@@ -1,0 +1,10 @@
+2026-12-03 06:23:15.705 UTC [845] ERROR:  column "acquisition_token" of relation "gbrain_cycle_locks" does not exist at character 110
+2026-12-03 06:23:15.705 UTC [845] STATEMENT:  INSERT INTO gbrain_cycle_locks (id, holder_pid, holder_host, acquired_at, ttl_expires_at, last_refreshed_at, acquisition_token)
+2026-12-03 06:28:16.411 UTC [847] ERROR:  canceling statement due to statement timeout
+2026-12-03 06:28:16.411 UTC [847] STATEMENT:  
+2026-12-03 06:28:16.411 UTC [851] STATEMENT:  
+2026-12-03 06:28:16.412 UTC [850] STATEMENT:  
+2026-12-03 06:28:16.806 UTC [909] ERROR:  column "acquisition_token" of relation "gbrain_cycle_locks" does not exist at character 110
+2026-12-03 06:28:16.806 UTC [909] STATEMENT:  INSERT INTO gbrain_cycle_locks (id, holder_pid, holder_host, acquired_at, ttl_expires_at, last_refreshed_at, acquisition_token)
+2026-12-03 06:28:16.812 UTC [910] ERROR:  column "acquisition_token" of relation "gbrain_cycle_locks" does not exist at character 110
+2026-12-03 06:28:16.812 UTC [910] STATEMENT:  INSERT INTO gbrain_cycle_locks (id, holder_pid, holder_host, acquired_at, ttl_expires_at, last_refreshed_at, acquisition_token)

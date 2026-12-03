@@ -22,7 +22,7 @@ WIN  1  no swap open (Studio + nas); pause 70c54de14efe, dd1e1edb0001 -> SWAP=st
                                                                  resumed run idle 3 min -> stop + start again                      [ ]
      8  HNSW (7GB, 2 workers); vacuum analyze                   -> indisvalid t, 0 invalid indexes; analyzed t, dead ~0             [ ]
      9  73 cleanup + 2 functions + fresh compare                -> changed_real 0; acl only_fresh 0 only_green 0                     [ ]
-     10 fence_on green                                         -> fence GREENSTATUS; app reads blue's count; insert FENCED         [ ]
+     10 fence_on green                                         -> fence 170|0|27|t; app reads blue's count; insert FENCED         [ ]
 CUT  11 stop server (--allow-prod)                              -> server not running; 0 client sessions on both DBs                [ ]
      12 rename (one txn); checkout P in STACK                   -> RENAME_LSN + both OIDs written; version 344; STACK at P          [ ]
      13 gbrainctl up --allow-prod                               -> status revision M; health ok; gbrain-pg StartedAt unchanged;
@@ -31,7 +31,7 @@ CUT  11 stop server (--allow-prod)                              -> server not ru
      15 nas: standby repin; read replay/OIDs/images/slot        -> in recovery t; replay >= RENAME_LSN t; OIDs = step 12;
                                                                  revision M both hosts; slot active, reserved                       [ ]
 ==== POINT OF NO RETURN: before 16 rollback = R1 (rename back). After 16: fix forward only. ====
-LIFT 16 LIFT time; fence_off on gbrain                          -> LIFTSTATUS ; health ok                                           [ ]
+LIFT 16 LIFT time; fence_off on gbrain                          -> 170 ; 0|170|27|f ; health ok                                           [ ]
      17 post-cutover check: stale dry-run; put+delete probe; status -> would_embed 0; rc 0 both, probe gone; STATUS=ok            [ ]
      18 ARMED; nightly-sync now; 74 drop; resume crons          -> result=ok + ingest_log row + a window file is a page;
                                                                  fence objects 0; roles unchanged; standby FRESH ELIGIBLE=yes      [ ]

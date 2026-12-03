@@ -70,7 +70,7 @@ R1) step "R1 rollback drill (before the lift): rename back, v0.48 serves blue un
     t1 R1_unfence_blue
     rc=0; out=$(printf -- '---\ntitle: t85 v3.1 R1 probe\n---\n\nsynthetic probe page (rehearsal only).\n' | APP=$APP048 AS=gbrain appi gbrain src/cli.ts put t85-probe/r1-unfenced 2>&1) || rc=$?
     echo "v048 put on unfenced blue rc=$rc (ok expected: blue writes again after R1)"
-    rc=0; APP=$APP048 AS=gbrain app gbrain src/cli.ts delete --force t85-probe/r1-unfenced >/dev/null 2>&1 || rc=$?
+    rc=0; APP=$APP048 AS=gbrain app gbrain src/cli.ts delete t85-probe/r1-unfenced >/dev/null 2>&1 || rc=$?   # v0.48: no --force
     echo "v048 delete rc=$rc"; qo gbrain -c "select 'r1_probe_pages', count(*) from pages where slug like 't85-probe/%' and deleted_at is null"
     # the drill continues forward: put blue back to its fenced state (as at step 3) and cut over again
     qo gbrain -f /dev/stdin <"$V3/50-fence.sql" >/dev/null; qo gbrain -c "select 'blue_refenced', t85_fence_on('$CARD')"

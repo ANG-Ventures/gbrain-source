@@ -1,0 +1,10 @@
+v048 delete (no --force) rc=1 gbrain maintenance fence (t_bb653184): UPDATE on public.pages refused, writes are paused for the v0.60 upgrade window
+r1_probe_pages_live|1
+ALTER DATABASE
+gbrain_v048_allowconn|f
+blue_fence_off|48
+v048 delete (no --force) rc=0   "slug": "t85-probe/r1-unfenced",
+r1_probe_pages_live|0
+blue_refenced|48
+ALTER DATABASE
+gbrain_v048_allowconn|f

@@ -1,0 +1,6 @@
+[gbrain notice release_channel] This install now follows the stable channel: weekly releases promoted after testing. To get every release instead, run: gbrain config set self_upgrade.channel alpha
+Schema version 145 is behind latest 344; running schema migrations...
+  Schema forward-reference gap detected, applying bootstrap
+Schema migration failed: canceling statement due to statement timeout
+
+=== Applying migration v0.11.0: GBrain Minions — durable background agents ===

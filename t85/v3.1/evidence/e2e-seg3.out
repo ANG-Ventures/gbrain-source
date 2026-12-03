@@ -1,0 +1,48 @@
+
+2026-12-02T22:34:26-08:00 ===== W5b green re-restore, step 5 as written (index kept in the restore)
+terminated|0
+DROP DATABASE
+CREATE DATABASE
+2026-12-02T22:49:38-08:00 TIMING 5_restore_green 909s
+restore_errors 0
+green_restored|147|50960|1029117|gbrain
+5_hnsw_present|1
+5_indexes|247|0
+green_fp_equals_blue yes
+
+2026-12-02T22:49:39-08:00 ===== W6 build green: v0.60s own rebuild (30-green.sh), as gbrain
+2026-12-02T22:49:39-08:00 PHASE 6a fence off on green (green inherited blue's fence through the snapshot)
+green_fence_off|48
+green_fence_status|0|48|22|f
+2026-12-02T22:49:39-08:00 TIMING 6a_fence_off 0s
+2026-12-02T22:49:39-08:00 PHASE 6b version 147 -> 145
+2026-12-02T22:49:39-08:00 TIMING 6b_version_reset 0s
+2026-12-02T22:49:39-08:00 PHASE 6c apply-migrations (v0.60, as gbrain)
+2026-12-02T22:55:03-08:00 TIMING 6c_migrate 324s
+6c_version_after|344
+6c_hnsw_after_migrate|1|7921 MB
+pages_live_origin_key
+pages_live_origin_key deferred: source default has 29 duplicate-origin group(s)
+6c_action_required_lines 1
+2026-12-02T22:55:03-08:00 PHASE 6d drop the HNSW index (rebuilt once after the embed: every vector write below is non-HOT)
+DROP INDEX
+6d_hnsw_present|0
+2026-12-02T22:55:03-08:00 TIMING 6d_drop_hnsw 0s
+2026-12-02T22:55:03-08:00 PHASE 6e projections drain (v0.60's own rebuild)
+2026-12-02T23:09:13-08:00 TIMING 6e_drain 850s
+projections drain: 50960 rebuilt, 0 superseded, 0 failed, 0 remaining. The projection backlog is empty.
+images: 0 sealed (0 with a visual vector, 0 text-only). Projection statistics were refreshed.
+remaining: 0 queued text, 0 sealable image(s) (0 with a visual vector), 0 to reimport, 0 protected, 0 archived, 0 last failed.
+2026-12-02T23:09:13-08:00 PHASE 6f vector census after the rebuild (ruling 1: no vector may survive; the embed writes every one)
+6f_chunks|1040319|0|1040319
+6f_by_label|openai:text-embedding-3-large|1040319|0
+6f_pages|50960|50960
+6f_queue|0
+2026-12-02T23:09:14-08:00 TIMING 6f_census 1s
+2026-12-02T23:09:14-08:00 PHASE 6g stale dry-run: what the full re-embed will embed
+6g_stale_dry_run {'would_embed': 1034601, 'would_restamp': 0, 'embedded': 0, 'skipped': 0, 'failures': 0, 'total_chunks': 1034601, 'pages_processed': 0}
+vectorless_text_chunks|1040319|5718|0|1034601
+carried_on_skip_or_held_pages|0
+page_signatures|0|50960|50960
+2026-12-02T23:09:17-08:00 TIMING 6g_stale 3s
+2026-12-02T23:09:17-08:00 TIMING green_build_total 1178s

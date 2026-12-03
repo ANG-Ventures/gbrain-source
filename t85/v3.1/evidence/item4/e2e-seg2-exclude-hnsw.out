@@ -1,0 +1,26 @@
+
+2026-12-02T22:14:20-08:00 ===== W4 authoritative snapshot of fenced blue (pg_dump -Fc -Z1 as gbrain)
+snapshot_bytes 13435578123
+snapshot_lsn|5/2E4618F0
+2026-12-02T22:17:45-08:00 TIMING W4_snapshot 205s
+
+2026-12-02T22:17:45-08:00 ===== W5 restore the snapshot as green (gbrain_v060) as gbrain, -O -x; EXCLUDE_HNSW=1 (item 4)
+NOTICE:  database "gbrain_v060" does not exist, skipping
+DROP DATABASE
+CREATE DATABASE
+restore_list entries 816 -> without idx_chunks_embedding 815 (excluded 1)
+2026-12-02T22:23:14-08:00 TIMING 5_restore_green 329s
+restore_errors 0
+green_restored|147|50960|1029117|gbrain
+5_hnsw_present|0
+5_indexes|246|0
+green_fp_equals_blue yes
+
+2026-12-02T22:23:14-08:00 ===== W6 build green: v0.60's own rebuild (30-green.sh), as gbrain
+2026-12-02T22:23:14-08:00 PHASE 6a fence off on green (green inherited blue's fence through the snapshot)
+green_fence_off|48
+green_fence_status|0|48|22|f
+2026-12-02T22:23:14-08:00 TIMING 6a_fence_off 0s
+2026-12-02T22:23:14-08:00 PHASE 6b version 147 -> 145
+2026-12-02T22:23:14-08:00 TIMING 6b_version_reset 0s
+2026-12-02T22:23:14-08:00 PHASE 6c apply-migrations (v0.60, as gbrain)

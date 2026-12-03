@@ -1,0 +1,65 @@
+
+2026-12-02T22:11:41-08:00 ===== P2 pre-window baseline on blue (v0.48)
+blue_version 147
+BLUE_FP 50960 bedb58c865de4fe02f29ebc368edb3eb
+roles|gbrain:oid10=true,super=true,login=true
+v048 search rows 5
+
+2026-12-02T22:11:42-08:00 ===== W1 window opens: cap the cluster to the live container limits (2 CPUs, 14 GiB)
+capped NanoCpus=2000000000 Memory=15032385536 Shm=8589934592
+settings|maintenance_work_mem=1048576kB max_parallel_maintenance_workers=2 max_wal_size=8192MB shared_buffers=7864328kB work_mem=32768kB
+
+2026-12-02T22:11:43-08:00 ===== W2 importers stopped: no gbrainjob job lock held (live: also ARMED absent + cron stopped)
+job_locks_held|0
+
+2026-12-02T22:11:43-08:00 ===== W3 fence blue (RUNBOOK v3.1 step 3): 50-fence.sql, fence on. No role is created, renamed or granted.
+blue_fence_on|48
+blue_fence_status|48|0|22|t
+2026-12-02T22:11:43-08:00 TIMING W3_fence_blue 0s
+roles|gbrain:oid10=true,super=true,login=true
+
+2026-12-02T22:11:43-08:00 ===== W3t mint a rehearsal token on FENCED blue with v0.48's auth create (access_tokens is allowlisted)
+v048 auth create rc=0 token_saved yes (len 71)
+
+2026-12-02T22:11:44-08:00 ===== W3c probes on fenced blue as the application (= owner): writes refused, allowlist open, the four holes, v0.48 build
+== gbrain: the application = the owner (gbrain, oid10=true,super=true)
+gbrain   read: count live pages                             OK 50960
+gbrain   content INSERT                                     REFUSED ERROR:  gbrain maintenance fence 
+gbrain   content UPDATE                                     REFUSED ERROR:  gbrain maintenance fence 
+gbrain   content DELETE (zero rows)                         REFUSED ERROR:  gbrain maintenance fence 
+gbrain   TRUNCATE (unreferenced table book_pages_backup_20260725_full) REFUSED ERROR:  gbrain maintenance fence 
+gbrain   COPY into content table                            REFUSED ERROR:  gbrain maintenance fence 
+gbrain   INSERT ... ON CONFLICT DO NOTHING                  REFUSED ERROR:  gbrain maintenance fence 
+gbrain   MERGE into content table                           REFUSED ERROR:  gbrain maintenance fence 
+gbrain   CREATE TABLE after the fence                       REFUSED ERROR:  gbrain maintenance fence 
+gbrain   CREATE SCHEMA                                      REFUSED ERROR:  gbrain maintenance fence 
+gbrain   CREATE INDEX                                       REFUSED ERROR:  gbrain maintenance fence 
+gbrain   ALTER TABLE ... DISABLE TRIGGER                    REFUSED ERROR:  gbrain maintenance fence 
+gbrain   DROP TRIGGER (the fence's own)                     REFUSED ERROR:  gbrain maintenance fence 
+gbrain   operational INSERT (mcp_request_log)               OK inserted
+gbrain   operational DELETE (mcp_request_log)               OK deleted
+-- accepted limits (OK by design; documented in RUNBOOK v3.1 'The fence and its two limits')
+gbrain   LIMIT nextval (allocator only, put back below)     OK 85732
+gbrain   LIMIT session_replication_role=replica (rolled back) REFUSED ERROR:  null value in column "type" of relation "pages" violates not-null constraint
+sequence_restored yes
+content_unchanged yes
+probe_rows_left 0
+fence_status 48|0|22|t
+NOTICE:  database "t85_fenceprobe" does not exist, skipping
+fence_on_targets 3
+fence_status 3|0|0|t
+gbrain        INSERT via the partitioned parent        REFUSED ERROR:  gbrain maintenance fence 
+gbrain        INSERT directly into the child partition REFUSED ERROR:  gbrain maintenance fence 
+gbrain        INSERT into a second-schema table        REFUSED ERROR:  gbrain maintenance fence 
+gbrain        CREATE TABLE after the fence             REFUSED ERROR:  gbrain maintenance fence 
+gbrain        nextval on a sequence                    OK 1
+rows_landed 0
+tables_after 0
+scratch_db_dropped yes
+v048 cli search rows (as app): 5
+v048 cli put rc=1 (refused expected) gbrain maintenance fence (t_bb653184): INSERT on public.pages refused
+v048 mcp search (as app): isError=None rows=5
+v048 http serve /health (as app): 200 {"status":"ok","version":"0.48.2.0","engine":"postgres"}; running=true
+v048 mcp-over-http (as app): {"op":"initialize","status":200,"ok":true,"err":null,"ms":16}
+v048 mcp-over-http (as app): {"op":"search#1","status":200,"rows":5,"isError":null,"err":null,"ms":56}
+probe_pages_left|0

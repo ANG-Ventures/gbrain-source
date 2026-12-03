@@ -1,0 +1,227 @@
+
+2026-12-02T23:09:36-08:00 ===== W11 fence green (RUNBOOK v3.1 step 10): fence on, no grants
+green_fence_on|174
+green_fence_status|174|0|27|t
+2026-12-02T23:09:39-08:00 TIMING W11_fence_green 3s
+
+2026-12-02T23:09:39-08:00 ===== W11t mint a rehearsal token on FENCED green with v0.60's auth create (access_tokens is allowlisted)
+v060 auth create rc=0 token_saved yes (len 71)
+
+2026-12-02T23:09:41-08:00 ===== W12 pre-cutover acceptance on fenced green as the application (= owner)
+v060 cli search rows (as app): 5
+v060 cli put rc=1 (refused expected) 
+v060 mcp search (as app): isError=None rows=5
+v060 http serve /health (as app): 200 {"status":"ok","version":"0.60.785.0","engine":"postgres","build":{"version":"0.60.785.0","installed_version":"0.60.785.; running=true
+v060 mcp-over-http (as app): {"op":"initialize","status":200,"ok":true,"err":null,"ms":25}
+v060 mcp-over-http (as app): {"op":"search#1","status":200,"rows":5,"isError":null,"err":null,"ms":232}
+probe_pages_left|0
+== gbrain_v060: the application = the owner (gbrain, oid10=true,super=true)
+gbrain   read: count live pages                             OK 50960
+gbrain   content INSERT                                     REFUSED ERROR:  gbrain maintenance fence 
+gbrain   content UPDATE                                     REFUSED ERROR:  gbrain maintenance fence 
+gbrain   content DELETE (zero rows)                         REFUSED ERROR:  gbrain maintenance fence 
+gbrain   TRUNCATE (unreferenced table access_group_members) REFUSED ERROR:  gbrain maintenance fence 
+gbrain   COPY into content table                            REFUSED ERROR:  gbrain maintenance fence 
+gbrain   INSERT ... ON CONFLICT DO NOTHING                  REFUSED ERROR:  gbrain maintenance fence 
+gbrain   MERGE into content table                           REFUSED ERROR:  gbrain maintenance fence 
+gbrain   CREATE TABLE after the fence                       REFUSED ERROR:  gbrain maintenance fence 
+gbrain   CREATE SCHEMA                                      REFUSED ERROR:  gbrain maintenance fence 
+gbrain   CREATE INDEX                                       REFUSED ERROR:  gbrain maintenance fence 
+gbrain   ALTER TABLE ... DISABLE TRIGGER                    REFUSED ERROR:  gbrain maintenance fence 
+gbrain   DROP TRIGGER (the fence's own)                     REFUSED ERROR:  gbrain maintenance fence 
+gbrain   operational INSERT (mcp_request_log)               OK inserted
+gbrain   operational DELETE (mcp_request_log)               OK deleted
+-- accepted limits (OK by design; documented in RUNBOOK v3.1 'The fence and its two limits')
+gbrain   LIMIT nextval (allocator only, put back below)     OK 85732
+gbrain   LIMIT session_replication_role=replica (rolled back) REFUSED ERROR:  null value in column "type" of relation "pages" violates not-null constraint
+sequence_restored yes
+content_unchanged yes
+probe_rows_left 0
+fence_status 174|0|27|t
+
+2026-12-02T23:09:55-08:00 ===== W12s v0.60 serve + serve --http as the owner under the fence: 600 s idle + 2x10 searches
+2026-12-02T23:09:55-0800 soak start side=v060 db=gbrain_v060 idle_s=600 searches_per_transport=10 pg_log_since=2026-12-03T07:09:55Z
+http serve container started rc=0
+stdio initialize ok=True
+2026-12-02T23:09:58-0800 http /health at start: 200
+2026-12-02T23:10:58-0800 idle 60s http_running=true stdio_running=True
+2026-12-02T23:11:58-0800 idle 120s http_running=true stdio_running=True
+2026-12-02T23:12:58-0800 idle 180s http_running=true stdio_running=True
+2026-12-02T23:13:58-0800 idle 240s http_running=true stdio_running=True
+2026-12-02T23:14:58-0800 idle 300s http_running=true stdio_running=True
+2026-12-02T23:15:58-0800 idle 360s http_running=true stdio_running=True
+2026-12-02T23:16:58-0800 idle 420s http_running=true stdio_running=True
+2026-12-02T23:17:58-0800 idle 480s http_running=true stdio_running=True
+2026-12-02T23:18:58-0800 idle 540s http_running=true stdio_running=True
+2026-12-02T23:19:58-0800 idle 600s http_running=true stdio_running=True
+stdio search#1 isError=None rows=5 ms=277
+stdio search#2 isError=None rows=5 ms=93
+stdio search#3 isError=None rows=5 ms=103
+stdio search#4 isError=None rows=5 ms=98
+stdio search#5 isError=None rows=5 ms=83
+stdio search#6 isError=None rows=5 ms=87
+stdio search#7 isError=None rows=5 ms=92
+stdio search#8 isError=None rows=5 ms=84
+stdio search#9 isError=None rows=5 ms=87
+stdio search#10 isError=None rows=5 ms=90
+http {"op":"initialize","status":200,"ok":true,"err":null,"ms":34}
+http {"op":"search#1","status":200,"rows":5,"isError":null,"err":null,"ms":258}
+http {"op":"search#2","status":200,"rows":5,"isError":null,"err":null,"ms":98}
+http {"op":"search#3","status":200,"rows":5,"isError":null,"err":null,"ms":96}
+http {"op":"search#4","status":200,"rows":5,"isError":null,"err":null,"ms":97}
+http {"op":"search#5","status":200,"rows":5,"isError":null,"err":null,"ms":112}
+http {"op":"search#6","status":200,"rows":5,"isError":null,"err":null,"ms":121}
+http {"op":"search#7","status":200,"rows":5,"isError":null,"err":null,"ms":89}
+http {"op":"search#8","status":200,"rows":5,"isError":null,"err":null,"ms":95}
+http {"op":"search#9","status":200,"rows":5,"isError":null,"err":null,"ms":150}
+http {"op":"search#10","status":200,"rows":5,"isError":null,"err":null,"ms":97}
+2026-12-02T23:20:01-0800 end: http /health 200; http container running=true exit=0; stdio serve running=True
+fence_refusals_total 171 distinct 5
+  REFUSED x122  [INSERT on public.persistence_consumers]  WITH purged AS ( DELETE FROM persistence_consumers WHERE host_id=$N::uuid AND renewed_at < now() - ($N::integer * interval '?') AND NOT (pid=$N::integer AND nonce=$N)) INSERT INTO persistence_consumers(host_id,pid,nonce,pid_ns,kind,mode,restart_required,root_barrier_age_ms,pool,host_json_path,persis
+  REFUSED x20  [INSERT on public.page_write_guards]  INSERT INTO page_write_guards(source_incarnation,slug) SELECT incarnation,$N FROM sources WHERE id=$N ON CONFLICT DO NOTHING
+  REFUSED x20  [INSERT on public.page_retrievals]  INSERT INTO page_retrievals (page_id, last_retrieved_at) SELECT p.id, NOW() FROM pages p LEFT JOIN page_retrievals r ON r.page_id = p.id WHERE p.id = ANY($N::int[]) AND (r.page_id IS NULL OR r.last_retrieved_at < NOW() - INTERVAL '?') ON CONFLICT (page_id) DO UPDATE SET last_retrieved_at = EXCLUDED.
+  REFUSED x7  [INSERT on public.config]  INSERT INTO config (key, value) VALUES ($N, $N) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+  REFUSED x2  [UPDATE on public.persistence_requests]  WITH expired AS ( SELECT r.id FROM persistence_requests r WHERE r.state='?' AND r.recovery IS NULL AND r.publication_started=false AND set_config('?','?',true)='?' AND (r.claim_expires_at<now() OR r.claim_phase->>'?'=r.execution_token::text AND concat_ws('?',r.claim_phase->'?'->>'?',r.claim_phase->'
+other_pg_errors_total 61 distinct 4
+  ERROR x20  current transaction is aborted, commands ignored until end of transaction block  ||  SELECT g.slug FROM page_write_guards g JOIN sources s ON s.incarnation=g.source_incarnation WHERE s.id=$N AND g.slug=$N 
+  ERROR x20  current transaction is aborted, commands ignored until end of transaction block  ||  SELECT id FROM pages WHERE source_id=$N AND slug=$N FOR UPDATE
+  ERROR x20  current transaction is aborted, commands ignored until end of transaction block  ||  SELECT value FROM config WHERE key = $N
+  ERROR x1  null value in column "type" of relation "pages" violates not-null constraint  ||  insert into pages(slug) values('?') returning '?'
+http_server_log lines=52 error_like=14 distinct=4
+  x10  write-back failed (best-effort): gbrain maintenance fence (t_bb653184): INSERT on public.page_retrievals refused, writes are paused for the v0.N upgrade window
+  x2  phase=execution reason=55P03 message="gbrain maintenance fence (t_bb653184): INSERT on public.config refused, writes are paused for the v0.N upgrade window"; un
+  x1  phase=consumer_heartbeat reason=renewal_failed message="gbrain maintenance fence (t_bb653184): INSERT on public.persistence_consumers refused, writes are paused
+  x1  phase=expired_claims reason=55P03 message="gbrain maintenance fence (t_bb653184): UPDATE on public.persistence_requests refused, writes are paused for the v0.N 
+stdio_server_log lines=22 error_like=16 distinct=6
+  x10  write-back failed (best-effort): gbrain maintenance fence (t_bb653184): INSERT on public.page_retrievals refused, writes are paused for the v0.N upgrade window
+  x2  phase=execution reason=55P03 message="gbrain maintenance fence (t_bb653184): INSERT on public.config refused, writes are paused for the v0.N upgrade window"; un
+  x1  phase=consumer_heartbeat reason=renewal_failed message="gbrain maintenance fence (t_bb653184): INSERT on public.persistence_consumers refused, writes are paused
+  x1  phase=expired_claims reason=55P03 message="gbrain maintenance fence (t_bb653184): UPDATE on public.persistence_requests refused, writes are paused for the v0.N 
+  x1  on-commit: owner of this host's notifier (serve, fence N)
+  x1  MCP server: graceful exit (stdin-end)
+2026-12-02T23:20:02-0800 soak done wall 606s
+
+2026-12-02T23:20:02-08:00 ===== C1 stop blue's clients (live: gbrainctl compose --allow-prod stop server); no client session left
+client_sessions_on_dbs|0
+
+2026-12-02T23:20:02-08:00 ===== C2 cutover: rename (one transaction), record the rename LSN
+ALTER DATABASE
+ALTER DATABASE
+terminated|1
+BEGIN
+ALTER DATABASE
+ALTER DATABASE
+COMMIT
+ALTER DATABASE
+RENAME_LSN|1A/D106BA28
+db|5545039|gbrain|t
+db|16384|gbrain_v048|f
+serving_version|344
+2026-12-02T23:20:02-08:00 TIMING C2_rename 0s
+
+2026-12-02T23:20:02-08:00 ===== C3 acceptance on live green, still fenced (rollback is still R1)
+v060 cli search rows (as app): 5
+v060 cli put rc=1 (refused expected) 
+v060 mcp search (as app): isError=None rows=5
+v060 http serve /health (as app): 200 {"status":"ok","version":"0.60.785.0","engine":"postgres","build":{"version":"0.60.785.0","installed_version":"0.60.785.; running=true
+v060 mcp-over-http (as app): {"op":"initialize","status":200,"ok":true,"err":null,"ms":24}
+v060 mcp-over-http (as app): {"op":"search#1","status":200,"rows":5,"isError":null,"err":null,"ms":218}
+probe_pages_left|0
+== gbrain: the application = the owner (gbrain, oid10=true,super=true)
+gbrain   read: count live pages                             OK 50960
+gbrain   content INSERT                                     REFUSED ERROR:  gbrain maintenance fence 
+gbrain   content UPDATE                                     REFUSED ERROR:  gbrain maintenance fence 
+gbrain   content DELETE (zero rows)                         REFUSED ERROR:  gbrain maintenance fence 
+gbrain   TRUNCATE (unreferenced table access_group_members) REFUSED ERROR:  gbrain maintenance fence 
+gbrain   COPY into content table                            REFUSED ERROR:  gbrain maintenance fence 
+gbrain   INSERT ... ON CONFLICT DO NOTHING                  REFUSED ERROR:  gbrain maintenance fence 
+gbrain   MERGE into content table                           REFUSED ERROR:  gbrain maintenance fence 
+gbrain   CREATE TABLE after the fence                       REFUSED ERROR:  gbrain maintenance fence 
+gbrain   CREATE SCHEMA                                      REFUSED ERROR:  gbrain maintenance fence 
+gbrain   CREATE INDEX                                       REFUSED ERROR:  gbrain maintenance fence 
+gbrain   ALTER TABLE ... DISABLE TRIGGER                    REFUSED ERROR:  gbrain maintenance fence 
+gbrain   DROP TRIGGER (the fence's own)                     REFUSED ERROR:  gbrain maintenance fence 
+gbrain   operational INSERT (mcp_request_log)               OK inserted
+gbrain   operational DELETE (mcp_request_log)               OK deleted
+-- accepted limits (OK by design; documented in RUNBOOK v3.1 'The fence and its two limits')
+gbrain   LIMIT nextval (allocator only, put back below)     OK 85732
+gbrain   LIMIT session_replication_role=replica (rolled back) REFUSED ERROR:  null value in column "type" of relation "pages" violates not-null constraint
+sequence_restored yes
+content_unchanged yes
+probe_rows_left 0
+fence_status 174|0|27|t
+
+2026-12-02T23:20:16-08:00 ===== R1 rollback drill (before the lift): rename back, v0.48 serves blue unchanged; fence off + drop on blue; then forward again
+ALTER DATABASE
+ALTER DATABASE
+terminated|0
+BEGIN
+ALTER DATABASE
+ALTER DATABASE
+COMMIT
+ALTER DATABASE
+RENAME_LSN|1A/D1082EF8
+db|16384|gbrain|t
+db|5545039|gbrain_v060|f
+serving_version|147
+blue_fp_unchanged yes
+v048 cli search rows (as app): 5
+v048 cli put rc=1 (refused expected) gbrain maintenance fence (t_bb653184): INSERT on public.pages refused
+v048 mcp search (as app): isError=None rows=5
+v048 http serve /health (as app): 200 {"status":"ok","version":"0.48.2.0","engine":"postgres"}; running=true
+v048 mcp-over-http (as app): {"op":"initialize","status":200,"ok":true,"err":null,"ms":17}
+v048 mcp-over-http (as app): {"op":"search#1","status":200,"rows":5,"isError":null,"err":null,"ms":60}
+probe_pages_left|0
+2026-12-02T23:20:24-08:00 TIMING R1_rollback_rename_back 8s
+fence_triggers_left|0
+fence_event_trigger_left|0
+psql:/dev/stdin:6: NOTICE:  event trigger "t85_fence_ddl" does not exist, skipping
+DROP EVENT TRIGGER
+DROP FUNCTION
+fence_functions_left|0
+2026-12-02T23:20:25-08:00 TIMING R1_unfence_blue 1s
+v048 put on unfenced blue rc=0 (ok expected: blue writes again after R1)
+v048 delete rc=1
+r1_probe_pages|1
+blue_refenced|48
+ALTER DATABASE
+ALTER DATABASE
+terminated|0
+BEGIN
+ALTER DATABASE
+ALTER DATABASE
+COMMIT
+ALTER DATABASE
+RENAME_LSN|1A/D10F0FB8
+db|5545039|gbrain|t
+db|16384|gbrain_v048|f
+serving_version|344
+
+2026-12-02T23:20:26-08:00 ===== L1 THE LIFT (point of no return): fence off on green. Nothing else: no role to swap, no grants to drop
+2026-12-03 07:20:26.965879+00
+green_fence_off|174
+green_fence_status|0|174|27|f
+2026-12-02T23:20:26-08:00 TIMING L1_lift 0s
+v060 cli search rows (as app): 5
+v060 cli put rc=0 (ok expected) 
+v060 mcp search (as app): isError=None rows=5
+v060 http serve /health (as app): 200 {"status":"ok","version":"0.60.785.0","engine":"postgres","build":{"version":"0.60.785.0","installed_version":"0.60.785.; running=true
+v060 mcp-over-http (as app): {"op":"initialize","status":200,"ok":true,"err":null,"ms":31}
+v060 mcp-over-http (as app): {"op":"search#1","status":200,"rows":5,"isError":null,"err":null,"ms":228}
+probe_pages_left|1
+
+2026-12-02T23:20:34-08:00 ===== L1b remove the post-lift probe page with v0.60's own delete (as an agent would)
+v060 cli delete rc=0
+probe_pages_live|0
+
+2026-12-02T23:20:34-08:00 ===== L2 close: fence functions dropped on green; roles unchanged from P2; rehearsal tokens revoked
+fence_triggers_left|0
+fence_event_trigger_left|0
+psql:/dev/stdin:6: NOTICE:  event trigger "t85_fence_ddl" does not exist, skipping
+DROP EVENT TRIGGER
+DROP FUNCTION
+fence_functions_left|0
+2026-12-02T23:20:34-08:00 TIMING L2_fence_drop 0s
+roles|gbrain:oid10=true,super=true,login=true
+v060 auth revoke rc=0
+final_stale {'would_embed': 1034601, 'would_restamp': 0, 'failures': 0}

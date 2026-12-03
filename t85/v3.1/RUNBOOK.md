@@ -97,7 +97,7 @@ THE WINDOW
     postgres.js pool (and your psql). Anything else (a host `gbrain` CLI, a books import): stop it before step 3.
     Disk-backed writers (inbox-filer + capture journal, session export, workflow-observer export, media-brain-bridge)
     keep writing FILES; the first nightly after the window imports them (step 18).
- 3. Fence blue. One file, one call; no role changes.                                                       [v3.1: 0 s]
+ 3. Fence blue. One file, one call; no role changes.                                                       [0 s]
     PG -d gbrain -f - < $V31/50-fence.sql
     PG -d gbrain -c "select t85_fence_on('$CARD')"
     READBACK: t85_fence_on -> 48; PG -d gbrain -c "select * from t85_fence_status()" -> 48|0|22|t (fenced 48, unfenced
@@ -105,7 +105,7 @@ THE WINDOW
       roles unchanged: PG -d postgres -c "select rolname, oid=10, rolsuper from pg_roles where rolname like 'gbrain%'"
       -> gbrain|t|t, gbrain_repl, gbrain_repl_studio (as before step 3);
       ~/gbrain/rail.sh search "incident review prism" -> rows (reads open); curl -s 127.0.0.1:8199/health -> ok.
-      Probes as the application over TCP (51-fence-probe.sh does 19 of them in the rehearsal; on live run these four):
+      Probes as the application over TCP (51-fence-probe.sh runs these and 12 more in the rehearsal; on live, these):
       PGPASSWORD from $STACK/secrets/pg-password, psql -h 127.0.0.1 -p $GBRAIN_PG_PORT -U gbrain -d gbrain:
       "insert into pages(slug) values('x')"  -> ERROR gbrain maintenance fence (CARD): INSERT on public.pages refused
       "create table t(x int)"                -> ERROR gbrain maintenance fence (CARD): DDL CREATE TABLE refused
@@ -113,20 +113,23 @@ THE WINDOW
       "insert into mcp_request_log(operation,status) values('t85_fence_probe','success')" -> INSERT 0 1, then
       "delete from mcp_request_log where operation='t85_fence_probe'" -> DELETE 1 (the allowlist is open).
       Nothing content-bearing is written by them.
- 4. Snapshot (authoritative; no content can change after this until cutover).                       [v3.1: SNAP s]
+ 4. Snapshot (authoritative; no content can change after this until cutover).                       [205 s]
     docker exec gbrain-pg pg_dump -Fc -Z1 -U gbrain -d gbrain -f /var/lib/postgresql/data/t155-blue-fenced.dump
-    READBACK: size > 13 GB (SNAPBYTES B in v3.1); write BLUE_FP in the receipt:
+    READBACK: size > 13 GB (13,435,578,123 B in v3.1); write BLUE_FP in the receipt:
     PG -d gbrain -c "select count(*)||' '||md5(string_agg(source_id||'/'||slug||':'||coalesce(content_hash,''),','
     order by source_id,slug)) from pages where deleted_at is null"   (R1 compares against it)
  5. Restore green as the owner, without owners or ACLs (OID 10 owns everything, default ACLs = a fresh install's).
-    RESTORE_LINE
+                                         [909 s, measured end; it includes the HNSW build over the old vectors]
+    Do NOT leave idx_chunks_embedding out of the restore (t_bb653184 item 4): apply-migrations replays CREATE INDEX IF
+    NOT EXISTS idx_chunks_embedding before its migrations and rebuilds it in 6c, where the 5-minute statement_timeout
+    cancelled the replay in the rehearsal (RESULT.md section 5).
     PG -d postgres -c "create database gbrain_v060"
     docker exec gbrain-pg pg_restore -j4 -O -x -U gbrain -d gbrain_v060 /var/lib/postgresql/data/t155-blue-fenced.dump
     READBACK: 0 lines "pg_restore: error"; PG -d gbrain_v060 -c "select (select value from config where key='version'),
     count(*), pg_get_userbyid((select datdba from pg_database where datname=current_database())) from pages" =
     147 | blue's count | gbrain; the step-4 fingerprint on gbrain_v060 = BLUE_FP.
  6. Build green: v0.60's own rebuild (30-green.sh is the rehearsed form). DB=gbrain_v060.
-                                                         STEP6_TIMES
+                                             [v3.1 1,178 s: 6c 324 s, 6e 850 s; the outside read: 2,656 s]
     a. PG -d gbrain_v060 -c "select t85_fence_off()"  (green inherited blue's fence; only green is lifted)
        READBACK: t85_fence_status() -> 0|48|22|f
     b. PG -d gbrain_v060 -c "update config set value='145' where key='version' and value='147' returning value" -> 145
@@ -168,18 +171,20 @@ THE WINDOW
     READBACK: 71-schema-compare.py fresh vs green -> 6 tables equal_after_normalization (column order), EXTENSION
     pg_stat_statements + COMMENT, INDEX pages_live_origin_key only_fresh, the t85_fence_* functions (gone at step 18),
     changed_real 0; owners and ACLs (72-schema.sh acl_lines) only_fresh 0, only_green 0.
-10. Fence green and read it as the application (nothing serves it yet).                                  [v3.1: 0 s]
+10. Fence green and read it as the application (nothing serves it yet).                                       [3 s]
     PG -d gbrain_v060 -c "select t85_fence_on('$CARD')"
-    READBACK: t85_fence_status() -> GREENSTATUS (rehearsed); as the app (step-3 psql line, -d gbrain_v060): "select
-    count(*) from pages" = blue's count; the insert probe -> gbrain maintenance fence. v0.60 `serve` and `serve --http`
-    run as the owner under this fence (rehearsed, RESULT.md section 3): SOAKLINE
+    READBACK: t85_fence_status() -> 170|0|27|t after step 9 (174|0|27|t in the v3.1 rehearsal, which skipped step 9);
+    as the app (step-3 psql line, -d gbrain_v060): "select count(*) from pages" = blue's count; the insert probe ->
+    gbrain maintenance fence. v0.60 `serve` and `serve --http` run as the owner under this fence (rehearsed, RESULT.md
+    section 3): both start and stay up, /health 200, MCP search over stdio and over HTTP; they log refused best-effort
+    writes (persistence-consumer heartbeat, last-retrieved write-back, a periodic config write): expected, non-blocking.
 
 CUTOVER
 11. Stop blue's server: cd $STACK && ./gbrainctl compose --host studio --allow-prod -- stop server
     READBACK: docker ps: gbrain-server-1 not running (cron stopped since step 2); PG -d postgres -c "select count(*)
     from pg_stat_activity where datname in ('gbrain','gbrain_v060') and backend_type='client backend' and
     pid<>pg_backend_pid()" -> 0 (else the next step terminates them).
-12. Rename (one transaction, connections refused while it runs): $V31/80-rename.sh's statements, as PG():    [v3.1: RENAME s]
+12. Rename (one transaction, connections refused while it runs): $V31/80-rename.sh's statements, as PG():    [0 s]
     alter database gbrain with allow_connections false; alter database gbrain_v060 with allow_connections false;
     terminate leftover sessions of both; begin; alter database gbrain rename to gbrain_v048; alter database gbrain_v060
     rename to gbrain; commit; alter database gbrain with allow_connections true  (gbrain_v048 stays closed).
@@ -216,11 +221,11 @@ CUTOVER
 POINT OF NO RETURN
 16. Lift the fence on green. Before this line, rollback is R1 (rename back; nothing on green has been accepted that blue
     lacks). After it there is NO rollback: fix forward. Blue (gbrain_v048, closed) is kept 7 days and the pre-upgrade
-    dump stays, for reference and for manual recovery of a specific page, not as a rollback target.     [v3.1: LIFT s]
+    dump stays, for reference and for manual recovery of a specific page, not as a rollback target.     [0 s]
     PG -d postgres -c "select now()" -> write LIFT in the receipt
     PG -d gbrain -c "select t85_fence_off()"
-    READBACK: t85_fence_off -> GREENFENCED; t85_fence_status() -> LIFTSTATUS; curl health ok (no reconnect: the server's
-    role never changed).
+    READBACK: t85_fence_off -> the fenced count (170 after step 9); t85_fence_status() -> 0|170|27|f; curl health ok
+    (no reconnect: the server's role never changed); the server's log stops showing fence refusals.
 17. Explicit post-cutover check (nothing is re-armed yet):
     - G060 against gbrain: embed --stale --dry-run --json -> would_embed 0, failures 0
     - one MCP write and its removal through the live server as an agent would: put_page of a probe page, read it back,
@@ -254,6 +259,7 @@ ROLLBACK
     PG -d gbrain -c "select t85_fence_off()"; PG -d gbrain -f - < $V31/74-fence-drop.sql
     docker exec gbrain-cron-1 touch /state/ARMED; resume the two crons.
     READBACK: version 147; the page fingerprint (step 4 query) = BLUE_FP; v0.48 search rows; a v0.48 put + delete rc 0.
-    R1REHEARSED
+    Rehearsed (v3.1): rename back 0 s, serving 147, BLUE_FP unchanged, v0.48 CLI/MCP stdio/MCP over HTTP search 5 rows,
+    put refused while fenced; fence off + 74 on blue 1 s, then a v0.48 put and delete rc 0.
     Green (now gbrain_v060) is dropped once the cause is understood.
  After step 16: no rollback. Fix forward on green. Blue is reference only.
