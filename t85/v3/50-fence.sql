@@ -1,0 +1,100 @@
+-- t85/v3/50-fence.sql: the content-write fence, layer 2 of 2 (layer 1 is the window role swap, 53-window-role.sql:
+-- during the window the name `gbrain` is a NON-superuser, NON-owner role whose only write grants are the operational
+-- allowlist below, so the application cannot write content whatever this file does). This layer makes a write by
+-- ANY role, the owner included, fail loudly, and closes the four holes the outside read found in v2's fence:
+--   child partition INSERT   -> every user relation of kind r or p gets the triggers, partitions included
+--   second-schema INSERT     -> every user schema, not just public (pg_catalog, information_schema, pg_toast excluded)
+--   a table created after    -> an event trigger refuses every DDL command (CREATE/ALTER/DROP/GRANT/...) while on
+--   sequence nextval         -> no trigger can see it; layer 1 closes it (the window role has USAGE only on the
+--                               sequences of allowlisted tables). For the owner it is allocator state only: blue's
+--                               sequences are not copied anywhere after the snapshot, and a rollback to blue keeps ids
+--                               unique (a gap, never a reuse).
+-- Session bypass: `SET session_replication_role = replica` disables ORIGIN triggers and event triggers, and only a
+-- superuser may set it. The window role is not one. The owner is (bootstrap superuser, OID 10, cannot be demoted:
+-- RESULT.md section 3); no gbrain code path sets it (rg over both builds, RESULT.md), and the owner name is used only
+-- by the operator during the window.
+-- Usage:  select t85_fence_on('<card>');   select t85_fence_off();   select * from t85_fence_status();
+-- Same SQL on blue (v0.48) and green (v0.60): table lists are read from the catalog at call time.
+create or replace function t85_fence_reject() returns trigger language plpgsql as $$
+begin
+  raise exception using errcode = '55P03',
+    message = format('gbrain maintenance fence (%s): %s on %I.%I refused, writes are paused for the v0.60 upgrade window',
+                     coalesce(current_setting('gbrain.fence_card', true), '?'), tg_op, tg_table_schema, tg_table_name),
+    hint = 'retry after the window; the brain repo files are imported by the first nightly sync after it';
+end $$;
+
+create or replace function t85_fence_ddl_reject() returns event_trigger language plpgsql as $$
+begin
+  raise exception using errcode = '55P03',
+    message = format('gbrain maintenance fence (%s): DDL %s refused during the v0.60 upgrade window',
+                     coalesce(current_setting('gbrain.fence_card', true), '?'), tg_tag);
+end $$;
+
+create or replace function t85_fence_allowlist() returns text[] language sql immutable as $$
+  select array[
+    -- written on the READ path of serve/search/think (losing the window's rows at cutover is accepted and declared)
+    'mcp_request_log','mcp_spend_log','mcp_spend_reservations','search_telemetry','query_cache',
+    'oauth_tokens','oauth_codes','access_tokens','session_context_state','context_volunteer_events',
+    'chat_usage_log','budget_ledger','budget_reservations','gbrain_cycle_locks','subagent_rate_leases',
+    'minion_lease_pressure_log','code_traversal_cache','conversation_parser_llm_cache','eval_capture_failures',
+    'think_ab_results','take_grade_cache','eval_contradictions_cache',
+    -- v0.60 operational tables (absent on v0.48; harmless there)
+    'oauth_grant_audit','mcp_request_stage_log','search_query_log','request_budget_log'
+  ]::text[] $$;
+
+-- every user relation the fence covers: tables and partitioned tables, partitions included, in every user schema;
+-- the allowlist applies to public only (a table of that name in another schema is fenced)
+create or replace function t85_fence_targets() returns table(nsp name, rel name) language sql stable as $$
+  select s.nspname, c.relname from pg_class c join pg_namespace s on s.oid = c.relnamespace
+   where c.relkind in ('r','p') and s.nspname not in ('pg_catalog','information_schema') and s.nspname !~ '^pg_(toast|temp)'
+     and not (s.nspname = 'public' and c.relname = any (t85_fence_allowlist()))
+     and c.relname not like 't85\_%' order by 1, 2 $$;
+
+create or replace function t85_fence_on(card text) returns int language plpgsql as $$
+declare t record; n int := 0;
+begin
+  perform set_config('client_min_messages', 'warning', true);
+  execute format('alter database %I set gbrain.fence_card = %L', current_database(), card);
+  perform set_config('gbrain.fence_card', card, false);
+  execute 'drop event trigger if exists t85_fence_ddl';
+  for t in select * from t85_fence_targets() loop
+    execute format('drop trigger if exists t85_maintenance_fence on %I.%I', t.nsp, t.rel);
+    execute format('create trigger t85_maintenance_fence before insert or update or delete on %I.%I '
+                   'for each statement execute function public.t85_fence_reject()', t.nsp, t.rel);
+    execute format('drop trigger if exists t85_maintenance_fence_trunc on %I.%I', t.nsp, t.rel);
+    execute format('create trigger t85_maintenance_fence_trunc before truncate on %I.%I '
+                   'for each statement execute function public.t85_fence_reject()', t.nsp, t.rel);
+    n := n + 1;
+  end loop;
+  -- last: from here every DDL in this database is refused (DROP EVENT TRIGGER itself is not an event-trigger command,
+  -- so t85_fence_off can always remove it)
+  execute 'create event trigger t85_fence_ddl on ddl_command_start execute function public.t85_fence_ddl_reject()';
+  return n;
+end $$;
+
+create or replace function t85_fence_off() returns int language plpgsql as $$
+declare t record; n int := 0;
+begin
+  perform set_config('client_min_messages', 'warning', true);
+  execute 'drop event trigger if exists t85_fence_ddl';
+  for t in select distinct s.nspname nsp, c.relname rel from pg_trigger g join pg_class c on c.oid = g.tgrelid
+             join pg_namespace s on s.oid = c.relnamespace
+            where g.tgname in ('t85_maintenance_fence','t85_maintenance_fence_trunc') loop
+    execute format('drop trigger if exists t85_maintenance_fence on %I.%I', t.nsp, t.rel);
+    execute format('drop trigger if exists t85_maintenance_fence_trunc on %I.%I', t.nsp, t.rel);
+    n := n + 1;
+  end loop;
+  execute format('alter database %I reset gbrain.fence_card', current_database());
+  return n;
+end $$;
+
+-- fenced = targets carrying both triggers; unfenced_targets must be 0; ddl_fence = the event trigger is enabled
+create or replace function t85_fence_status() returns table(fenced bigint, unfenced_targets bigint, allowlisted bigint,
+                                                             ddl_fence boolean) language sql stable as $$
+  select count(*) filter (where f.ok), count(*) filter (where not f.ok),
+         (select count(*) from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r','p')
+             and c.relname = any (t85_fence_allowlist())),
+         exists (select 1 from pg_event_trigger where evtname = 't85_fence_ddl' and evtenabled <> 'D')
+    from (select (select count(*) from pg_trigger g where g.tgrelid = format('%I.%I', x.nsp, x.rel)::regclass
+                    and g.tgname in ('t85_maintenance_fence','t85_maintenance_fence_trunc')) = 2 ok
+            from t85_fence_targets() x) f $$;
