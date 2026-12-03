@@ -1,0 +1,20 @@
+{
+  "embedded": 0,
+  "skipped": 0,
+  "would_embed": 0,
+  "total_chunks": 0,
+  "pages_processed": 0,
+  "failures": 0,
+  "failure_samples": [],
+  "dryRun": true,
+  "chunkless_pages_healed": 0,
+  "takes": {
+    "total_stale": 0,
+    "embedded": 0,
+    "would_embed": 0,
+    "discarded": 0,
+    "failures": 0,
+    "failure_samples": [],
+    "dryRun": true
+  }
+}

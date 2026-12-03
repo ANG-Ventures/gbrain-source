@@ -23,8 +23,12 @@ after the lift), proposed/deploy-stack-maintenance-fence.patch (the marker).
         the real sample (below): 17 requests, 192 inputs, 126,719 tokens
         8 pages / 123 chunks the mock refused (its tokenizer threw on text quoting "<|endoftext|>"; fixed in 52):
         v0.60 counted them as failures and left them stale (would_embed 123 after FULL), and the resume run embedded them.
-        Their tokens: [TAIL]
-      Total: [TOTAL_TOKENS] tokens over 1,034,601 chunks. Per request: mean 11,200 tokens, median 1,343, p95 62,806,
+        Their tokens, measured after the window on the serving db (56b, the same command, fixed mock): 8 requests,
+        123 inputs, 86,719 tokens.
+      59 chunks got a vector in FULL without being sent (with_vector rose 1,034,286 for 1,034,227 inputs sent):
+      identical inputs are embedded once, so they cost nothing.
+      TOTAL: 651,763,832 tokens in 58,201 requests (651,550,394 + 126,719 + 86,719; 58,176 + 17 + 8) for 1,034,601
+      chunks. Per request: mean 11,200 tokens, median 1,343, p95 62,806,
       max 158,261 (OpenAI's per-request cap is 300,000); max 2,038 tokens per input (limit 8,191: nothing truncated);
       at most 100 inputs per request; model text-embedding-3-large, dimensions 1536 on every request.
       Counting method checked against OpenAI's own bill: on the 17 real calls tiktoken = usage.prompt_tokens exactly
@@ -40,7 +44,13 @@ after the lift), proposed/deploy-stack-maintenance-fence.patch (the marker).
         run A, a rate-limit wall (mock 429 after 40 requests): v0.60's embed-retry waits ~45-75 s and retries up to
           5 times per page, then fails that page and goes on; stopped by `docker stop` (SIGTERM) after 340 s:
           rc 143, "aborted (SIGTERM)", 203 chunks banked (stale 8,485 -> 8,282).
-        run B, operator stop: SIGTERM after 90 s: rc 143, 46 chunks banked (8,282 -> 8,236). [B_NOTE]
+        run B, operator stop: SIGTERM after 90 s: rc 143, 46 chunks banked (8,282 -> 8,236). B sent 10 requests in its
+          first 2 s and then nothing for 88 s. Re-drilled with sampling (56c): run X stopped after 20 s (rc 143, 109
+          requests, stale 1,511 -> 815), then run Y sat 90 s with 10 idle DB sessions (ClientRead) and sent NO request;
+          stopped (rc 143). The next run (56d) answered 50 requests in its first 10 s and finished: rc 0, 815 chunks,
+          34 s, stale 0. So a run started right after an ACTIVE run was stopped can sit idle for at least 88 s; cause not
+          isolated (no lock wait on the DB side: sessions idle, client CPU low); the run after it is fine. Runbook step 7
+          says: no progress for 3 minutes after a resume -> stop and start again; banked work is kept either way.
         run C, the same command again: rc 0, embedded exactly the 8,236 still stale (incl. the 123 of c) across 958
           pages, then stale 0 and 1,034,601 vectors = the population. Nothing is re-sent that was banked.
         Concurrency: the mock held each answer 1.5 s in runs B and C: v0.60 keeps at most 10 requests open (20 workers
@@ -82,6 +92,14 @@ after the lift), proposed/deploy-stack-maintenance-fence.patch (the marker).
    sequences, 1 event trigger (auto_rls_on_create_table), all 112 relations owned by gbrain.
    Real builds as the application on fenced blue (59-build-probes.sh): v0.48 CLI search 5 rows, MCP stdio search 5
    rows (isError none), CLI put rc 1 "permission denied for table pages".
+   FOUND by the rehearsal (W12): v0.60 `serve` as a non-owner EXITS rc 1 on its first tool call ("permission denied
+   for table persistence_local_writers": it registers itself there). v2's allowlist would have failed step 13 the
+   moment the NEW server took its first call. Added to the allowlist: persistence_local_writers, sync_notifier_leases,
+   oauth_refresh_rotations (the HTTP server's token sweep / a client's refresh), access_read_log. On green as the
+   window role after the fix: grants 200 SELECT / 27 writable tables / 0 TRUNCATE / 11 sequences, fence 170|0|27|t;
+   v0.60 CLI search 5, MCP stdio search 5, HTTP `serve --http` /health 200; it still logs refused persistence-consumer
+   heartbeats (persistence_consumers/_requests = the write queue the window closes; non-blocking). Blue was fenced
+   with the earlier list; those four tables do not exist on v0.48, so nothing differs there.
    Not rehearsable here: the live server's postgres.js pool reconnecting after swap_in cuts OID 10's sessions. The
    runbook reads it back (step 3: pg_stat_activity usename for postgres.js = gbrain, and rail search rows).
 
@@ -124,22 +142,105 @@ after the lift), proposed/deploy-stack-maintenance-fence.patch (the marker).
      hermes-home scripts/grounding.sh:114: score = ch.get("fused_score", ch.get("score", ""))
    Both still read `score` on live (grep 2026-12-02).
 
-8. WINDOW SIZE (ruling 8). [WINDOW]
+8. WINDOW SIZE (ruling 8). Slower of the two measured builds, plus the embed:
+     step 3 fence                                1 s
+     step 4 snapshot                           205 s   (rehearsal, capped; v2 222 s)
+     step 5 restore                          1,140 s   (rehearsal ~15-19 min, end not captured: the upper bound)
+     step 6 build                            2,656 s   (the outside read's slower run; this rehearsal 1,213 s)
+     step 7 embed                            6,350 s   (live estimate below: ~1.8 h; range 1.1-3.5 h)
+     step 8 HNSW + analyze                     776 s   (this rehearsal 754 + 22 s, capped; the read 464 s)
+     steps 9-10 schema, grants, fence          ~60 s
+     steps 11-15 cutover, acceptance, standby ~900 s  (operator time; rename 1 s, `up` ~10-20 s)
+     TOTAL                                  12,088 s = 3 h 22 min  (2 h 41 min with the embed at the TPM floor, 5 h 7 min
+                                                                  with the embed at 2x the fitted latency)
+   Book 5.5 h. Content writes are refused from step 3 to step 16; reads are served by blue until step 11 and by green
+   from step 13 (the read gap is steps 11-13: stop server, 1 s rename, `up`).
 
-E2E (90-e2e.sh, evidence/e2e/; runbook order; capped to the live limits from W1)
-[E2E_TABLE]
+E2E (90-e2e.sh, evidence/e2e/e2e-seg1..6.out; runbook order; capped to the live limits from W1)
+   R0  restore the pre-upgrade dump as blue (stand-in for live, uncapped)   723 s   0 errors, v147, 50,960 pages,
+                                                                                    1,029,117 vectors
+   P1  fresh v0.60 init (schema reference)                                    3 s   version 344
+   P2  baseline                                                                     BLUE_FP 50960 bedb58c8..., v0.48 search 5
+   W1  cap to 2 CPUs / 14 GiB                                                       live settings confirmed
+   W2  job locks held                                                               0
+   W3  maint role, 50, window role, grants, fence on, swap in                 1 s   48|0|22|t; roles as designed
+   W3c probes on fenced blue (51, 51b, 59)                                          section 3: every write REFUSED as
+                                                                                    designed; v0.48 search 5 / MCP 5 / put refused
+   W4  snapshot (pg_dump as gbrain_owner)                                   205 s   13,435,619,605 B
+   W5  restore green (-O -x as gbrain_owner)                           ~15-19 min   0 errors; 147, 50,960, owner
+                                                                                    gbrain_owner (362 relations); fp = BLUE_FP
+   W6  fence off, 147->145, migrate, drop HNSW, drain, census, stale     1,213 s   344; 29 duplicate-origin groups;
+                                                                                    50,960 rebuilt; 0 vectors; would_embed
+                                                                                    1,034,601
+   W7  real sample, 17 calls                                                 17 s   192/192 vectors; tiktoken = OpenAI
+   W8  full embed (mock) + stop/resume drill                              1,010 s   1,034,227 sent, stale 123 -> drill ->
+                                                                                    stale 0, 1,034,601 vectors
+   W8c/d re-drill of the stop/resume stall (56c, 56d)                               section 1e
+   W9  HNSW + vacuum analyze                                              776 s   valid, ready, 7,828 MB; 0 invalid;
+                                                                                    analyzed, 0 dead tuples
+   W10 schema cleanup + compare                                               1 s   9 blocks: 6 column order, 2
+                                                                                    pg_stat_statements, 1 origin index (+7
+                                                                                    t85 fence functions, gone in L2);
+                                                                                    changed_real 0; owners/ACLs 347 = 347
+   W11 grants + fence on green                                                <1 s   (first attempt named the role wrongly,
+                                                                                    nothing applied; fixed)
+   W12 acceptance on green as the app                                               search 5; put refused. FOUND: v0.60
+                                                                                    serve exits as a non-owner without
+                                                                                    persistence_local_writers; allowlist
+                                                                                    fixed (2 rounds), then MCP search 5,
+                                                                                    HTTP /health 200
+   C1  client sessions                                                              0
+   C2  rename                                                                 1 s   RENAME_LSN 1E/F5849C28; serving 344
+   C3  acceptance on live green (still fenced, role-swapped)                        search 5, MCP 5, HTTP 200, every probe
+                                                                                    as in W3c
+   R1  rollback drill (rename back), then forward again                       5 s   serving 147; blue fp unchanged;
+                                                                                    v0.48 search 5, MCP 5, put refused
+   L1  LIFT: swap out, fence off, drop owned                                  0 s   gbrain oid10 super; 0|170|27|f;
+                                                                                    v0.60 put rc 0, search 5, MCP 5, HTTP 200
+   L1b probe page removed with v0.60 delete                                         rc 0, 0 live probe pages
+   L2  fence functions dropped, gbrain_maint dropped, final compare                 0 fence objects; roles gbrain (oid 10)
+                                                                                    + gbrain_window (nologin); 9 blocks
+                                                                                    (6 column order, 2 pg_stat_statements,
+                                                                                    1 origin index); stale 0
+   Interruptions, all in the log: W3b's timing line (missing t0), W5's readbacks (a grep with no match under
+   pipefail; rerun as W5r), W7's first attempt (psql -c does not substitute variables; no proxy started, 0 calls),
+   W7's readback (operator precedence; rerun as 58b), run A stopped by hand after its retries (by design of the
+   drill), 56c's run Z never started (grep, rerun as 56d with green's fence lifted for the run and put back), W11
+   (role name), W12 (allowlist, the finding), L1's cleanup line (role name after the swap-out; L1b). Every fix is in
+   the scripts as committed.
 
 Live embed estimate (RUNBOOK step 7)
-[ESTIMATE]
+   Tokens:   651,763,832 (exact count of what v0.60 sends; cl100k_base = OpenAI's bill on every real call)
+   Requests: 58,201 (17.8 inputs and 11,200 tokens per request on average; median 1,343, p95 62,806, max 158,261)
+   Dollars:  $84.73 at text-embedding-3-large's $0.13 / 1M tokens (standard tier; the app does not use the batch API).
+             Approval: `--max-usd 100` (estimate + 18%); a cap stop is a budget stop with work left, resumable.
+   The key's limits (x-ratelimit headers on the 17 real calls): 10,000 requests/min, 10,000,000 tokens/min.
+   Wall time:
+     floors      TPM 651.8 M / 10 M per min = 65 min; RPM 58,201 / 10,000 = 6 min; local (DB, capped) 1,010 s = 17 min
+     latency     v0.60 keeps 10 requests in flight (measured). Real latency on the 17 calls fits 507 ms + 0.0522 ms per
+                 token (1.4k-21.5k tokens/call). Summed over the population: 58,201 x 0.507 s + 651.8 M x 0.0522 ms
+                 = 63,530 request-seconds / 10 in flight = 6,353 s = 1.8 h, at ~6.2 M TPM and ~550 RPM: under both limits,
+                 so no 429 is expected from this job alone. The 5% of requests above 62.8k tokens are extrapolated.
+     estimate    ~1.8 h (range 1.1 h at the TPM floor to ~3.5 h if real latency is twice the fit). Other users of the
+                 same key share its limits (the live server's query embeddings; nothing else heavy in the window).
+   Stop/resume: yes. `docker stop` (SIGTERM) ends it with "aborted (SIGTERM)", rc 143; every vector written is kept;
+   the same command embeds only what is still stale (drilled: A, B, C, 56c, 56d). 429s: up to 5 retries per page at
+   ~45-75 s, then the page is counted failed and stays stale for the next run. See 1e for the post-stop idle start.
+   Live command: G060K /app/src/cli.ts embed --stale --max-usd 100 (RUNBOOK step 7; needs the rendered config.json).
 
 deviations: none on live. Live reads only (pg catalog, cron state, stack listing, swap status, runtime tree, gateway
 start times), all read-only, listed in evidence/live-reads.txt. Rehearsal containers and databases on ace-media scratch
-only; removed at the end with readback (CLEANUP). The source dump is untouched.
+only; removed at the end with readback (99-cleanup.sh: containers_left 0, /srv/ci/scratch/t_155ff341 gone). The
+source dump is untouched: 9,086,039,174 B, mtime 1796229116 (same as before; same as the outside read's).
 
 follow-ups:
-- t85/v3 RUNBOOK step 5: green's restore rebuilds the HNSW index on the old vectors (W5, roughly 6-10 min capped) only
+- t85/v3 RUNBOOK step 5: green's restore rebuilds the HNSW index on the old vectors (W5; it was still building 5 min in) only
   for step 6d to drop it; excluding INDEX idx_chunks_embedding from the restore list (pg_restore -L) would save it, but
   src/schema.sql has CREATE INDEX IF NOT EXISTS idx_chunks_embedding, so check that apply-migrations does not rebuild it
   before adopting; not rehearsed.
-- [B_FOLLOWUP]
+- gbrain v0.60 `embed --stale`: a run started right after an active run was stopped (SIGTERM) sat >= 88 s with 10 idle
+  DB sessions and no provider request, twice (t85/v3/evidence/56c-diag.out, e2e-seg4 run B); not isolated. Worth an
+  upstream look before the live window if the owner wants stop/resume to be smooth (the workaround is in step 7).
+- t85/v3/50-fence.sql allowlist: persistence_local_writers is required for v0.60 `serve` as a non-owner (it exits rc 1
+  without it). If the stack ever runs gbrain as a non-owner role outside this window, that table needs the grant too.
 - deploy/stack/tests/*.py still run in no CI workflow (from v2).

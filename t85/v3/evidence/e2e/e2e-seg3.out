@@ -1,0 +1,32 @@
+
+2026-12-02T20:37:57-08:00 ===== W7 the embed path with REAL calls, <= 200 chunks (58-embed-sample-real.sh)
+ERROR:  syntax error at or near ":"
+LINE 1: ...rce_id='default' and p.slug = any(string_to_array(:'slugs', ...
+                                                             ^
+(first W7 attempt stopped at its chunk count: psql -c does not substitute variables; no proxy had started, 0 metered calls; fixed)
+
+2026-12-02T20:38:21-08:00 ===== W7 the embed path with REAL calls, <= 200 chunks (58-embed-sample-real.sh)
+sample_pages 17 sample_chunks 192 (limit 200)
+2026-12-02T20:38:42-08:00 TIMING sample_real 17s
+sample_embed rc=0
+[/SHOW USER]
+[/AGENT]
+psql:/dev/stdin:1: ERROR:  operator does not exist: vector * integer
+LINE 1: ...orded, round(avg(sqrt(c.embedding <#> c.embedding * -1))::nu...
+                                                             ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+== W7 readbacks (58b; the first readback query had an operator-precedence error after the embed succeeded)
+sample_after|17|192|192|192|192|192|1.0000
+sample_pages_fully_embedded|17
+metered_calls 17 statuses [200] inputs 192 tokens_tiktoken 126719 tokens_openai 126719 model_sent ['text-embedding-3-large'] dims_sent ['1536'] returned_dims ['1536'] openai_model ['text-embedding-3-large']
+per_call inputs [4, 5, 16, 3, 25, 7, 30, 11, 9, 7, 3, 13, 4, 7, 7, 29, 12]
+per_call tokens tiktoken/openai [(2546, 2546), (2293, 2293), (11145, 11145), (1416, 1416), (14606, 14606), (3772, 3772), (17491, 17491), (7087, 7087), (6807, 6807), (4945, 4945), (2357, 2357), (13571, 13571), (2003, 2003), (3800, 3800), (4255, 4255), (21530, 21530), (7095, 7095)]
+upstream_ms [909, 643, 922, 920, 1600, 676, 1450, 836, 734, 667, 433, 1129, 455, 563, 689, 1561, 1049]
+max_inflight 1
+x-ratelimit-limit-requests ['10000']
+x-ratelimit-limit-tokens ['10000000']
+x-ratelimit-remaining-requests ['9999']
+x-ratelimit-remaining-tokens ['9978388', '9980414', '9983321', '9988902', '9990693', '9992136']
+x-ratelimit-reset-requests ['6ms']
+x-ratelimit-reset-tokens ['100ms', '10ms', '117ms', '129ms', '12ms', '13ms']
+openai-processing-ms ['139', '145', '169', '176', '179', '180']

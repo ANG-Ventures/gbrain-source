@@ -1,0 +1,102 @@
+
+2026-12-02T19:48:45-08:00 ===== P1 pre-window reference: a fresh v0.60 init (database fresh), for the schema compare
+NOTICE:  database "fresh" does not exist, skipping
+DROP DATABASE
+CREATE DATABASE
+2026-12-02T19:48:48-08:00 TIMING fresh_init 3s
+fresh_version|344
+
+2026-12-02T19:48:48-08:00 ===== P2 pre-window baseline on blue (v0.48, role gbrain is still OID 10)
+blue_version 147
+BLUE_FP 50960 bedb58c865de4fe02f29ebc368edb3eb
+v048 search rows 5
+
+2026-12-02T19:48:49-08:00 ===== W1 window opens: cap the cluster to the live container limits (2 CPUs, 14 GiB)
+capped NanoCpus=2000000000 Memory=15032385536 Shm=8589934592
+settings|maintenance_work_mem=1048576kB max_parallel_maintenance_workers=2 max_wal_size=8192MB shared_buffers=7864328kB work_mem=32768kB
+
+2026-12-02T19:48:49-08:00 ===== W2 importers stopped: no gbrainjob job lock held (live: also flock + ARMED absent + cron stopped)
+job_locks_held|0
+
+2026-12-02T19:48:49-08:00 ===== W3 fence blue: window role created + granted, fence on, role swap in
+CREATE ROLE
+maint_created|t
+DO
+roles|gbrain:oid10=t,super=t,login=t,bypassrls=t gbrain_maint:oid10=f,super=t,login=t,bypassrls=f gbrain_window:oid10=f,super=f,login=t,bypassrls=t
+GRANT
+GRANT
+GRANT
+GRANT
+psql:/dev/stdin:25: NOTICE:  window grants: 22 allowlisted tables writable, 9 of their sequences usable
+DO
+psql:/dev/stdin:31: ERROR:  "content_chunks" is not a sequence
+== W3 (rerun of its last statement after the readback fix)
+GRANT
+GRANT
+GRANT
+GRANT
+psql:/dev/stdin:25: NOTICE:  window grants: 22 allowlisted tables writable, 9 of their sequences usable
+DO
+window_role_privs|gbrain|73|22|0|9
+
+2026-12-02T19:49:22-08:00 ===== W3b fence on blue, role swap in, probes
+blue_fence_on|48
+blue_fence_status|48|0|22|t
+DO
+BEGIN
+ALTER ROLE
+ALTER ROLE
+COMMIT
+cut_owner_sessions|0
+roles|gbrain:oid10=f,super=f,login=t,bypassrls=t gbrain_maint:oid10=f,super=t,login=t,bypassrls=f gbrain_owner:oid10=t,super=t,login=t,bypassrls=t
+v3/lib.sh: line 46: T0: unbound variable
+(W3b: its timing line failed on a missing t0 after the swap; every statement above it completed; fixed)
+
+2026-12-02T19:49:37-08:00 ===== W3c probes on fenced blue: both layers, the four holes, the real v0.48 build as the application
+== gbrain: application role (restricted, holds the name gbrain)
+gbrain   read: count live pages                       OK 50960
+gbrain   content INSERT                               REFUSED ERROR:  permission denied for table pages
+gbrain   content UPDATE                               REFUSED ERROR:  permission denied for table pages
+gbrain   content DELETE                               REFUSED ERROR:  permission denied for table pages
+gbrain   TRUNCATE                                     REFUSED ERROR:  permission denied for table pages
+gbrain   COPY into content table                      REFUSED ERROR:  permission denied to COPY to or from an external program
+gbrain   nextval on a content sequence                REFUSED ERROR:  permission denied for sequence pages_id_seq
+gbrain   CREATE TABLE after the fence                 REFUSED ERROR:  gbrain maintenance fence 
+gbrain   CREATE SCHEMA                                REFUSED ERROR:  gbrain maintenance fence 
+gbrain   SET session_replication_role=replica         REFUSED ERROR:  permission denied to set parameter "session_replication_role"
+gbrain   ALTER TABLE ... DISABLE TRIGGER              REFUSED ERROR:  gbrain maintenance fence 
+gbrain   operational INSERT (mcp_request_log)         OK inserted
+== gbrain: owner (OID 10, superuser; operator only during the window)
+gbrain_owner content INSERT                               REFUSED ERROR:  gbrain maintenance fence 
+gbrain_owner COPY into content table                      REFUSED ERROR:  gbrain maintenance fence 
+gbrain_owner TRUNCATE                                     REFUSED ERROR:  cannot truncate a table referenced in a foreign key constraint
+gbrain_owner CREATE TABLE after the fence                 REFUSED ERROR:  gbrain maintenance fence 
+gbrain_owner ALTER TABLE ... DISABLE TRIGGER              REFUSED ERROR:  gbrain maintenance fence 
+gbrain_owner nextval (allocator only, put back below)     OK 85732
+sequence_restored yes
+probe_rows_left 0
+NOTICE:  database "t85_fenceprobe" does not exist, skipping
+fence_on_targets 3
+fence_status 3|0|0|t
+gbrain_owner  INSERT via the partitioned parent        REFUSED ERROR:  gbrain maintenance fence 
+gbrain_owner  INSERT directly into the child partition REFUSED ERROR:  gbrain maintenance fence 
+gbrain_owner  INSERT into a second-schema table        REFUSED ERROR:  gbrain maintenance fence 
+gbrain_owner  CREATE TABLE after the fence             REFUSED ERROR:  gbrain maintenance fence 
+gbrain_owner  nextval on a sequence                    OK 1
+gbrain        INSERT via the partitioned parent        REFUSED ERROR:  permission denied for table parent
+gbrain        INSERT directly into the child partition REFUSED ERROR:  permission denied for table child
+gbrain        INSERT into a second-schema table        REFUSED ERROR:  permission denied for schema other
+gbrain        CREATE TABLE after the fence             REFUSED ERROR:  gbrain maintenance fence 
+gbrain        nextval on a sequence                    REFUSED ERROR:  permission denied for sequence s
+rows_landed 0
+tables_after 0
+scratch_db_dropped yes
+v048 cli search rows (as app role): 5
+v048 cli put rc=1 (refused expected) permission denied for table pages
+v048 mcp search (as app role): isError=None rows=5
+probe_pages_left|0
+== W3c addendum (probe fix: TRUNCATE on an unreferenced fenced table; pages is FK-referenced, Postgres refuses that before any trigger)
+gbrain   TRUNCATE (unreferenced table book_pages_backup_20260725_full) REFUSED ERROR:  permission denied for table book_pages_backup_20260725_full
+gbrain_owner TRUNCATE (unreferenced table book_pages_backup_20260725_full) REFUSED ERROR:  gbrain maintenance fence 
+sequence_restored yes
+probe_rows_left 0

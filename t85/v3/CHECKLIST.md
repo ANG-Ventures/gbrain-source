@@ -5,7 +5,7 @@ PRE  0a hermes-agent #660/#661 live, gateways restarted     -> merge-base 1ad23e
      0b rail_render.py:44 + grounding.sh:114 use fused_score   -> grep fused_score: one hit in each                                [ ]
      0c merge #20 (M), pin PR (P), build from NEXT@P + nas      -> image revision label = M on both hosts; STACK still at today      [ ]
      0d disk / shm                                            -> >= 90 GB free; ShmSize 8407482368                                   [ ]
-     0e CAP written (RESULT "Live embed estimate")            -> CAP in the receipt                                                 [ ]
+     0e owner's waiver: --max-usd 100 (estimate $84.73)        -> CAP in the receipt                                                 [ ]
 WIN  1  no swap open (Studio + nas); pause 70c54de14efe, dd1e1edb0001 -> SWAP=status open=- ; lock free ; both crons paused        [ ]
      2  rm /state/ARMED; wait; stop cron (--allow-prod)        -> job locks 621753650/480409263/854836907 = 0; receipts ended;
                                                                  cron Exited; only postgres.js (+psql) on gbrain                    [ ]
@@ -16,11 +16,13 @@ WIN  1  no swap open (Studio + nas); pause 70c54de14efe, dd1e1edb0001 -> SWAP=st
      5  createdb gbrain_v060; pg_restore -O -x as gbrain_owner  -> 0 errors; 147 | blue count | owner gbrain_owner; fp = BLUE_FP     [ ]
      6a fence_off green   6b 147->145   6c apply-migrations     -> 0|48|22|f ; 145 ; version 344 + "29 duplicate-origin"            [ ]
      6d drop HNSW   6e drain   6f census   6g stale dry-run     -> index 0 ; 0 failed 0 remaining ; vectors 0, queue 0 ;
-                                                                 would_embed = population, reconcile equal                           [ ]
-     7  G060K embed --stale --max-usd CAP (detached)            -> dry-run would_embed 0, failures 0; vectors = text - skip chunks  [ ]
+                                                                 would_embed ~1,034,601, reconcile equal                             [ ]
+     7  G060K embed --stale --max-usd 100 (detached; ~1.8 h)    -> dry-run would_embed 0, failures 0; vectors = text - skip chunks;
+                                                                 resumed run idle 3 min -> stop + start again                      [ ]
      8  HNSW (7GB, 2 workers); vacuum analyze                   -> indisvalid t, 0 invalid indexes; analyzed t, dead ~0             [ ]
      9  73 cleanup + 2 functions + fresh compare                -> changed_real 0; acl only_fresh 0 only_green 0                     [ ]
-     10 54 grants on green; fence_on green                      -> fence ..|0|..|t; app reads blue's count; insert denied           [ ]
+     10 54 grants on green; fence_on green                      -> privs ..|27|0|11; fence 170|0|27|t; app reads blue's count;
+                                                                 insert denied                                                     [ ]
 CUT  11 stop server (--allow-prod)                              -> server not running; 0 client sessions on both DBs                [ ]
      12 rename (one txn); checkout P in STACK                   -> RENAME_LSN + both OIDs written; version 344; STACK at P          [ ]
      13 gbrainctl up --allow-prod                               -> status revision M; health ok; gbrain-pg StartedAt unchanged;

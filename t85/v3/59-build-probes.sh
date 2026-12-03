@@ -20,8 +20,14 @@ cmd=["sudo","-n","docker","run","--rm","-i","--pull=never","--network",f"contain
 msgs=[{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t85-v3","version":"1"}}},
       {"jsonrpc":"2.0","method":"notifications/initialized"},
       {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"query":"incident review prism","limit":5}}}]
-p=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
-for m in msgs: p.stdin.write(json.dumps(m)+"\n"); p.stdin.flush(); time.sleep(0.5)
+errf=open(f"{D}/logs/59-serve-{side}.err","w")
+p=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=errf,text=True)
+try:
+    for m in msgs: p.stdin.write(json.dumps(m)+"\n"); p.stdin.flush(); time.sleep(1.0)
+except BrokenPipeError:
+    p.wait(); errf.close()
+    tail=[l.strip()[:160] for l in open(f"{D}/logs/59-serve-{side}.err") if l.strip()][-4:]
+    print(f"v{side} mcp search: serve exited early rc={p.returncode}; stderr tail: {tail}"); sys.exit(0)
 resp=None; t=time.time()+180
 while time.time()<t:
     line=p.stdout.readline()
@@ -38,4 +44,17 @@ except ValueError: body=None
 rows=len(body) if isinstance(body,list) else (len(body.get("results",[])) if isinstance(body,dict) else None)
 print(f"v{side} mcp search (as app role): isError={r.get('isError')} rows={rows}")
 PY
+# the HTTP server the live stack runs (serve --http), as the application role: up, and /health answers
+if [ "$side" = 060 ]; then
+  H=$CARD-http-probe; DK rm -f "$H" >/dev/null 2>&1 || true
+  DK run -d --name "$H" --pull=never --network "container:$PG" -u "$(id -u):$(id -g)" -e HOME=/tmp -e GBRAIN_HOME=/gh \
+    -e "DATABASE_URL=postgresql://gbrain@127.0.0.1:5432/$db?sslmode=disable" -e GBRAIN_TELEMETRY=off -v "$APP":/app:ro \
+    -v "$D/gh":/gh -w /app "$BUNIMG" bun src/cli.ts serve --http --port 8199 --bind 127.0.0.1 >/dev/null
+  h=ERR; for _ in $(seq 30); do sleep 2
+    h=$(DK run --rm --pull=never --network "container:$PG" "$BUNIMG" bun -e 'fetch("http://127.0.0.1:8199/health").then(async r=>console.log(r.status, (await r.text()).slice(0,120))).catch(e=>console.log("ERR",e.message))' 2>/dev/null)
+    case $h in 200*) break;; esac; done
+  echo "v$side http serve /health (as app role): $h; running=$(DK inspect "$H" --format '{{.State.Running}}')"
+  DK logs "$H" 2>&1 | { grep -i -E 'error|denied|fatal' || true; } | cut -c1-160 | head -3
+  DK rm -f "$H" >/dev/null
+fi
 qo "$db" -c "select 'probe_pages_left', count(*) from pages where slug like 't85-probe/%'"

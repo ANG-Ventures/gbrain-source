@@ -1,0 +1,9 @@
+smoke_chunks|2|0
+smoke_embed rc=0
+[embed.pages] start
+[embed.pages] 2/2 (100%)
+[embed.pages] 2/2 (100%) done
+Embedded 2 chunks across 2 pages
+smoke_after|2|2|2|2
+{"seq":1,"ts":"2026-12-03T04:17:14.219Z","mode":"mock","model":"text-embedding-3-large","dims":1536,"encoding_format":"float","n":1,"chars":3115,"tokens":807,"max_input_tokens":807,"body_bytes":3206,"inflight":1,"status":200}
+{"seq":2,"ts":"2026-12-03T04:17:14.220Z","mode":"mock","model":"text-embedding-3-large","dims":1536,"encoding_format":"float","n":1,"chars":3115,"tokens":807,"max_input_tokens":807,"body_bytes":3206,"inflight":1,"status":200}

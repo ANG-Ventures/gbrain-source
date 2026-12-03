@@ -1,0 +1,23 @@
+Live reads by t_155ff341 (all read-only; Mac Studio over the worker's `ssh studio`, 2026-12-02 19:30-20:10 PT)
+- docker exec gbrain-pg psql (catalog only, no row text): pg_roles (names, attributes, oids), pg_authid password TYPE
+  prefix only (SCRAM-SHA-256 for gbrain, gbrain_repl, gbrain_repl_studio; no verifier printed), pg_database (oids,
+  sizes, datacl), pg_stat_activity (role/db/app counts), pg_stat_replication, pg_replication_slots, pg_hba.conf
+  non-comment lines (no secrets in it), pg_settings (11 names), pg_class/pg_namespace/pg_event_trigger/pg_trigger/
+  pg_policy counts, pg_db_role_setting, pg_namespace acl of public, config table KEY names (values only for
+  usd/cap/budget/embed/spend/posture/maintenance keys; none of those exist except embedding_model/dimensions),
+  `config` version, page/chunk/vector counts, pg_locks advisory classid 7271
+- docker ps -a (gbrain containers), docker inspect gbrain-pg (NanoCpus, Memory, ShmSize)
+- docker exec gbrain-cron-1: ls /state, /state/locks; /state/results/*.json fields job/started/ended/result/revision
+- docker exec gbrain-server-1: config.json KEY names and the embedding keys (no secrets in that file)
+- ~/gbrain-stack-live/deploy/stack: git log -1, git status, hosts/studio.toml revision/image lines, ls, ls secrets/
+  (file NAMES only)
+- PYTHONDONTWRITEBYTECODE=1 ./gbrainctl swap status (reads ~/.local/state/gbrain-swap/*/state.json); a shared,
+  non-blocking flock probe of ~/.local/state/gbrain-swap/.lock
+- ~/.hermes/cron/jobs.json rows whose text mentions gbrain (id, name, schedule, enabled, state, script)
+- ~/.hermes/scripts/gbrain-standby-watch.py: grep for swap/subprocess
+- ~/.hermes/runtime/hermes-agent: git merge-base --is-ancestor for b2af217d and 1ad23e16, git log -1,
+  grep fused_score plugins/memory/mem0/gbrain_recall.py; grep score ~/gbrain/rail_render.py, ~/.hermes/scripts/grounding.sh
+- ps -axo lstart,command for hermes gateway processes (start times only)
+Secret handling: the embedding key was read once per use with ~/.local/bin/op-cached-read on ci-box, piped over ssh into
+a 0600 file on ace-media scratch, used by the proxy container only, and shredded by the script's exit trap (3 times:
+sample, the failed first sample attempt, the special-token probe). Never printed; byte count only (167).

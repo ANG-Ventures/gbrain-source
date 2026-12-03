@@ -39,7 +39,15 @@ create or replace function t85_fence_allowlist() returns text[] language sql imm
     'minion_lease_pressure_log','code_traversal_cache','conversation_parser_llm_cache','eval_capture_failures',
     'think_ab_results','take_grade_cache','eval_contradictions_cache',
     -- v0.60 operational tables (absent on v0.48; harmless there)
-    'oauth_grant_audit','mcp_request_stage_log','search_query_log','request_budget_log'
+    'oauth_grant_audit','mcp_request_stage_log','search_query_log','request_budget_log',
+    -- v0.60 `serve` registers itself here on its first tool call and EXITS (rc 1, "permission denied for table
+    -- persistence_local_writers") when it cannot: found by the v3 rehearsal (W12), required for step 13
+    'persistence_local_writers',
+    -- v0.60 serve-sync's notifier lease (a refusal is only logged; allowlisted so the window does not spam it)
+    'sync_notifier_leases',
+    -- v0.60 OAuth refresh-token rotation (the HTTP server's token sweep and a client's refresh write it: without it a
+    -- client whose access token expires in the window cannot read) and the read-audit log (written on reads)
+    'oauth_refresh_rotations','access_read_log'
   ]::text[] $$;
 
 -- every user relation the fence covers: tables and partitioned tables, partitions included, in every user schema;

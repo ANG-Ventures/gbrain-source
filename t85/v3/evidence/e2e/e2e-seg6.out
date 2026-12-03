@@ -1,0 +1,135 @@
+
+2026-12-02T21:33:53-08:00 ===== C1 stop blue's clients (live: gbrainctl compose --allow-prod stop server); no client session left
+client_sessions_on_dbs|0
+
+2026-12-02T21:33:53-08:00 ===== C2 cutover: rename (one transaction), record the rename LSN
+ALTER DATABASE
+ALTER DATABASE
+terminated|0
+BEGIN
+ALTER DATABASE
+ALTER DATABASE
+COMMIT
+ALTER DATABASE
+RENAME_LSN|1E/F5849C28
+db|2784937|gbrain|t
+db|16384|gbrain_v048|f
+serving_version|344
+2026-12-02T21:33:54-08:00 TIMING C2_rename 1s
+
+2026-12-02T21:33:54-08:00 ===== C3 acceptance on live green, still fenced and role-swapped
+v060 cli search rows (as app role): 5
+v060 cli put rc=1 (refused expected) permission denied for table persistence_brain
+v060 mcp search (as app role): isError=None rows=5
+v060 http serve /health (as app role): 200 {"status":"ok","version":"0.60.785.0","engine":"postgres","build":{"version":"0.60.785.0","installed_version":"0.60.785.; running=true
+[persistence] phase=consumer_heartbeat reason=renewal_failed message="permission denied for table persistence_consumers"; this process keeps consuming; other co
+[persistence] phase=expired_claims reason=42501 message="permission denied for table persistence_requests" first_conn_ms=0 loop_lag_ms=0; unfinished work remain
+probe_pages_left|0
+== gbrain: application role (restricted, holds the name gbrain)
+gbrain   read: count live pages                       OK 50960
+gbrain   content INSERT                               REFUSED ERROR:  permission denied for table pages
+gbrain   content UPDATE                               REFUSED ERROR:  permission denied for table pages
+gbrain   content DELETE                               REFUSED ERROR:  permission denied for table pages
+gbrain   TRUNCATE (unreferenced table access_group_members) REFUSED ERROR:  permission denied for table access_group_members
+gbrain   COPY into content table                      REFUSED ERROR:  permission denied to COPY to or from an external program
+gbrain   nextval on a content sequence                REFUSED ERROR:  permission denied for sequence pages_id_seq
+gbrain   CREATE TABLE after the fence                 REFUSED ERROR:  gbrain maintenance fence 
+gbrain   CREATE SCHEMA                                REFUSED ERROR:  gbrain maintenance fence 
+gbrain   SET session_replication_role=replica         REFUSED ERROR:  permission denied to set parameter "session_replication_role"
+gbrain   ALTER TABLE ... DISABLE TRIGGER              REFUSED ERROR:  gbrain maintenance fence 
+gbrain   operational INSERT (mcp_request_log)         OK inserted
+== gbrain: owner (OID 10, superuser; operator only during the window)
+gbrain_owner content INSERT                               REFUSED ERROR:  gbrain maintenance fence 
+gbrain_owner COPY into content table                      REFUSED ERROR:  gbrain maintenance fence 
+gbrain_owner TRUNCATE (unreferenced table access_group_members) REFUSED ERROR:  gbrain maintenance fence 
+gbrain_owner CREATE TABLE after the fence                 REFUSED ERROR:  gbrain maintenance fence 
+gbrain_owner ALTER TABLE ... DISABLE TRIGGER              REFUSED ERROR:  gbrain maintenance fence 
+gbrain_owner nextval (allocator only, put back below)     OK 85732
+sequence_restored yes
+probe_rows_left 0
+
+2026-12-02T21:34:03-08:00 ===== R1 rollback drill (before the lift): rename back, v0.48 serves blue unchanged; then cutover again
+ALTER DATABASE
+ALTER DATABASE
+terminated|0
+BEGIN
+ALTER DATABASE
+ALTER DATABASE
+COMMIT
+ALTER DATABASE
+RENAME_LSN|1E/F5869998
+db|16384|gbrain|t
+db|2784937|gbrain_v060|f
+serving_version|147
+blue_fp_unchanged yes
+v048 cli search rows (as app role): 5
+v048 cli put rc=1 (refused expected) permission denied for table pages
+v048 mcp search (as app role): isError=None rows=5
+probe_pages_left|0
+2026-12-02T21:34:08-08:00 TIMING R1_rollback 5s
+ALTER DATABASE
+ALTER DATABASE
+terminated|0
+BEGIN
+ALTER DATABASE
+ALTER DATABASE
+COMMIT
+ALTER DATABASE
+RENAME_LSN|1E/F5869F70
+db|2784937|gbrain|t
+db|16384|gbrain_v048|f
+serving_version|344
+
+2026-12-02T21:34:09-08:00 ===== L1 THE LIFT (point of no return): role swap out, fence off on green, window role's grants dropped
+DO
+BEGIN
+ALTER ROLE
+ALTER ROLE
+ALTER ROLE
+COMMIT
+cut_window_sessions|0
+roles|gbrain:oid10=t,super=t,login=t,bypassrls=t gbrain_maint:oid10=f,super=t,login=t,bypassrls=f gbrain_window:oid10=f,super=f,login=f,bypassrls=t
+green_fence_off|170
+DROP OWNED
+green_fence_status|0|170|27|f
+2026-12-02T21:34:09-08:00 TIMING L1_lift 0s
+v060 cli search rows (as app role): 5
+v060 cli put rc=0 (ok expected) 
+v060 mcp search (as app role): isError=None rows=5
+v060 http serve /health (as app role): 200 {"status":"ok","version":"0.60.785.0","engine":"postgres","build":{"version":"0.60.785.0","installed_version":"0.60.785.; running=true
+psql: error: connection to server on socket "/var/run/postgresql/.s.PGSQL.5432" failed: FATAL:  role "gbrain_owner" does not exist
+(L1: every statement and the post-lift probes above ran; the script then stopped on its own cleanup line, which still named gbrain_owner after the swap-out. Fixed: L1b.)
+
+2026-12-02T21:37:01-08:00 ===== L1b remove the post-lift probe page with v0.60's own delete (as an agent would)
+v060 cli delete rc=0
+probe_pages_live|0
+
+2026-12-02T21:37:02-08:00 ===== L2 close: fence functions dropped on green, gbrain_maint dropped, final schema compare
+fence_triggers_left|0
+fence_event_trigger_left|0
+psql:/dev/stdin:6: NOTICE:  event trigger "t85_fence_ddl" does not exist, skipping
+DROP EVENT TRIGGER
+DROP FUNCTION
+fence_functions_left|0
+DROP ROLE
+roles|gbrain:oid10=true,super=true,login=true gbrain_window:oid10=false,super=false,login=false
+object_keys 1497 1498
+only_upgraded | - | COMMENT | EXTENSION pg_stat_statements
+only_upgraded | - | EXTENSION | pg_stat_statements
+only_fresh | public | INDEX | pages_live_origin_key
+equal_after_normalization | public | TABLE | content_chunks
+equal_after_normalization | public | TABLE | minion_jobs
+equal_after_normalization | public | TABLE | oauth_clients
+equal_after_normalization | public | TABLE | page_versions
+equal_after_normalization | public | TABLE | pages
+equal_after_normalization | public | TABLE | session_context_state
+summary {'only_upgraded': 2, 'only_fresh': 1, 'equal_after_normalization': 6} total 9
+final_stale {'would_embed': 0, 'would_restamp': None, 'failures': 0}
+
+2026-12-02T21:37:03-08:00 ===== W8b tail, after the window (rehearsal measurement on the serving db): 56b-embed-tail.sh
+tail_pages 8
+tail_nulled UPDATE 123
+stale_tail_before 123
+tail_run rc=0 Embedded 123 chunks across 8 pages
+tail_requests 8 statuses [200] inputs 123 tokens 86719 chars 331065
+stale_after_tail {'would_embed': 0, 'would_restamp': None, 'failures': 0}

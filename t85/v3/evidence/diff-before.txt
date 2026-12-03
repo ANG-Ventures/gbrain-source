@@ -1,0 +1,40 @@
+object_keys 1497 1515
+only_upgraded | - | COMMENT | EXTENSION pg_stat_statements
+only_upgraded | - | EXTENSION | pg_stat_statements
+only_upgraded | public | CONSTRAINT | embedding_runs embedding_runs_pkey
+equal_after_normalization | public | FUNCTION | auto_enable_rls()
+equal_after_normalization | public | FUNCTION | bump_page_generation_clock_fn()
+only_upgraded | public | FUNCTION | t85_fence_allowlist()
+only_upgraded | public | FUNCTION | t85_fence_ddl_reject()
+only_upgraded | public | FUNCTION | t85_fence_off()
+only_upgraded | public | FUNCTION | t85_fence_on(text)
+only_upgraded | public | FUNCTION | t85_fence_reject()
+only_upgraded | public | FUNCTION | t85_fence_status()
+only_upgraded | public | FUNCTION | t85_fence_targets()
+equal_after_normalization | public | FUNCTION | update_page_search_vector()
+only_upgraded | public | FUNCTION | zembed_suppress_duplicate_terminal_onset()
+only_fresh | public | INDEX | pages_live_origin_key
+only_upgraded | public | ROW SECURITY | book_pages_backup_20260725_full
+only_upgraded | public | ROW SECURITY | embed_skip_backup_20260725
+only_upgraded | public | ROW SECURITY | embedding_runs
+only_upgraded | public | ROW SECURITY | truncated_book_pages_backup_20260725
+only_upgraded | public | TABLE | book_pages_backup_20260725_full
+equal_after_normalization | public | TABLE | content_chunks
+only_upgraded | public | TABLE | embed_skip_backup_20260725
+only_upgraded | public | TABLE | embedding_runs
+changed_real | public | TABLE | mcp_request_log
+--- 
++++ 
+@@ -9,3 +9,4 @@
+     error_message text,
+-    created_at timestamp with time zone DEFAULT now() NOT NULL
++    created_at timestamp with time zone DEFAULT now() NOT NULL,
++    stage_timing jsonb
+ );
+equal_after_normalization | public | TABLE | minion_jobs
+equal_after_normalization | public | TABLE | oauth_clients
+equal_after_normalization | public | TABLE | page_versions
+equal_after_normalization | public | TABLE | pages
+equal_after_normalization | public | TABLE | session_context_state
+only_upgraded | public | TABLE | truncated_book_pages_backup_20260725
+summary {'only_upgraded': 19, 'equal_after_normalization': 9, 'only_fresh': 1, 'changed_real': 1} total 30

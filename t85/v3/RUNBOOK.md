@@ -92,9 +92,10 @@ THE WINDOW
     PG -d gbrain -v DBNAME=gbrain -f - < $V3/54-window-grants.sql
     PG -d gbrain -c "select t85_fence_on('$CARD')"
     PGM -d postgres -v verb=swap_in -f - < $V3/53-window-role.sql;  PGU=gbrain_owner
-    READBACK: 53 prints roles gbrain:oid10=f,super=f,login=t,bypassrls=t  gbrain_owner:oid10=t,super=t;
-      54 prints window_role_privs|gbrain|73|22|0|9 (select 73, write tables 22, truncate 0, usable sequences 9 on the
-      rehearsal: the live counts may differ by a table, the 0 must not);
+    READBACK: 53 prints roles gbrain:oid10=f,super=f,login=t,bypassrls=t  gbrain_owner:oid10=t,super=t (it refuses
+      to run twice: an existing gbrain_window/gbrain_owner means an earlier window was not closed);
+      54 prints window_role_privs|gbrain|gbrain_window|73|22|0|9 (select 73, write tables 22, truncate 0, usable
+      sequences 9 on the rehearsal: the live counts may differ by a table, the 0 must not);
       PG -d gbrain -c "select * from t85_fence_status()" -> 48|0|22|t (fenced, unfenced 0, allowlisted, DDL fence on);
       the server reconnected as the window role: PG -d postgres -c "select usename, count(*) from pg_stat_activity
       where datname='gbrain' and backend_type='client backend' group by 1" shows gbrain (the window role), not
@@ -109,13 +110,15 @@ THE WINDOW
     READBACK: size > 13 GB (13,435,619,605 B rehearsed); write BLUE_FP in the receipt:
     PG -d gbrain -c "select count(*)||' '||md5(string_agg(source_id||'/'||slug||':'||coalesce(content_hash,''),','
     order by source_id,slug)) from pages where deleted_at is null"   (R1 compares against it)
- 5. Restore green as the owner, without owners or ACLs (OID 10 owns everything, default ACLs = a fresh install's). [W5]
+ 5. Restore green as the owner, without owners or ACLs (OID 10 owns everything, default ACLs = a fresh install's).
+                                                                      [~15-19 min; includes an HNSW build, see 6d]
     PG -d postgres -c "create database gbrain_v060"
     docker exec gbrain-pg pg_restore -j4 -O -x -U gbrain_owner -d gbrain_v060 /var/lib/postgresql/data/t155-blue-fenced.dump
     READBACK: 0 lines "pg_restore: error"; PG -d gbrain_v060 -c "select (select value from config where key='version'),
     count(*), pg_get_userbyid((select datdba from pg_database where datname=current_database())) from pages" =
     147 | blue's count | gbrain_owner; the step-4 fingerprint on gbrain_v060 = BLUE_FP.
- 6. Build green: v0.60's own rebuild (30-green.sh is the rehearsed form). DB=gbrain_v060.            [W6]
+ 6. Build green: v0.60's own rebuild (30-green.sh is the rehearsed form). DB=gbrain_v060.
+                                                              [1,213 s: 6c 336 s, 6e 873 s; the outside read: 2,656 s]
     a. PG -d gbrain_v060 -c "select t85_fence_off()"  (green inherited blue's fence; only green is lifted)
        READBACK: t85_fence_status() -> 0|48|22|f
     b. PG -d gbrain_v060 -c "update config set value='145' where key='version' and value='147' returning value" -> 145
@@ -125,19 +128,27 @@ THE WINDOW
        READBACK: select count(*) from pg_indexes where indexname='idx_chunks_embedding' -> 0
     e. G060 /app/src/cli.ts projections drain --concurrency 8
        READBACK: "N rebuilt, 0 superseded, 0 failed, 0 remaining"
-    f. Vector census (ruling 1: nothing carried). READBACK: select count(embedding) from content_chunks -> 0;
+    f. Vector census (ruling 1: nothing carried). READBACK: select count(embedding) from content_chunks -> 0
+       (rehearsed: 0 of 1,040,319);
        pages sealed = total; select count(*) from page_projection_jobs -> 0.
-    g. G060 /app/src/cli.ts embed --stale --dry-run --json -> would_embed = the RESULT.md population (live may differ
+    g. G060 /app/src/cli.ts embed --stale --dry-run --json -> would_embed = the population (rehearsed 1,034,601; live may differ
        by the window's last imports), failures 0; 41-stale-reconcile.sql: would_embed_expected = would_embed.
- 7. Full re-embed by v0.60's own path (the long step; METERED; the owner's waiver).                 [see RESULT.md]
+ 7. Full re-embed by v0.60's own path (the long step; METERED; the owner's waiver).   [mock 1,010 s; live est. ~1.8 h]
     G060K /app/src/cli.ts embed --stale --max-usd $CAP      (detached, see G060K)
     Stop: docker stop gbrain-t155-embed (SIGTERM; rehearsed). Resume: run the same command again; it embeds only what is
     still stale. A rate-limit wall or the cap stops it with work left: re-run (RESULT.md "Live embed estimate").
+    Expect (RESULT.md "Live embed estimate"): 651.8 M tokens, 58,201 requests, ~$84.73, about 1.8 h at the measured
+    10 requests in flight (range 1.1 h at the key's 10 M TPM limit to ~3.5 h if latency is twice the fitted model).
+    Watch: `docker logs -f gbrain-t155-embed` ([embed.pages] done/total; the total grows as pages are re-counted:
+    trust the chunk count, not the percent). A 429 is retried up to 5 times with ~45-75 s waits, then that page is
+    counted failed and stays stale: the next run takes it. After a stop of an ACTIVE run the next run sat twice with 10
+    idle sessions and no requests for >= 88 s (rehearsed, cause not isolated); if a resumed run shows no progress for
+    3 minutes, docker stop it and start it again (the run after that resumed at once in both drills).
     READBACK: G060 ... embed --stale --dry-run --json -> would_embed 0, failures 0; PG -d gbrain_v060 -c "select
     count(*) filter (where modality='text'), count(embedding), count(*) filter (where embedding is not null and
     model='openai:text-embedding-3-large'), count(embedding_input_hash) from content_chunks" -> with_vector =
     labelled = input_recorded = text chunks minus the embed_skip chunks (5,718 rehearsed).
- 8. Index and statistics (31-green-index.sh).                                                       [W9]
+ 8. Index and statistics (31-green-index.sh).                                         [HNSW 754 s, analyze 22 s]
     PG -d gbrain_v060 -c "set maintenance_work_mem='7GB'" -c "set max_parallel_maintenance_workers=2" -c "create index
       idx_chunks_embedding on content_chunks using hnsw (embedding vector_cosine_ops)"
     READBACK: pg_index indisvalid = t, indisready = t for idx_chunks_embedding; select count(*) from pg_index where not
@@ -153,8 +164,12 @@ THE WINDOW
 10. Ready green for the window role, fence it, read it as the application (nothing serves it yet).
     PG -d gbrain_v060 -v DBNAME=gbrain_v060 -f - < $V3/54-window-grants.sql
     PG -d gbrain_v060 -c "select t85_fence_on('$CARD')"
-    READBACK: t85_fence_status() -> fenced > 0, unfenced 0, ddl t; as the app (step-3 psql line, -d gbrain_v060):
-    "select count(*) from pages" = blue's count; the insert probe -> permission denied.
+    READBACK: 54 prints window_role_privs|gbrain_v060|gbrain|200|27|0|11 (rehearsed); t85_fence_status() ->
+    170|0|27|t (rehearsed); as the app (step-3 psql line, -d gbrain_v060): "select count(*) from pages" = blue's count;
+    the insert probe -> permission denied. (The allowlist carries v0.60's persistence_local_writers: v0.60 `serve`
+    EXITS on its first tool call when it cannot register there, found by the rehearsal; plus sync_notifier_leases,
+    oauth_refresh_rotations, access_read_log. The v0.60 HTTP server as the window role: /health 200, MCP search rows;
+    it logs refused persistence-consumer heartbeats, which is the write path the window closes.)
 
 CUTOVER
 11. Stop blue's server: cd $STACK && ./gbrainctl compose --host studio --allow-prod -- stop server
@@ -202,7 +217,7 @@ POINT OF NO RETURN
     PG -d postgres -c "select now()" -> write LIFT in the receipt
     PGM -d postgres -v verb=swap_out -f - < $V3/53-window-role.sql;  PGU=gbrain
     PG -d gbrain -c "select t85_fence_off()" -c "drop owned by gbrain_window"
-    READBACK: 53 prints gbrain:oid10=t,super=t and gbrain_window:login=f; t85_fence_status() -> 0|48|22|f; the server
+    READBACK: 53 prints gbrain:oid10=t,super=t and gbrain_window:login=f; t85_fence_status() -> 0|170|27|f; the server
     reconnected as OID 10 (pg_stat_activity usename gbrain for postgres.js); curl health ok.
 17. Explicit post-cutover check (nothing is re-armed yet):
     - G060 against gbrain: embed --stale --dry-run --json -> would_embed 0, failures 0

@@ -5,8 +5,9 @@
 # them), then the live command once more against the fixed mock; its log is exactly those chunks. Prints no slug.
 . "$(dirname "$0")/lib.sh"
 G=${1:-gbrain_v060}; L=$D/logs/embed
-export AS=gbrain_owner; embed_home
-grep -v 'First error' "$L/run-FULL.err" | sed -nE 's/^[[:space:]]*(.+): \[embed\(openai:text-embedding-3-large\)\] Internal Server Error$/\1/p' | sort -u >"$D/sec/tail-slugs"
+export AS=${AS:-gbrain_owner}; embed_home
+# a failure line reads "<two words> <slug>: [embed(openai:...)] Internal Server Error": take the token before the colon
+grep -v 'First error' "$L/run-FULL.err" | sed -nE 's/^.* ([^ ]+): \[embed\(openai:text-embedding-3-large\)\] Internal Server Error.*$/\1/p' | sort -u >"$D/sec/tail-slugs"
 echo "tail_pages $(wc -l <"$D/sec/tail-slugs")"
 qo "$G" -v slugs="$(paste -sd'|' "$D/sec/tail-slugs")" -f /dev/stdin <<<"update content_chunks c set embedding = null from pages p where p.id = c.page_id and p.slug = any(string_to_array(:'slugs', '|')) and c.embedding is not null" | sed 's/^/tail_nulled /'
 app "$G" src/cli.ts embed --stale --dry-run --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print("stale_tail_before", d.get("would_embed"))'

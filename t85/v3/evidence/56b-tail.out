@@ -1,0 +1,9 @@
+tail_pages 8
+tail_nulled UPDATE 0
+stale_tail_before 0
+tail_run rc=0 Embedded 0 chunks (0 stale found)
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import json,sys; R=[json.loads(l) for l in open(sys.argv[1])]; print("tail_requests", len(R), "statuses", sorted({r["status"] for r in R}), "inputs", sum(r["n"] for r in R), "tokens", sum(r["tokens"] for r in R), "chars", sum(r["chars"] for r in R))
+                                               ~~~~^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/srv/ci/scratch/t_155ff341/logs/embed/tail.jsonl'

@@ -1,0 +1,10 @@
+fence_off_for_run 174
+stale_before 815
+t+10s answered=50 run_cpu=10.79% sessions=active/DataFileReadx1 idle/ClientReadx8 idle in transaction/ClientReadx1
+t+21s answered=119 run_cpu=4.25% sessions=active/DataFileReadx1 active/-x1 idle/ClientReadx8
+t+32s answered=189 run_cpu=2.34% sessions=
+run_Z rc=0 secs=34
+Embedded 815 chunks across 192 pages
+stale_after 0
+fence_on_again 174
+fence_status 174|0|23|t

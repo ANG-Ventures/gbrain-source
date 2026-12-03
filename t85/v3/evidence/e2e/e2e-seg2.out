@@ -1,0 +1,53 @@
+
+2026-12-02T19:49:57-08:00 ===== W4 authoritative snapshot of fenced blue (pg_dump -Fc -Z1 as gbrain_owner)
+snapshot_bytes 13435619605
+snapshot_lsn|5/2F0F5A90
+2026-12-02T19:53:22-08:00 TIMING W4_snapshot 205s
+
+2026-12-02T19:53:22-08:00 ===== W5 restore the snapshot as green (gbrain_v060) as gbrain_owner, -O -x
+NOTICE:  database "gbrain_v060" does not exist, skipping
+DROP DATABASE
+CREATE DATABASE
+restore_errors 0
+restore-green.log mtime 2026-12-02T19:53:22-08:00 (W5 ended here: the script stopped at the next line, a grep with no match under pipefail; fixed, readbacks rerun as W5r)
+
+2026-12-02T20:15:26-08:00 ===== W5r green restore readbacks
+green_restored|147|50960|1029117|gbrain_owner
+green_owners|gbrain_owner|362
+green_fp_equals_blue yes
+
+2026-12-02T20:15:27-08:00 ===== W6 build green: v0.60's own rebuild (30-green.sh)
+2026-12-02T20:15:27-08:00 PHASE 6a fence off on green (green inherited blue's fence through the snapshot)
+green_fence_off|48
+green_fence_status|0|48|22|f
+2026-12-02T20:15:27-08:00 TIMING 6a_fence_off 0s
+2026-12-02T20:15:27-08:00 PHASE 6b version 147 -> 145
+2026-12-02T20:15:27-08:00 TIMING 6b_version_reset 0s
+2026-12-02T20:15:27-08:00 PHASE 6c apply-migrations (v0.60, as gbrain_owner)
+2026-12-02T20:21:03-08:00 TIMING 6c_migrate 336s
+6c_version_after|344
+pages_live_origin_key
+pages_live_origin_key deferred: source default has 29 duplicate-origin group(s)
+6c_action_required_lines 1
+2026-12-02T20:21:03-08:00 PHASE 6d drop the HNSW index (rebuilt once after the embed: every vector write below is non-HOT)
+DROP INDEX
+6d_hnsw_present|0
+2026-12-02T20:21:03-08:00 TIMING 6d_drop_hnsw 0s
+2026-12-02T20:21:03-08:00 PHASE 6e projections drain (v0.60's own rebuild)
+2026-12-02T20:35:36-08:00 TIMING 6e_drain 873s
+projections drain: 50960 rebuilt, 0 superseded, 0 failed, 0 remaining. The projection backlog is empty.
+images: 0 sealed (0 with a visual vector, 0 text-only). Projection statistics were refreshed.
+remaining: 0 queued text, 0 sealable image(s) (0 with a visual vector), 0 to reimport, 0 protected, 0 archived, 0 last failed.
+2026-12-02T20:35:36-08:00 PHASE 6f vector census after the rebuild (ruling 1: no vector may survive; the embed writes every one)
+6f_chunks|1040319|0|1040319
+6f_by_label|openai:text-embedding-3-large|1040319|0
+6f_pages|50960|50960
+6f_queue|0
+2026-12-02T20:35:37-08:00 TIMING 6f_census 1s
+2026-12-02T20:35:37-08:00 PHASE 6g stale dry-run: what the full re-embed will embed
+6g_stale_dry_run {'would_embed': 1034601, 'would_restamp': 0, 'embedded': 0, 'skipped': 0, 'failures': 0, 'total_chunks': 1034601, 'pages_processed': 0}
+vectorless_text_chunks|1040319|5718|0|1034601
+carried_on_skip_or_held_pages|0
+page_signatures|0|50960|50960
+2026-12-02T20:35:40-08:00 TIMING 6g_stale 3s
+2026-12-02T20:35:40-08:00 TIMING green_build_total 1213s

@@ -1,0 +1,97 @@
+(W11 first attempt: 54 named gbrain_window, but inside the window that role holds the name gbrain; 54 now resolves the window role by attributes. Nothing was granted or fenced on green by that attempt.)
+2026-12-02T21:25:08-08:00 ===== W8b tail (rehearsal measurement): 56b-embed-tail.sh
+tail_pages 8
+tail_nulled UPDATE 0
+stale_tail_before 0
+tail_run rc=0 Embedded 0 chunks (0 stale found)
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import json,sys; R=[json.loads(l) for l in open(sys.argv[1])]; print("tail_requests", len(R), "statuses", sorted({r["status"] for r in R}), "inputs", sum(r["n"] for r in R), "tokens", sum(r["tokens"] for r in R), "chars", sum(r["chars"] for r in R))
+                                               ~~~~^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/srv/ci/scratch/t_155ff341/logs/embed/tail.jsonl'
+2026-12-02T21:25:14-08:00 ===== W8c stop/resume re-drill with sampling: 56c-stop-resume-diag.sh
+nulled UPDATE 1511
+stale_before 1511
+run_X stopped rc=143 requests=109 stale=815
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+10s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+20s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+30s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+40s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+50s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+60s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+70s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+80s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+90s answered= sessions=idle/ClientReadx10
+run_Y stopped rc=143 stale=815
+
+2026-12-02T21:27:18-08:00 ===== W11 green ready for the window role: grants, fence on
+psql:/dev/stdin:30: NOTICE:  window grants to gbrain: 23 allowlisted tables writable, 10 of their sequences usable
+DO
+window_role_privs|gbrain_v060|gbrain|200|23|0|10
+green_fence_on|174
+green_fence_status|174|0|23|t
+
+2026-12-02T21:27:18-08:00 ===== W12 pre-cutover acceptance on green, as the application role (read only)
+v060 cli search rows (as app role): 5
+v060 cli put rc=1 (refused expected) permission denied for table persistence_local_writers
+Traceback (most recent call last):
+  File "<stdin>", line 11, in <module>
+BrokenPipeError: [Errno 32] Broken pipe
+Exception ignored while finalizing file <_io.TextIOWrapper name=4 encoding='UTF-8'>:
+BrokenPipeError: [Errno 32] Broken pipe
+
+2026-12-02T21:30:29-08:00 ===== W8d resume after the 56c stall (56d-resume-after-stall.sh; green fence lifted for the run and put back)
+fence_off_for_run 174
+stale_before 815
+t+10s answered=50 run_cpu=10.79% sessions=active/DataFileReadx1 idle/ClientReadx8 idle in transaction/ClientReadx1
+t+21s answered=119 run_cpu=4.25% sessions=active/DataFileReadx1 active/-x1 idle/ClientReadx8
+t+32s answered=189 run_cpu=2.34% sessions=
+run_Z rc=0 secs=34
+Embedded 815 chunks across 192 pages
+stale_after 0
+fence_on_again 174
+fence_status 174|0|23|t
+2026-12-02T21:31:08-08:00 ===== W12 fix: allowlist persistence_local_writers + sync_notifier_leases on green (50b-refence.sh)
+fence_off 174
+fence_functions_reloaded yes
+psql:/dev/stdin:30: NOTICE:  window grants to gbrain: 25 allowlisted tables writable, 10 of their sequences usable
+window_role_privs|gbrain_v060|gbrain|200|25|0|10
+fence_on 172
+fence_status 172|0|25|t
+2026-12-02T21:31:09-08:00 ===== W12 again
+v060 cli search rows (as app role): 5
+v060 cli put rc=1 (refused expected) permission denied for table persistence_brain
+v060 mcp search (as app role): isError=None rows=5
+probe_pages_left|0
+2026-12-02T21:32:50-08:00 ===== W12 again + the HTTP server probe
+v060 cli search rows (as app role): 5
+v060 cli put rc=1 (refused expected) permission denied for table persistence_brain
+v060 mcp search (as app role): isError=None rows=5
+v060 http serve /health (as app role): 200 {"status":"ok","version":"0.60.785.0","engine":"postgres","build":{"version":"0.60.785.0","installed_version":"0.60.785.; running=true
+Token sweep failed (non-blocking): permission denied for table oauth_refresh_rotations
+[persistence] phase=consumer_heartbeat reason=renewal_failed message="permission denied for table persistence_consumers"; this process keeps consuming; other co
+[persistence] phase=expired_claims reason=42501 message="permission denied for table persistence_requests" first_conn_ms=0 loop_lag_ms=0; unfinished work remain
+probe_pages_left|0
+2026-12-02T21:33:36-08:00 ===== W12 fix 2: allowlist oauth_refresh_rotations + access_read_log (the HTTP probe logged the token sweep refused), 50b on green
+fence_off 172
+fence_functions_reloaded yes
+psql:/dev/stdin:30: NOTICE:  window grants to gbrain: 27 allowlisted tables writable, 11 of their sequences usable
+window_role_privs|gbrain_v060|gbrain|200|27|0|11
+fence_on 170
+fence_status 170|0|27|t
+v060 cli search rows (as app role): 5
+v060 cli put rc=1 (refused expected) permission denied for table persistence_brain
+v060 mcp search (as app role): isError=None rows=5
+v060 http serve /health (as app role): 200 {"status":"ok","version":"0.60.785.0","engine":"postgres","build":{"version":"0.60.785.0","installed_version":"0.60.785.; running=true
+[persistence] phase=consumer_heartbeat reason=renewal_failed message="permission denied for table persistence_consumers"; this process keeps consuming; other co
+[persistence] phase=expired_claims reason=42501 message="permission denied for table persistence_requests" first_conn_ms=0 loop_lag_ms=0; unfinished work remain
+probe_pages_left|0

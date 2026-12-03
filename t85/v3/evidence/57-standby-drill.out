@@ -1,0 +1,22 @@
+standby_in_recovery t
+primary_sees walreceiver streaming
+ALTER DATABASE
+ALTER DATABASE
+terminated|0
+BEGIN
+ALTER DATABASE
+ALTER DATABASE
+COMMIT
+ALTER DATABASE
+RENAME_LSN|0/30009A0
+db|16385|gbrain|t
+db|16384|gbrain_v048|f
+serving_version|344
+standby_replay_past_rename t|0/30009A0|0/30009A0
+primary_db_oids gbrain=16385,gbrain_v048=16384
+standby_db_oids gbrain=16385,gbrain_v048=16384
+oids_match yes
+standby_serves_green 344 (344 = green)
+standby_still_in_recovery t
+paused_standby_past_second_rename f (f expected: the check catches a lagging standby)
+drill_cleanup containers_left 0

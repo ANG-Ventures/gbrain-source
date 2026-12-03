@@ -1,0 +1,92 @@
+[gbrain notice release_channel] This install now follows the stable channel: weekly releases promoted after testing. To get every release instead, run: gbrain config set self_upgrade.channel alpha
+  Embedding: openai:text-embedding-3-large (1536d)
+Connecting to database...
+pgvector extension not found. Attempting to create...
+pgvector extension created successfully.
+Running schema migration...
+  Setting up brain schema (v344)...
+  339 migration(s) applied
+  Reranker: disabled (no VOYAGE_API_KEY — enable later: export VOYAGE_API_KEY=… && gbrain config set search.reranker.enabled true)
+[init] Migrations: 14 recorded as not needed on a new brain; 5 setup migration(s) pending (0.11.0, 0.14.0, 0.22.4, 0.28.0, 0.53.0). Finish setup: gbrain apply-migrations --yes --no-autopilot-install
+Config saved to ~/.gbrain/config.json
+[init] Content: db_only (db_only; action_required). Memory remains available. Select a host canonical root and validate a full export/import round trip before shared publication.
+[init] Using schema pack: gbrain-base-v2 (override with --schema-pack <name>)
+
+═══════════════════════════════════════════════════════════════
+[gbrain] search mode tentatively set to: conservative
+[gbrain] Reason: No chat key (Anthropic/OpenAI/Google) and no ready reranker — conservative keeps a tight 4K budget; balanced's reranker could not run.
+═══════════════════════════════════════════════════════════════
+
+[AGENT]
+why: Search mode conservative is in effect, auto-selected from the Reason line. Tell the operator the mode in effect and this matrix in the reply that reports the install; nothing waits on an answer (INSTALL_FOR_AGENTS.md Step 3.5).
+next: If the operator picks another mode, run `gbrain config set search.mode <conservative|balanced|tokenmax>`.
+verify: gbrain search modes
+[/AGENT]
+
+Estimated downstream input cost of the retrieved payload @ 10K queries/mo:
+
+                   Haiku 5.5     Sonnet 5.5    Opus 5.5
+                   ($0.10/M in)  ($2/M in)     ($4/M in)
+   conservative    $4/mo         $80/mo        $160/mo
+   balanced        $10/mo        $200/mo       $400/mo
+   tokenmax        $20/mo        $400/mo       $800/mo
+
+   Assumed payload per query: conservative 4K, balanced 10K, tokenmax 20K tokens.
+   Scales linearly: x10 for 100K queries/mo, /10 for 1K. 200x corner-to-corner spread.
+   Embedding, reranking and query expansion are separate provider charges.
+   `gbrain query` does not expand by default in any mode; --expand forces it and --no-expand skips it. `gbrain config set search.expansion true` turns the default on for the brain in any mode (false turns it off; an explicit --expand or --no-expand still wins). `gbrain search` never expands. An expansion is one call to the configured chat model, a separate provider charge; keyless brains never expand.
+
+To change later: gbrain config set search.mode <mode>
+To see what is running: gbrain search modes
+
+
+Brain ready. 0 pages. Engine: Postgres (Supabase).
+
+--- GBrain Mod Status ---
+Skills: 76 loaded (router: skills/RESOLVER.md)
+GStack: not found (coding skills — see github.com/garrytan/gstack)
+Retrieval reflex: on by default. More: `gbrain integrations` (policy skill), skills/soul-audit (identity).
+
+[AGENT]
+why: [harness_wiring] gbrain is not connected to an agent here, and this step is not a command the agent runs by itself; say so in the reply that reports the install, without waiting on it. Which agent app should get gbrain memory? The install guide has a one-line command for each. For Claude Code or Codex, run `gbrain setup claude-code` or `gbrain setup codex` (it registers serve behind gbrain's launcher, so the session directory's bunfig.toml and .env never load). For any other host, register `<absolute path to gbrain> serve --surface starter --advertise verbs` as a stdio MCP server in your agent host; the install section lists the exact command per harness (Claude Code, Codex, Grok Build, opencode, OpenClaw).
+consent: persistent_install
+actor: user
+next: report
+[/AGENT]
+[AGENT]
+why: [first_run_decisions] The brain is ready and these first-run settings are in effect as listed; none blocks memory. Relay them once, in the reply that reports the install, as the current settings and how to change them; do not hold the install open or end it waiting on an answer. When the user picks an option, run its command. Nothing paid turns on from these settings without a key the user supplied.
+1. Which search mode should this brain use? Estimated downstream input cost of the retrieved payload at 10K queries/month (Haiku 5.5 / Sonnet 5.5 / Opus 5.5): conservative $4 / $80 / $160, balanced $10 / $200 / $400, tokenmax $20 / $400 / $800 per month. (id: search_mode)
+   - conservative: conservative (applied) (run: gbrain config set search.mode conservative)
+   - balanced: balanced (run: gbrain config set search.mode balanced)
+   - tokenmax: tokenmax (run: gbrain config set search.mode tokenmax)
+   default: conservative — No chat key (Anthropic/OpenAI/Google) and no ready reranker — conservative keeps a tight 4K budget; balanced's reranker could not run.
+2. Should agents save important facts the user states (preferences, decisions, commitments) automatically, with provenance? Saved facts are readable by agents connected to this brain; transient facts expire. Off any time with `gbrain config set memory.auto_writeback off`. (id: writeback)
+   - salient: Save durable facts the user states directly (recommended) (run: gbrain config set memory.auto_writeback salient)
+   - all: Every direct factual statement (more low-value facts, more extraction spend) (run: gbrain config set memory.auto_writeback all)
+   - off: Save only what the user explicitly asks to remember (records the answer) (run: gbrain config set memory.auto_writeback off)
+   default: off — In effect now: agents save only what the user asks them to remember. salient is recommended for a personal brain; it is opt-in, so it turns on only when the user picks it.
+3. Upkeep: free upkeep runs on its own while your agent's gbrain session is open. Nothing is deleted or paid for without you. Turn off: gbrain config set maintenance.auto false. Optional schedule: gbrain maintain --schedule. (id: upkeep)
+   - on: Keep free upkeep on (in effect now)
+   - off: Turn free upkeep off (run: gbrain config set maintenance.auto false)
+   default: on — In effect now: the agent's gbrain serve runs the free upkeep tier while idle; nothing needs an answer.
+4. Conversation archive: on. gbrain keeps one redacted page per conversation per day from your agent sessions (Claude Code, Codex, OpenClaw, Hermes, Grok) in the conversations source, written by the maintenance pass. Without an embedding key nothing leaves this machine. Turn off: gbrain transcripts archive off. (id: conversation_archive)
+   - on: Keep the conversation archive on (in effect now)
+   - off: Turn the conversation archive off (run: gbrain transcripts archive off)
+   default: on — In effect now: on by default on a personal brain; nothing needs an answer.
+[SHOW USER]
+gbrain is installed. In effect: search mode conservative; agents save only what you ask them to remember, until you turn on automatic saving (salient is recommended: durable facts you state, saved with provenance). Upkeep: free upkeep runs on its own while your agent's gbrain session is open. Nothing is deleted or paid for without you. Turn off: gbrain config set maintenance.auto false. Optional schedule: gbrain maintain --schedule. Conversation archive: on. gbrain keeps one redacted page per conversation per day from your agent sessions (Claude Code, Codex, OpenClaw, Hermes, Grok) in the conversations source, written by the maintenance pass. Without an embedding key nothing leaves this machine. Turn off: gbrain transcripts archive off. Estimated downstream input cost of the retrieved payload at 10K queries/month (Haiku 5.5 / Sonnet 5.5 / Opus 5.5): conservative $4 / $80 / $160, balanced $10 / $200 / $400, tokenmax $20 / $400 / $800 per month. Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.
+[/SHOW USER]
+[/AGENT]
+
+→ Do this next — give your agent memory (copy these two commands):
+  (register gbrain with your agent app first: install gbrain globally so the registration can use its absolute path, then follow docs/protocol/MEMORY_VERBS_v1.md)
+  gbrain remember "gbrain install check" --provenance install-check
+  gbrain recall --query "gbrain install check"
+Then ask your agent in a NEW session to recall "gbrain install check" — it remembers. Ask it to forget that fact afterwards.
+
+Note: memories agents save are readable by every agent connected to
+this brain; use visibility:"private" for local-only facts.
+Other harnesses (Codex, OpenClaw): docs/protocol/MEMORY_VERBS_v1.md
+If `claude` is not found: install Claude Code first, or use the per-harness blocks in that doc.
+
+More: bulk-load notes `gbrain import <dir>` · health `gbrain doctor`

@@ -1,0 +1,22 @@
+nulled UPDATE 1511
+stale_before 1511
+run_X stopped rc=143 requests=109 stale=815
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+10s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+20s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+30s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+40s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+50s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+60s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+70s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+80s answered= sessions=idle/ClientReadx10
+v3/56c-stop-resume-diag.sh: line 24: /srv/ci/scratch/t_155ff341/logs/embed/diagY.jsonl: No such file or directory
+t+90s answered= sessions=idle/ClientReadx10
+run_Y stopped rc=143 stale=815

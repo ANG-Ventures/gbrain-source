@@ -1,0 +1,124 @@
+
+2026-12-02T20:39:17-08:00 ===== W8 the full re-embed, v0.60's own path, mock endpoint (56-embed-full.sh)
+2026-12-02T20:39:17-08:00 PHASE embed: before
+vectors_before 192
+stale_before {'would_embed': 1034409, 'would_restamp': 0, 'failures': 0}
+2026-12-02T20:39:19-08:00 PHASE embed FULL: the live command, uninterrupted, whole population
+run_FULL rc=1 secs=1007 vectors_now=1034478
+[embed.pages] 1033662/1135168 (91%)
+[embed.pages] 1034350/1135168 (91%) done
+[embed] 123 chunk(s) failed to embed. First error: <slug>: [embed(openai:text-embedding-3-large)] Internal Server Error
+Embedded 1034227 chunks across 50918 pages
+requests 58176 ok 58176 429 0 inputs_ok 1034227 tokens_ok 651550394 chars_ok 2654481150 max_inputs_per_req 100 max_tokens_per_req 158261 max_tokens_per_input 2038 max_inflight 1 models ['text-embedding-3-large'] dims ['1536']
+2026-12-02T20:56:09-08:00 TIMING embed_full 1010s
+after_full|1040319|1034478|1034478|1034478|0
+stale_after_full {'would_embed': 123, 'would_restamp': 0, 'failures': 0}
+2026-12-02T20:56:20-08:00 PHASE drill: null the vectors of 1000 pages again (rehearsal only), so the stop/resume runs have work
+drill_nulled_chunks 8363
+stale_drill_before {'would_embed': 8485, 'would_restamp': 0, 'failures': 0}
+2026-12-02T20:56:25-08:00 PHASE drill run A: rate-limit wall (mock 429 after 40 requests)
+run_A rc=143 secs=340 vectors_now=1026319
+  [embed-retry] attempt 1/5, waiting 53985ms...
+  [embed-retry] attempt 2/5, waiting 50748ms...
+[embed.pages] 249/8485 (2%) aborted (SIGTERM)
+requests 111 ok 40 429 71 inputs_ok 203 tokens_ok 113019 chars_ok 473442 max_inputs_per_req 49 max_tokens_per_req 25844 max_tokens_per_input 1187 max_inflight 1 models ['text-embedding-3-large'] dims ['1536']
+stale_after_A {'would_embed': 8282, 'would_restamp': 0, 'failures': 0}
+2026-12-02T21:02:09-08:00 PHASE drill run B: operator stop (SIGTERM after 90s)
+run_B rc=143 secs=91 vectors_now=1026365
+[embed.pages] start
+[embed.pages] 46/8282 (0%) aborted (SIGTERM)
+requests 10 ok 10 429 0 inputs_ok 46 tokens_ok 24159 chars_ok 90478 max_inputs_per_req 11 max_tokens_per_req 6243 max_tokens_per_input 1041 max_inflight 10 models ['text-embedding-3-large'] dims ['1536']
+stale_after_B {'would_embed': 8236, 'would_restamp': 0, 'failures': 0}
+2026-12-02T21:03:42-08:00 PHASE drill run C: resume to completion
+run_C rc=0 secs=160 vectors_now=1034601
+[embed.pages] 8137/8236 (98%)
+[embed.pages] 8236/8236 (100%)
+[embed.pages] 8236/8236 (100%) done
+Embedded 8236 chunks across 958 pages
+requests 966 ok 966 429 0 inputs_ok 8236 tokens_ok 3427910 chars_ok 13110881 max_inputs_per_req 100 max_tokens_per_req 66863 max_tokens_per_input 1578 max_inflight 10 models ['text-embedding-3-large'] dims ['1536']
+stale_after_C {'would_embed': 0, 'would_restamp': None, 'failures': 0}
+after_drill|1040319|1034601
+
+2026-12-02T21:07:51-08:00 ===== W8b tail: exact tokens of the 123 chunks the first full run's mock refused (56b-embed-tail.sh)
+tail_pages 9
+tail_nulled UPDATE 0
+stale_tail_before 0
+tail_run rc=0 Embedded 0 chunks (0 stale found)
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import json,sys; R=[json.loads(l) for l in open(sys.argv[1])]; print("tail_requests", len(R), "statuses", sorted({r["status"] for r in R}), "inputs", sum(r["n"] for r in R), "tokens", sum(r["tokens"] for r in R), "chars", sum(r["chars"] for r in R))
+                                               ~~~~^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/srv/ci/scratch/t_155ff341/logs/embed/tail.jsonl'
+
+2026-12-02T21:07:56-08:00 ===== W9 HNSW + analyze + readbacks (31-green-index.sh)
+2026-12-02T21:07:56-08:00 PHASE 8a HNSW build (maintenance_work_mem 7GB, 2 parallel workers: the live settings for this one statement)
+SET
+SET
+CREATE INDEX
+2026-12-02T21:20:30-08:00 TIMING 8a_hnsw 754s
+8a_index|idx_chunks_embedding|t|t|7828 MB
+2026-12-02T21:20:30-08:00 PHASE 8b vacuum analyze
+VACUUM
+VACUUM
+2026-12-02T21:20:52-08:00 TIMING 8b_analyze 22s
+8b_stats|content_chunks|1045271|0|t|t
+8b_stats|pages|50960|0|t|t
+8b_invalid_indexes|0
+
+2026-12-02T21:20:52-08:00 ===== W10 schema: drop fork artifacts, compare with a fresh v0.60 init (incl. owners and ACLs)
+object_keys 1497 1515
+only_upgraded | - | COMMENT | EXTENSION pg_stat_statements
+only_upgraded | - | EXTENSION | pg_stat_statements
+only_upgraded | public | CONSTRAINT | embedding_runs embedding_runs_pkey
+equal_after_normalization | public | FUNCTION | auto_enable_rls()
+equal_after_normalization | public | FUNCTION | bump_page_generation_clock_fn()
+only_upgraded | public | FUNCTION | t85_fence_allowlist()
+only_upgraded | public | FUNCTION | t85_fence_ddl_reject()
+only_upgraded | public | FUNCTION | t85_fence_off()
+only_upgraded | public | FUNCTION | t85_fence_on(text)
+only_upgraded | public | FUNCTION | t85_fence_reject()
+only_upgraded | public | FUNCTION | t85_fence_status()
+only_upgraded | public | FUNCTION | t85_fence_targets()
+equal_after_normalization | public | FUNCTION | update_page_search_vector()
+only_upgraded | public | FUNCTION | zembed_suppress_duplicate_terminal_onset()
+only_fresh | public | INDEX | pages_live_origin_key
+only_upgraded | public | ROW SECURITY | book_pages_backup_20260725_full
+only_upgraded | public | ROW SECURITY | embed_skip_backup_20260725
+only_upgraded | public | ROW SECURITY | embedding_runs
+only_upgraded | public | ROW SECURITY | truncated_book_pages_backup_20260725
+only_upgraded | public | TABLE | book_pages_backup_20260725_full
+equal_after_normalization | public | TABLE | content_chunks
+only_upgraded | public | TABLE | embed_skip_backup_20260725
+only_upgraded | public | TABLE | embedding_runs
+changed_real | public | TABLE | mcp_request_log
+equal_after_normalization | public | TABLE | minion_jobs
+equal_after_normalization | public | TABLE | oauth_clients
+equal_after_normalization | public | TABLE | page_versions
+equal_after_normalization | public | TABLE | pages
+equal_after_normalization | public | TABLE | session_context_state
+only_upgraded | public | TABLE | truncated_book_pages_backup_20260725
+summary {'only_upgraded': 19, 'equal_after_normalization': 9, 'only_fresh': 1, 'changed_real': 1} total 30
+object_keys 1497 1505
+only_upgraded | - | COMMENT | EXTENSION pg_stat_statements
+only_upgraded | - | EXTENSION | pg_stat_statements
+only_upgraded | public | FUNCTION | t85_fence_allowlist()
+only_upgraded | public | FUNCTION | t85_fence_ddl_reject()
+only_upgraded | public | FUNCTION | t85_fence_off()
+only_upgraded | public | FUNCTION | t85_fence_on(text)
+only_upgraded | public | FUNCTION | t85_fence_reject()
+only_upgraded | public | FUNCTION | t85_fence_status()
+only_upgraded | public | FUNCTION | t85_fence_targets()
+only_fresh | public | INDEX | pages_live_origin_key
+equal_after_normalization | public | TABLE | content_chunks
+equal_after_normalization | public | TABLE | minion_jobs
+equal_after_normalization | public | TABLE | oauth_clients
+equal_after_normalization | public | TABLE | page_versions
+equal_after_normalization | public | TABLE | pages
+equal_after_normalization | public | TABLE | session_context_state
+summary {'only_upgraded': 9, 'only_fresh': 1, 'equal_after_normalization': 6} total 16
+acl_lines fresh 347 green 347 only_fresh 0 only_green 0
+owner_roles fresh     347 OWNER TO gbrain_owner  green     347 OWNER TO gbrain_owner 
+2026-12-02T21:20:53-08:00 TIMING W10_schema 1s
+
+2026-12-02T21:20:53-08:00 ===== W11 green ready for the window role: grants, fence on
+psql:/dev/stdin:7: ERROR:  role "gbrain_window" does not exist

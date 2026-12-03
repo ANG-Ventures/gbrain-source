@@ -7,7 +7,7 @@
 V3=$(dirname "$0"); E=$D/e2e; mkdir -p "$E"
 step() { printf '\n%s ===== %s\n' "$(date -Is)" "$*"; }
 fp() { "$@" -c "select count(*)||' '||md5(string_agg(source_id||'/'||slug||':'||coalesce(content_hash,''), ',' order by source_id, slug)) from pages where deleted_at is null"; }
-ALL="P1 P2 W1 W2 W3 W3b W3c W4 W5 W5r W6 W7 W8 W9 W10 W11 W12 C1 C2 C3 R1 L1 L2"
+ALL="P1 P2 W1 W2 W3 W3b W3c W4 W5 W5r W6 W7 W8 W9 W10 W11 W12 C1 C2 C3 R1 L1 L1b L2"
 for s in ${STEPS:-$ALL}; do case $s in
 P1) step "P1 pre-window reference: a fresh v0.60 init (database fresh), for the schema compare"
     OWNER=gbrain AS=gbrain bash "$V3/70-fresh.sh" ;;
@@ -80,8 +80,11 @@ L1) step "L1 THE LIFT (point of no return): role swap out, fence off on green, w
     qm postgres -v verb=swap_out -f /dev/stdin <"$V3/53-window-role.sql"
     OWNER=gbrain qo gbrain -c "select 'green_fence_off', t85_fence_off()" -c "drop owned by gbrain_window" -c "select 'green_fence_status', * from t85_fence_status()"
     t1 L1_lift
-    bash "$V3/59-build-probes.sh" gbrain 060 ok
-    OWNER=gbrain qo gbrain -c "delete from pages where slug like 't85-probe/%'" -c "select 'probe_pages_left', count(*) from pages where slug like 't85-probe/%'" ;;
+    OWNER=gbrain bash "$V3/59-build-probes.sh" gbrain 060 ok ;;
+L1b) step "L1b remove the post-lift probe page with v0.60's own delete (as an agent would)"
+    rc=0; AS=gbrain app gbrain src/cli.ts delete --force t85-probe/v060-put >/dev/null 2>&1 || rc=$?
+    echo "v060 cli delete rc=$rc"
+    OWNER=gbrain qo gbrain -c "select 'probe_pages_live', count(*) from pages where slug like 't85-probe/%' and deleted_at is null" ;;
 L2) step "L2 close: fence functions dropped on green, gbrain_maint dropped, final schema compare"
     OWNER=gbrain qo gbrain -f /dev/stdin <"$V3/74-fence-drop.sql"
     OWNER=gbrain qo postgres -c "drop role gbrain_maint" -c "select 'roles', string_agg(rolname||':oid10='||(oid=10)||',super='||rolsuper||',login='||rolcanlogin, ' ' order by rolname) from pg_roles where rolname like 'gbrain%'"
