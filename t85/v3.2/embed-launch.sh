@@ -4,7 +4,9 @@
 #   embed-launch.sh start    settle earlier runs, refuse unless the single authorization has >= $1 left, preflight
 #                            (keyless), then start ONE detached run: embed --stale --catch-up --max-usd <what is left>
 #   embed-launch.sh wait     follow the running container to its end, then settle it
-#   embed-launch.sh settle   settle every finished run (idempotent): its spend goes into the ledger
+#   embed-launch.sh settle   settle every finished run (idempotent): its spend goes into the ledger. meta.json is
+#                            written BEFORE the container starts (id filled in after); a run dir with meta.json or
+#                            an audit directory is charged; one with neither refuses `start` (never skipped)
 #   embed-launch.sh status   the ledger: per run charged $, total, what is left of the authorization
 #
 # The authorization: CAP (default 100, the owner's single $100, Discord 1577959777290555423) across EVERY run and
@@ -64,21 +66,30 @@ print(f"{t:.6f}")
 PY
 }
 
-settle_one() {  # settle_one <run dir>
+settle_one() {  # settle_one <run dir>: 0 settled, 2 still running, 4 cannot be accounted for
   local rd=$1 cid rc
   [ -e "$rd/settled.json" ] && return 0
-  cid=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["container_id"])' "$rd/meta.json")
-  if docker inspect "$cid" >/dev/null 2>&1; then
+  # meta.json is written BEFORE the container starts; its id is filled in after. A run dir with an audit directory is
+  # a run that may have spent: charged from its audit, with or without meta.json or a container id. Neither: refuse.
+  if [ -e "$rd/meta.json" ]; then
+    cid=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("container_id") or "")' "$rd/meta.json") \
+      || { say "settle: $(basename "$rd") has an unreadable meta.json"; return 4; }
+  elif [ -d "$rd/audit" ]; then cid=""
+  else say "settle: cannot account for run dir $(basename "$rd") (no meta.json, no audit directory)"; return 4; fi
+  # no id recorded (the launcher died between the start and the id write): find the container by its run label
+  [ -n "$cid" ] || cid=$(docker ps -aq --no-trunc --filter "label=t85.embed.run=$(basename "$rd")" | head -1)
+  if [ -n "$cid" ] && docker inspect "$cid" >/dev/null 2>&1; then
     [ "$(docker inspect "$cid" --format '{{.State.Running}}')" = true ] && { say "settle: $(basename "$rd") still running"; return 2; }
     rc=$(docker inspect "$cid" --format '{{.State.ExitCode}}')
     docker logs "$cid" >"$rd/container.log" 2>&1 || true
   else
     rc=gone   # the container was removed by hand: its audit dir is still the record of what it spent
   fi
-  python3 - "$rd" "$rc" "$LEDGER" <<'PY'
+  python3 - "$rd" "$rc" "$LEDGER" "$cid" <<'PY'
 import json, os, sys, glob, time
-rd, rc, ledger = sys.argv[1], sys.argv[2], sys.argv[3]
-meta = json.load(open(os.path.join(rd, "meta.json")))
+rd, rc, ledger, cid = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+mp = os.path.join(rd, "meta.json")
+meta = json.load(open(mp)) if os.path.exists(mp) else {}
 held, rec_usd, rec_n, rel_n, tokens = {}, 0.0, 0, 0, 0
 for f in sorted(glob.glob(os.path.join(rd, "audit", "*.jsonl"))):
     for line in open(f):
@@ -101,7 +112,8 @@ if os.path.exists(p):
     except ValueError: pass
 outstanding = sum(held.values())
 charged = max(rec_usd + outstanding, reported or 0.0)
-s = {"run_id": meta["run_id"], "container_id": meta["container_id"][:12], "exit": rc, "max_usd_given": meta["max_usd"],
+s = {"run_id": meta.get("run_id") or os.path.basename(rd.rstrip("/")), "container_id": (meta.get("container_id") or cid)[:12],
+     "exit": rc, "max_usd_given": meta.get("max_usd"), "meta": "present" if meta else "absent",
      "records": rec_n, "releases": rel_n, "input_tokens": tokens, "record_usd": round(rec_usd, 8),
      "outstanding_reservations": len(held), "outstanding_usd": round(outstanding, 8),
      "reported_spent_usd": reported, "charged_usd": round(charged, 8), "settled_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
@@ -113,7 +125,7 @@ PY
 
 settle_all() {
   local rd r=0
-  for rd in "$E"/runs/*/; do [ -e "$rd/meta.json" ] || continue; settle_one "${rd%/}" || r=$?; done
+  for rd in "$E"/runs/*/; do [ -d "$rd" ] || continue; settle_one "${rd%/}" || r=$?; done   # no run dir is skipped
   return $r
 }
 
@@ -145,7 +157,8 @@ preflight)
 start)
   if [ "${T85_EXPECT_LIVE:-0}" = 1 ]; then die "T85_EXPECT_LIVE is for the preflight only (a rehearsal never calls the provider)"; fi
   GREEN=$(need GREEN_OID)
-  settle_all || die "a run is still in progress (embed-launch.sh wait)"
+  r=0; settle_all || r=$?
+  [ "$r" = 0 ] || { [ "$r" = 2 ] && die "a run is still in progress (embed-launch.sh wait)"; die "settle could not account for every run dir (see above): nothing started"; }
   docker inspect "$NAME" >/dev/null 2>&1 && [ "$(docker inspect "$NAME" --format '{{.State.Running}}')" = true ] && die "$NAME is running"
   T=$(ledger_total); LEFT=$(python3 -c "print(f'{$CAP-$T:.6f}')")
   python3 -c "import sys; sys.exit(0 if $LEFT >= $MIN_LEFT else 1)" || die "authorization exhausted: charged \$$T of \$$CAP, \$$LEFT left (< \$$MIN_LEFT): ask the owner"
@@ -162,17 +175,23 @@ start)
   KEYARGS=""; KEYSH="export OPENAI_API_KEY=sk-rehearsal-mock-no-key"
   if [ "${T85_REHEARSAL:-0}" != 1 ]; then KEYARGS="-v $KEY_FILE:/run/secrets/openai-key:ro"; KEYSH='export OPENAI_API_KEY="$(cat /run/secrets/openai-key)"'; fi
   say "embed: start run $RUN with --max-usd $LEFT (cap $CAP, charged so far $T)"
+  # meta.json BEFORE the container starts (container named by NAME and labelled with the run): a launcher that dies
+  # after `docker run` leaves a run dir that settle can still charge. The container id is filled in after.
+  meta() {  # meta <container id or "">
+    python3 -c 'import json,os,sys; p=sys.argv[11]; json.dump({"run_id":sys.argv[1],"container_name":sys.argv[2],"container_id":sys.argv[3],"max_usd":float(sys.argv[4]),"cap_usd":float(sys.argv[5]),"charged_before":float(sys.argv[6]),"db":sys.argv[7],"oid":sys.argv[8],"endpoint":sys.argv[9],"image":sys.argv[10]}, open(p+".tmp","w"), indent=1); os.replace(p+".tmp",p)' \
+      "$RUN" "$NAME" "$1" "$LEFT" "$CAP" "$T" "$EMBED_DB" "$GREEN" "$EXPECT_ENDPOINT" "$EMBED_IMAGE" "$RD/meta.json"
+  }
+  meta ""
   # shellcheck disable=SC2086
-  CID=$(docker run -d --init --name "$NAME" --network "$EMBED_NET" --entrypoint sh $EMBED_XARGS $KEYARGS \
+  CID=$(docker run -d --init --name "$NAME" --label "t85.embed.run=$RUN" --network "$EMBED_NET" --entrypoint sh $EMBED_XARGS $KEYARGS \
     -e GBRAIN_HOME=/tmp/gh -e GBRAIN_TELEMETRY=off -e GBRAIN_AUDIT_DIR=/audit -e OPENAI_BASE_URL="$BASEURL" \
     -e EXPECT_DB="$EMBED_DB" -e EXPECT_OID="$GREEN" -e EXPECT_VERSION=344 -e EXPECT_ENDPOINT="$EXPECT_ENDPOINT" \
     -v "$PW_FILE:/run/secrets/pg-password:ro" -v "$CFG_FILE:/run/secrets/config.json:ro" -v "$V32:/v32:ro" \
     -v "$RD/audit:/audit" -v "$RD/out:/out" "$EMBED_IMAGE" \
     -c "$INNER_PRE >/out/preflight.out; $KEYSH; exec bun /app/src/cli.ts embed --stale --catch-up --max-usd $LEFT --json >/out/result.json")
-  # rehearsal only: the launcher dies right after the container started (r-embed-ledger-hole.sh)
+  # rehearsal only: the launcher dies right after the container started, before the id write (r-embed-ledger-hole.sh)
   if [ "${T85_REHEARSAL:-0}" = 1 ] && [ "${T85_DIE_AFTER_RUN:-0}" = 1 ]; then kill -KILL $$; fi
-  python3 -c 'import json,sys; json.dump({"run_id":sys.argv[1],"container_id":sys.argv[2],"max_usd":float(sys.argv[3]),"cap_usd":float(sys.argv[4]),"charged_before":float(sys.argv[5]),"db":sys.argv[6],"oid":sys.argv[7],"endpoint":sys.argv[8],"image":sys.argv[9]}, open(sys.argv[10],"w"), indent=1)' \
-    "$RUN" "$CID" "$LEFT" "$CAP" "$T" "$EMBED_DB" "$GREEN" "$EXPECT_ENDPOINT" "$EMBED_IMAGE" "$RD/meta.json"
+  meta "$CID"
   echo "EMBED=started run=$RUN container=${CID:0:12} max_usd=$LEFT  (watch: docker logs -f $NAME; stop: docker stop $NAME; then: $0 wait)"
   ;;
 wait)
@@ -181,5 +200,5 @@ wait)
   settle_all; status ;;
 settle) settle_all; status ;;
 status) status ;;
-*) sed -n '2,8p' "$0"; exit 64 ;;
+*) sed -n '2,10p' "$0"; exit 64 ;;
 esac
