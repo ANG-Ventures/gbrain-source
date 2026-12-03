@@ -23,7 +23,8 @@ qo "$G" -At -c "
        r as (select *, sum(n) over (order by md5(slug)) cum from c)
   select slug from r where cum <= $MAXCH order by md5(slug)" >"$D/sec/sample-slugs"
 NS=$(wc -l <"$D/sec/sample-slugs")
-SAMPLE_CHUNKS=$(qo "$G" -At -v slugs="$(paste -sd, "$D/sec/sample-slugs")" -c "select count(*) from content_chunks c join pages p on p.id=c.page_id where p.source_id='default' and p.slug = any(string_to_array(:'slugs', ',')) and c.embedding is null and c.modality='text'")
+# psql substitutes :'slugs' only in scripts, not in -c: feed the SQL on stdin
+SAMPLE_CHUNKS=$(qo "$G" -At -v slugs="$(paste -sd, "$D/sec/sample-slugs")" -f /dev/stdin <<<"select count(*) from content_chunks c join pages p on p.id=c.page_id where p.source_id='default' and p.slug = any(string_to_array(:'slugs', ',')) and c.embedding is null and c.modality='text'")
 echo "sample_pages $NS sample_chunks $SAMPLE_CHUNKS (limit $MAXCH)"
 [ "$SAMPLE_CHUNKS" -le "$MAXCH" ] || { echo "sample too big"; exit 1; }
 DK run -d --name "$PX" --pull=never -u "$(id -u):$(id -g)" -e MODE=proxy -e LISTEN_UNIX=/sock/p.sock \
@@ -38,7 +39,7 @@ XARGS="--init -e OPENAI_BASE_URL=http://127.0.0.1:8091/v1" app "$G" src/cli.ts e
   >"$L/sample-real.out" 2>"$L/sample-real.err" || rc=$?
 t1 sample_real
 echo "sample_embed rc=$rc"; tail -2 "$L/sample-real.err" | sed -E 's/[[:cntrl:]]\[[0-9;]*m//g' | cut -c1-300
-qo "$G" -At -v slugs="$(paste -sd, "$D/sec/sample-slugs")" -c "select 'sample_after', count(*) chunks, count(c.embedding) with_vector, count(*) filter (where vector_dims(c.embedding)=1536) dims_1536, count(*) filter (where c.model='openai:text-embedding-3-large') label_ok, count(c.embedding_input_hash) input_recorded, round(avg(sqrt(c.embedding <#> c.embedding * -1))::numeric, 4) mean_norm from content_chunks c join pages p on p.id=c.page_id where p.source_id='default' and p.slug = any(string_to_array(:'slugs', ',')) and c.modality='text'"
+qo "$G" -At -v slugs="$(paste -sd, "$D/sec/sample-slugs")" -f /dev/stdin <<<"select 'sample_after', count(*) chunks, count(c.embedding) with_vector, count(*) filter (where vector_dims(c.embedding)=1536) dims_1536, count(*) filter (where c.model='openai:text-embedding-3-large') label_ok, count(c.embedding_input_hash) input_recorded, round(avg(sqrt(-(c.embedding <#> c.embedding)))::numeric, 4) mean_norm from content_chunks c join pages p on p.id=c.page_id where p.source_id='default' and p.slug = any(string_to_array(:'slugs', ',')) and c.modality='text'"
 python3 - "$L/sample-real.jsonl" <<'PY'
 import json,sys
 R=[json.loads(l) for l in open(sys.argv[1])]

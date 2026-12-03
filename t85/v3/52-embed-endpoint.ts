@@ -56,7 +56,9 @@ Bun.serve({
     const seq = ++n;
     inflight++;
     try {
-    const toks = inputs.map(t => enc.encode(t).length);
+    // disallowed_special = []: count "<|endoftext|>"-style text as ordinary text. The default THROWS on it, which made the
+    // first full run answer 500 for 8 pages (123 chunks) whose documents quote tokenizer special tokens.
+    const toks = inputs.map(t => enc.encode(t, [], []).length);
     const rec: Record<string, unknown> = {
       seq, ts: new Date().toISOString(), mode: MODE, model: body.model, dims: body.dimensions ?? null,
       encoding_format: body.encoding_format ?? null, n: inputs.length,
