@@ -13,6 +13,7 @@ import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { createHash, randomBytes } from 'crypto';
 import { startHttpTransport } from '../../src/mcp/http-transport.ts';
 import { hasDatabase, setupDB, teardownDB, getEngine, getConn } from './helpers.ts';
+import { fenceTranscriptText } from '../../src/core/search/transcript-quote.ts';
 
 const skip = !hasDatabase();
 const describeE2E = skip ? describe.skip : describe;
@@ -24,8 +25,6 @@ if (skip) {
 interface ServerHandle {
   port: number;
   stop: () => Promise<void>;
-  /** Wait for the transport's not-awaited last_used_at UPDATE + mcp_request_log INSERT. */
-  settleBackgroundWrites: () => Promise<void>;
 }
 
 function generateToken(): string {
@@ -42,25 +41,7 @@ async function startServer(): Promise<ServerHandle> {
   return {
     port: (server as any).port,
     stop: async () => { (server as any).stop(true); },
-    settleBackgroundWrites: () => server.settleBackgroundWrites(),
   };
-}
-
-/**
- * POST one tools/list, drain the body, then wait for the background writes the
- * handler issued. The handler returns its Response only after it has issued the
- * (not-awaited) last_used_at UPDATE and mcp_request_log INSERT, so once fetch()
- * resolves both writes are tracked, and settling them is a deterministic barrier
- * — no sleep, no load race.
- */
-async function toolsListAndSettle(srv: ServerHandle, token: string): Promise<void> {
-  const r = await fetch(`http://localhost:${srv.port}/mcp`, {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: rpc('tools/list'),
-  });
-  await r.arrayBuffer();
-  await srv.settleBackgroundWrites();
 }
 
 function rpc(method: string, params?: unknown, id: number = 1) {
@@ -173,8 +154,14 @@ describeE2E('http-transport E2E (real Postgres)', () => {
     // Reset last_used_at to NULL so the first call definitely updates
     await conn.unsafe('UPDATE access_tokens SET last_used_at = NULL WHERE name = $1', [validTokenName]);
 
-    // First request — should update last_used_at (settle the fire-and-forget UPDATE)
-    await toolsListAndSettle(srv, validToken);
+    // First request — should update last_used_at
+    await fetch(`http://localhost:${srv.port}/mcp`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${validToken}`, 'Content-Type': 'application/json' },
+      body: rpc('tools/list'),
+    });
+    // Give the fire-and-forget UPDATE a moment to land
+    await new Promise(r => setTimeout(r, 50));
 
     const [row1] = await conn.unsafe(
       'SELECT last_used_at FROM access_tokens WHERE name = $1',
@@ -183,10 +170,13 @@ describeE2E('http-transport E2E (real Postgres)', () => {
     expect(row1.last_used_at).not.toBeNull();
     const firstUpdate = row1.last_used_at;
 
-    // Second request immediately — should NOT trigger another UPDATE (debounced by SQL WHERE).
-    // Settling means the second UPDATE has actually executed (as a no-op), so an
-    // unchanged timestamp below proves the debounce, not that the write was late.
-    await toolsListAndSettle(srv, validToken);
+    // Second request immediately — should NOT trigger another UPDATE (debounced by SQL WHERE)
+    await fetch(`http://localhost:${srv.port}/mcp`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${validToken}`, 'Content-Type': 'application/json' },
+      body: rpc('tools/list'),
+    });
+    await new Promise(r => setTimeout(r, 50));
 
     const [row2] = await conn.unsafe(
       'SELECT last_used_at FROM access_tokens WHERE name = $1',
@@ -209,7 +199,12 @@ describeE2E('http-transport E2E (real Postgres)', () => {
       [validTokenName],
     ) as { last_used_at: Date | null }[];
 
-    await toolsListAndSettle(srv, validToken);
+    await fetch(`http://localhost:${srv.port}/mcp`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${validToken}`, 'Content-Type': 'application/json' },
+      body: rpc('tools/list'),
+    });
+    await new Promise(r => setTimeout(r, 50));
 
     const [after] = await conn.unsafe(
       'SELECT last_used_at FROM access_tokens WHERE name = $1',
@@ -223,8 +218,13 @@ describeE2E('http-transport E2E (real Postgres)', () => {
     const beforeRows = await conn.unsafe('SELECT count(*)::int AS n FROM mcp_request_log') as { n: number }[];
     const beforeN = beforeRows[0].n;
 
-    // Fire-and-forget audit insert — settle it instead of sleeping
-    await toolsListAndSettle(srv, validToken);
+    await fetch(`http://localhost:${srv.port}/mcp`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${validToken}`, 'Content-Type': 'application/json' },
+      body: rpc('tools/list'),
+    });
+    // Fire-and-forget audit insert — give it a tick
+    await new Promise(r => setTimeout(r, 100));
 
     const afterRows = await conn.unsafe('SELECT count(*)::int AS n FROM mcp_request_log') as { n: number }[];
     expect(afterRows[0].n).toBeGreaterThan(beforeN);
@@ -307,12 +307,13 @@ describeE2E('http-transport E2E (real Postgres)', () => {
     const marker = randomBytes(6).toString('hex');
     const worldFact = `E2E world fact ${marker}`;
     const privateFact = `E2E private fact SECRET-${marker}`;
-    await conn.unsafe(
+    const inserted = await conn.unsafe(
       `INSERT INTO facts (source_id, fact, kind, visibility, source) VALUES
          ('default', $1, 'fact', 'world', 'e2e-http'),
-         ('default', $2, 'fact', 'private', 'e2e-http')`,
+         ('default', $2, 'fact', 'private', 'e2e-http') RETURNING id, visibility`,
       [worldFact, privateFact],
     );
+    const worldId = inserted.find(row => row.visibility === 'world')!.id;
 
     // include_private only widens for trusted-local callers (ctx.remote ===
     // false); this transport always dispatches remote:true, so the flag must
@@ -336,9 +337,10 @@ describeE2E('http-transport E2E (real Postgres)', () => {
     const rawText = body.result.content[0].text;
     const parsed = JSON.parse(rawText);
     expect(parsed.protocol_version).toBe(1);
-    // World fact present — proves the facts arm actually ran (non-vacuous).
+    // World fact present — proves the facts arm actually ran (non-vacuous). A raw insert carries no
+    // owner tier, so this remote reader gets it quoted (GST-687).
     const factTexts = parsed.facts.map((f: { fact: string }) => f.fact);
-    expect(factTexts).toContain(worldFact);
+    expect(factTexts).toContain(fenceTranscriptText(worldFact, `fact ${worldId}`));
     // Private fact absent from facts[], from the injectable text, and from
     // the entire serialized payload (covers every additive field at once).
     expect(factTexts).not.toContain(privateFact);

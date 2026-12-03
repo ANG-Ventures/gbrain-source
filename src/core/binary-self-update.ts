@@ -3,7 +3,7 @@
  * (v0.42 self-upgrading-gbrain wave, eng-review Finding 2 — "make the atomic
  * swap claim true for the one method we own").
  *
- * `bun` / `bun-link` / `clawhub` delegate their swap to those package managers.
+ * `bun` / `bun-link` delegate their swap to those package managers.
  * The compiled standalone binary is the only method gbrain itself writes, so
  * it's the only place we can (and now do) guarantee atomicity:
  *
@@ -44,7 +44,7 @@
 
 import { chmodSync, closeSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
 
 /**
@@ -100,6 +100,8 @@ export interface BinarySelfUpdateResult {
   error?: string;
   /** Asset name resolved (when applicable). */
   asset?: string;
+  /** Release version resolved from GitHub, even when a later step fails. */
+  targetVersion?: string;
 }
 
 /** The release asset basename gbrain publishes for this platform/arch, or null
@@ -154,8 +156,37 @@ export interface BinarySelfUpdateDeps {
 }
 
 async function defaultFetchRelease(): Promise<{ tag: string; assets: ReleaseAsset[] } | null> {
+  return fetchAlphaRelease();
+}
+
+/**
+ * The alpha channel's release: the version in VERSION at the `latest-stable` tag (which release.yml moves on every
+ * published release), then that exact release. Not `releases/latest`: GitHub's Latest is the stable release, and
+ * every batch release is published as a pre-release, so reading it would quietly put alpha binaries on stable.
+ */
+export async function fetchAlphaRelease(fetchImpl: typeof fetch = fetch): Promise<{ tag: string; assets: ReleaseAsset[] } | null> {
   try {
-    const res = await fetch('https://api.github.com/repos/garrytan/gbrain/releases/latest', {
+    const res = await fetchImpl('https://raw.githubusercontent.com/garrytan/gbrain/latest-stable/VERSION', {
+      headers: { 'User-Agent': 'gbrain-self-upgrade' },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) return null;
+    const version = /^v?(\d+\.\d+\.\d+(?:\.\d+)?)(?:[-+][0-9A-Za-z.-]+)?$/.exec(((await res.text()).slice(0, 256).trim().split('\n')[0] ?? '').trim())?.[1];
+    if (!version) return null;
+    return fetchReleaseJson(`https://api.github.com/repos/garrytan/gbrain/releases/tags/v${version}`, fetchImpl);
+  } catch {
+    return null;
+  }
+}
+
+/** GBRA-175: one named release (the stable channel's), in the same shape as the latest release. */
+export function fetchReleaseByTag(tag: string): Promise<{ tag: string; assets: ReleaseAsset[] } | null> {
+  return fetchReleaseJson(`https://api.github.com/repos/garrytan/gbrain/releases/tags/${encodeURIComponent(tag)}`);
+}
+
+async function fetchReleaseJson(url: string, fetchImpl: typeof fetch = fetch): Promise<{ tag: string; assets: ReleaseAsset[] } | null> {
+  try {
+    const res = await fetchImpl(url, {
       headers: { 'User-Agent': 'gbrain-self-upgrade' },
       signal: AbortSignal.timeout(5_000),
     });
@@ -170,7 +201,7 @@ async function defaultFetchRelease(): Promise<{ tag: string; assets: ReleaseAsse
   }
 }
 
-async function defaultDownload(url: string, destPath: string): Promise<void> {
+export async function defaultDownload(url: string, destPath: string): Promise<void> {
   const res = await fetch(url, {
     headers: { 'User-Agent': 'gbrain-self-upgrade' },
     redirect: 'follow',
@@ -179,10 +210,11 @@ async function defaultDownload(url: string, destPath: string): Promise<void> {
   if (!res.ok) throw new Error(`download HTTP ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length === 0) throw new Error('downloaded asset is empty');
-  writeFileSync(destPath, buf);
-  // fsync so a crash between write and rename can't leave a torn file.
-  const fd = openSync(destPath, 'r');
+  // fsync the descriptor that wrote the bytes, so a crash between write and
+  // rename can't leave a torn file. A read-only reopen fails on Windows (EPERM).
+  const fd = openSync(destPath, 'w');
   try {
+    writeFileSync(fd, buf);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
@@ -244,27 +276,68 @@ export function parseAttestationBundle(bundle: any): ParsedAttestation | null {
   }
 }
 
-export async function defaultFetchAttestation(digest: string): Promise<ParsedAttestation[] | null> {
-  try {
-    const res = await fetch(`${ATTESTATION_API_BASE}${digest}`, {
-      headers: { 'User-Agent': 'gbrain-self-upgrade', Accept: 'application/vnd.github+json' },
-      signal: AbortSignal.timeout(10_000),
-    });
-    // 404 (no attestation), 403 (unauthenticated rate limit, 60/hr), any non-2xx
-    // → treat as "unavailable" (caller fails closed), never as "verified".
-    if (!res.ok) return null;
-    const data = (await res.json()) as any;
-    const raw = Array.isArray(data?.attestations) ? data.attestations : [];
-    const parsed = raw
-      .map((a: any) => parseAttestationBundle(a?.bundle))
-      .filter((p: ParsedAttestation | null): p is ParsedAttestation => p !== null);
-    // Distinguish "endpoint reachable but no usable attestation" (null →
-    // unavailable) from "reachable with data" (return the list, possibly empty
-    // only if all bundles were malformed, which we also treat as unavailable).
-    return parsed.length > 0 ? parsed : null;
-  } catch {
-    return null;
+/**
+ * Reads the build-provenance attestations GitHub holds for a SHA-256. When GH_TOKEN or GITHUB_TOKEN is set it is sent
+ * as a bearer token first, because unauthenticated calls share GitHub's 60-an-hour limit per IP address, which CI
+ * runners exhaust; with neither set the call stays keyless. Any authenticated attempt that yields no usable attestation
+ * (a refused or rate-limited token, a token that is not a valid header value, a network error) is followed by one
+ * keyless attempt, so an ambient token never blocks a read the keyless call can make.
+ * Returns null when no attempt yields a usable attestation, after telling `onUnavailable` why each attempt failed: the
+ * HTTP status with the rate-limit headers, or the error. An attempt with the token reports only that it failed, because a
+ * header error can quote the token, and Bun's verbose fetch logging stays off for these requests, so the token is never
+ * printed or part of that detail.
+ */
+export async function defaultFetchAttestation(
+  digest: string,
+  onUnavailable?: (detail: string) => void,
+): Promise<ParsedAttestation[] | null> {
+  const token = process.env.GH_TOKEN?.trim() || process.env.GITHUB_TOKEN?.trim() || '';
+  const failures: string[] = [];
+  for (const auth of token ? [true, false] : [false]) {
+    const label = auth ? 'with a GitHub token' : 'no GitHub token';
+    try {
+      const res = await fetch(`${ATTESTATION_API_BASE}${digest}`, {
+        headers: {
+          'User-Agent': 'gbrain-self-upgrade',
+          Accept: 'application/vnd.github+json',
+          ...(auth ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        signal: AbortSignal.timeout(10_000),
+        verbose: false,
+      });
+      // 404 (no attestation), 403/429 (rate limit), any non-2xx → "unavailable"
+      // (caller fails closed), never "verified".
+      if (!res.ok) {
+        const remaining = res.headers.get('x-ratelimit-remaining');
+        const reset = Number(res.headers.get('x-ratelimit-reset'));
+        failures.push(
+          [
+            `HTTP ${res.status} from the GitHub attestation API (${label})`,
+            remaining === null ? null : `x-ratelimit-remaining ${remaining}`,
+            Number.isFinite(reset) && reset > 0 ? `x-ratelimit-reset ${new Date(reset * 1000).toISOString()}` : null,
+          ].filter(Boolean).join(', '),
+        );
+        continue;
+      }
+      const data = (await res.json()) as any;
+      const raw = Array.isArray(data?.attestations) ? data.attestations : [];
+      const parsed = raw
+        .map((a: any) => parseAttestationBundle(a?.bundle))
+        .filter((p: ParsedAttestation | null): p is ParsedAttestation => p !== null);
+      if (parsed.length > 0) return parsed;
+      // Reachable but no usable attestation (none, or only malformed bundles) is
+      // also unavailable.
+      failures.push(`the GitHub attestation API returned no usable build attestation (${label})`);
+    } catch (err) {
+      failures.push(
+        auth
+          ? `the GitHub attestation API could not be read (${label})`
+          : `the GitHub attestation API could not be read (${label}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
+  onUnavailable?.(failures.join('; '));
+  return null;
 }
 
 /**
@@ -342,10 +415,11 @@ export async function runBinarySelfUpdate(
   if (!release) {
     return { ok: false, reason: 'fetch_failed', asset: assetName };
   }
+  const targetVersion = release.tag.replace(/^v/, '').trim();
 
   const url = resolvePlatformAsset(release.assets, platform, arch);
   if (!url) {
-    return { ok: false, reason: 'no_asset', asset: assetName };
+    return { ok: false, reason: 'no_asset', asset: assetName, targetVersion };
   }
 
   // Stage in a temp sibling so the rename is same-filesystem (atomic).
@@ -354,7 +428,7 @@ export async function runBinarySelfUpdate(
     await download(url, staged);
   } catch (e) {
     safeUnlink(staged);
-    return { ok: false, reason: 'download_failed', error: errMsg(e), asset: assetName };
+    return { ok: false, reason: 'download_failed', error: errMsg(e), asset: assetName, targetVersion };
   }
 
   // Integrity BEFORE chmod/exec: never make an unverified binary executable and
@@ -362,38 +436,38 @@ export async function runBinarySelfUpdate(
   const integrityFailure = await verifyIntegrity(staged, assetName, computeDigest, fetchAttestation);
   if (integrityFailure) {
     safeUnlink(staged);
-    return { ok: false, reason: integrityFailure, asset: assetName };
+    return { ok: false, reason: integrityFailure, asset: assetName, targetVersion };
   }
 
   try {
     chmodSync(staged, 0o755);
   } catch (e) {
     safeUnlink(staged);
-    return { ok: false, reason: 'download_failed', error: errMsg(e), asset: assetName };
+    return { ok: false, reason: 'download_failed', error: errMsg(e), asset: assetName, targetVersion };
   }
 
   if (!smoke(staged)) {
     safeUnlink(staged);
-    return { ok: false, reason: 'smoke_failed', asset: assetName };
+    return { ok: false, reason: 'smoke_failed', asset: assetName, targetVersion };
   }
 
   // Downgrade-replay guard: the staged binary must actually be the release it
   // claims. A swapped asset serving an older, still-validly-attested binary
   // clears digest+builder but reports the wrong version here.
-  const expectedVersion = release.tag.replace(/^v/, '').trim();
+  const expectedVersion = targetVersion;
   if (expectedVersion && !checkVersion(staged, expectedVersion)) {
     safeUnlink(staged);
-    return { ok: false, reason: 'version_mismatch', asset: assetName };
+    return { ok: false, reason: 'version_mismatch', asset: assetName, targetVersion };
   }
 
   try {
     renameSync(staged, targetPath); // atomic on same fs; old binary intact if this throws
   } catch (e) {
     safeUnlink(staged);
-    return { ok: false, reason: 'replace_failed', error: errMsg(e), asset: assetName };
+    return { ok: false, reason: 'replace_failed', error: errMsg(e), asset: assetName, targetVersion };
   }
 
-  return { ok: true, asset: assetName };
+  return { ok: true, asset: assetName, targetVersion };
 }
 
 function safeUnlink(path: string): void {

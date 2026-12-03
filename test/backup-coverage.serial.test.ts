@@ -11,11 +11,13 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { runExport } from '../src/commands/export.ts';
 import {
   computeBackupCoverage,
   getBackupStatus,
@@ -122,11 +124,19 @@ function stubEngine(opts: {
   sources?: unknown[];
   pages?: number;
   onCall?: () => void;
+  /** persistence_brain.enabled (managed persistence activated). */
+  managed?: boolean;
+  /** Source ids that have a persistence_source_bindings row. */
+  bound?: string[];
 } = {}): BrainEngine {
   return {
     kind: opts.kind ?? 'pglite',
-    executeRaw: async (sql: string) => {
+    executeRaw: async (sql: string, params: unknown[] = []) => {
       opts.onCall?.();
+      if (sql.includes('FROM persistence_brain')) return [{ enabled: opts.managed === true }];
+      if (sql.includes('FROM persistence_source_bindings')) {
+        return (opts.bound ?? []).includes(String(params[0])) ? [{ source_id: params[0], worktree_id: 'wt-example' }] : [];
+      }
       if (sql.includes('FROM pages')) return [{ n: opts.pages ?? 0 }];
       if (sql.includes('FROM sources')) return opts.sources ?? [];
       return [];
@@ -236,7 +246,8 @@ describe('computeBackupCoverage — source repos', () => {
     expect(asset?.detail).toContain('ahead of origin/');
     expect(s.totals.unpushed).toBe(1);
     expect(s.totals.no_remote).toBe(0);
-    expect(s.overall).toBe('ok'); // unpushed does NOT flip warn
+    expect(s.overall).toBe('warn');
+    expect(s.totals.recoverable_repos).toBe(0);
   });
 
   test('localGitProbes:false → unknown assets and getBackupStatus never persists', async () => {
@@ -277,7 +288,7 @@ describe('computeBackupCoverage — source repos', () => {
     expect(repos[0]?.detail).toBe('local_path not found on this machine');
     expect(repos[0]?.fix_argv).toBeNull();
     expect(s.totals.assets).toBe(1); // the missing-path asset IS counted
-    expect(s.overall).toBe('ok'); // unknown never flips warn
+    expect(s.overall).toBe('warn');
   });
 
   test('remote added but NOTHING pushed → no_remote (nothing pushed), overall warn', async () => {
@@ -318,8 +329,47 @@ describe('computeBackupCoverage — source repos', () => {
     expect(asset).toBeDefined();
     expect(asset?.id).toBe('tiered-src');
     expect(asset?.state).toBe('info');
-    expect(asset?.fix_argv).toEqual(['gbrain', 'export', '--dir', '<backup-dir>']);
+    expect(asset?.fix_argv).toEqual(['gbrain', 'export', '--source', 'tiered-src', '--dir', 'BACKUP_DIR/tiered-src']);
+    // Pasted as-is, the command must not redirect or substitute anything:
+    // `<backup-dir>/x` would read stdin from `backup-dir` and truncate `/x`.
+    expect(asset?.fix_argv?.join(' ')).not.toMatch(/[<>|;&$`]/);
   });
+
+  test('following each db_only fix dumps every source, even when two share a slug', async () => {
+    const engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+    const original = { exit: process.exit, log: console.log, error: console.error };
+    try {
+      for (const id of ['src-a', 'src-b']) {
+        const repo = join(tmp, id);
+        mkdirSync(repo);
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - private/\n');
+        await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', [id, repo]);
+        await engine.putPage('private/shared', { type: 'note', title: id, compiled_truth: `body-${id}`, timeline: '' }, { sourceId: id });
+      }
+      const s = await computeBackupCoverage(engine, { localGitProbes: false });
+      const fixes = s.assets.filter((a) => a.kind === 'db_only').map((a) => a.fix_argv ?? []);
+      expect(fixes).toHaveLength(2);
+
+      // Export publication refuses symlinked ancestors (macOS /var).
+      const backupDir = join(realpathSync(tmp), 'dumps');
+      process.exit = ((code: number) => { throw new Error(`EXIT:${code}`); }) as never;
+      console.log = console.error = () => {};
+      for (const argv of fixes) {
+        expect(argv.slice(0, 2)).toEqual(['gbrain', 'export']);
+        await runExport(engine, argv.slice(2).map((arg) => arg.replace(/^BACKUP_DIR\//, backupDir + '/')));
+      }
+      for (const id of ['src-a', 'src-b']) {
+        expect(readFileSync(join(backupDir, id, 'private/shared.md'), 'utf8')).toContain(`body-${id}`);
+      }
+    } finally {
+      process.exit = original.exit;
+      console.log = original.log;
+      console.error = original.error;
+      await engine.disconnect();
+    }
+  }, 60000);
 });
 
 // ── DB-only brain + empty brain ──────────────────────────────────────────────
@@ -394,9 +444,9 @@ describe('computeBackupCoverage — bootstrap workspace', () => {
     const s = await computeBackupCoverage(stubEngine({}), { localGitProbes: true });
 
     const asset = s.assets.find((a) => a.kind === 'bootstrap_workspace');
-    expect(asset?.state).toBe('ok');
-    expect(s.overall).toBe('ok');
-    expect(s.totals.recoverable_repos).toBe(1);
+    expect(asset?.state).toBe('unknown');
+    expect(s.overall).toBe('warn');
+    expect(s.totals.recoverable_repos).toBe(0);
   });
 });
 
@@ -627,11 +677,10 @@ describe('computeBackupCoverage — dirty tree, shared git roots, non-repo paths
     expect(asset?.state).toBe('dirty');
     expect(asset?.detail).toBe('uncommitted changes');
     expect(asset?.fix_argv).toBeNull();
-    expect(s.overall).toBe('ok'); // dirty does NOT flip warn — only no_remote does
+    expect(s.overall).toBe('warn');
     expect(s.totals.no_remote).toBe(0);
     expect(s.totals.unpushed).toBe(0);
-    // dirty is still recoverable_repos (origin exists; only the delta is at risk)
-    expect(s.totals.recoverable_repos).toBe(1);
+    expect(s.totals.recoverable_repos).toBe(0);
   });
 
   test('two sources in the SAME git repo (root + subdir) dedupe to ONE probed asset with joined ids', async () => {
@@ -675,8 +724,100 @@ describe('computeBackupCoverage — dirty tree, shared git roots, non-repo paths
       expect(a.detail).toBe('not_a_git_repo');
       expect(a.fix_argv).toBeNull();
     }
-    expect(s.overall).toBe('ok'); // unknown never flips warn
+    expect(s.overall).toBe('warn');
     expect(s.totals.no_remote).toBe(0);
+  });
+});
+
+// API connector sources (Google / GitHub)
+
+describe('computeBackupCoverage: API connector sources', () => {
+  const connectorRow = (id: string) => ({
+    kind: 'connector',
+    id,
+    state: 'info',
+    fix_argv: ['gbrain', 'sync', '--source', id, '--full'],
+  });
+
+  function plainCache(name: string): string {
+    const dir = join(tmp, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'thread.md'), 'cached connector page');
+    return dir;
+  }
+
+  test.each([
+    { label: 'managed + unbound Google source (connector_database)', kind: 'google', managed: true, path: 'cache' },
+    { label: 'managed + unbound GitHub source whose cache dir is gone', kind: 'github', managed: true, path: 'missing' },
+    { label: 'unmanaged Google source with a plain cache dir', kind: 'google', managed: false, path: 'cache' },
+    { label: 'unmanaged Google source whose cache dir is gone', kind: 'google', managed: false, path: 'missing' },
+  ] as const)('$label → connector info asset, not an unrecoverable repo', async ({ kind, managed, path }) => {
+    const localPath = path === 'cache' ? plainCache('conn-cache') : join(tmp, 'gone-cache');
+    const engine = stubEngine({ managed, sources: [srcRow('conn-src', localPath, { config: { kind } })] });
+
+    const s = await computeBackupCoverage(engine, { localGitProbes: true });
+
+    expect(s.assets.filter((a) => a.kind === 'source_repo')).toEqual([]);
+    const asset = s.assets.find((a) => a.id === 'conn-src');
+    expect(asset).toMatchObject(connectorRow('conn-src'));
+    expect(asset?.detail).toContain('provider API');
+    expect(s.overall).toBe('ok');
+  });
+
+  test('managed + BOUND connector keeps the canonical-root Git contract (plain dir → not_a_git_repo)', async () => {
+    const localPath = plainCache('bound-cache');
+    const engine = stubEngine({
+      managed: true,
+      bound: ['conn-bound'],
+      sources: [srcRow('conn-bound', localPath, { config: { kind: 'google' } })],
+    });
+
+    const s = await computeBackupCoverage(engine, { localGitProbes: true });
+
+    expect(s.assets.find((a) => a.id === 'conn-bound')).toMatchObject({ kind: 'source_repo', state: 'unknown', detail: 'not_a_git_repo' });
+    expect(s.overall).toBe('warn');
+  });
+
+  test.each([
+    { engine: 'pglite', state: 'no_remote', overall: 'warn' },
+    { engine: 'postgres', state: 'info', overall: 'ok' },
+  ] as const)('connector-only $engine brain with pages → db_content $state (no git-backed asset)', async ({ engine: kind, state, overall }) => {
+    const engine = stubEngine({ kind, managed: true, pages: 7, sources: [srcRow('conn-src', null, { config: { kind: 'google' } })] });
+
+    const s = await computeBackupCoverage(engine, { localGitProbes: true });
+
+    expect(s.assets.find((a) => a.id === 'conn-src')).toMatchObject({ kind: 'connector', state: 'info' });
+    expect(s.assets.find((a) => a.kind === 'db_content')).toMatchObject({ state });
+    expect(s.overall).toBe(overall);
+  });
+
+  test('a failing persistence read degrades the verdict instead of exempting the connector', async () => {
+    const engine = {
+      kind: 'pglite',
+      executeRaw: async (sql: string) => {
+        if (sql.includes('FROM persistence_brain')) throw new Error('persistence table unreadable');
+        if (sql.includes('FROM pages')) return [{ n: 1 }];
+        if (sql.includes('FROM sources')) return [srcRow('conn-src', join(tmp, 'x'), { config: { kind: 'google' } })];
+        return [];
+      },
+    } as unknown as BrainEngine;
+
+    const s = await computeBackupCoverage(engine, { localGitProbes: true });
+
+    expect(s.degraded).toBe(true);
+    expect(s.overall).toBe('warn');
+    expect(s.assets.find((a) => a.id === 'conn-src')).toBeUndefined();
+  });
+
+  test('unmanaged connector whose local_path IS a git repo is probed like any repo', async () => {
+    const repo = join(tmp, 'gh-repo');
+    initRepo(repo);
+    commitFile(repo, 'a.md', 'x', 'init');
+    const engine = stubEngine({ sources: [srcRow('gh-src', repo, { config: { kind: 'github' } })] });
+
+    const s = await computeBackupCoverage(engine, { localGitProbes: true });
+
+    expect(s.assets.find((a) => a.id === 'gh-src')).toMatchObject({ kind: 'source_repo', state: 'no_remote' });
   });
 });
 
@@ -709,15 +850,13 @@ describe('computeBackupCoverage — bootstrap workspace failing push', () => {
     expect(asset).toBeDefined();
     expect(asset?.id).toBe(ws);
     expect(asset?.state).toBe('failing');
-    // Sanitized: backticks/$ replaced, non-printables spaced, content kept.
-    expect(asset?.detail).toContain('push failed');
-    expect(asset?.detail).toContain("'rm -rf'");
+    expect(asset?.detail).toBe('last_push_failed');
     expect(asset?.detail).not.toContain('`');
     expect(asset?.detail).not.toContain('$');
     expect(asset?.detail).not.toContain('\u0007');
     expect(asset?.fix_argv).toEqual(['gbrain', 'sources', 'push', '--path', ws]);
     expect(s.totals.failing).toBe(1);
-    expect(s.overall).toBe('ok'); // failing is not no_remote — the remote exists
+    expect(s.overall).toBe('warn');
     // A failing push means the remote is BEHIND: counting it recoverable would
     // overstate the recovery statement, so recoverable_repos excludes it.
     expect(s.totals.recoverable_repos).toBe(0);
@@ -743,10 +882,10 @@ describe('computeBackupCoverage — bootstrap workspace failing push', () => {
 
     const asset = s.assets.find((a) => a.kind === 'bootstrap_workspace');
     expect(asset).toBeDefined();
-    expect(asset?.state).toBe('ok');
+    expect(asset?.state).toBe('unknown');
     expect(s.totals.failing).toBe(0);
-    expect(s.totals.recoverable_repos).toBe(1);
-    expect(s.overall).toBe('ok');
+    expect(s.totals.recoverable_repos).toBe(0);
+    expect(s.overall).toBe('warn');
   });
 });
 
@@ -823,5 +962,242 @@ describe('degraded verdict never clobbers a probed cache', () => {
       else process.env.GBRAIN_HOME = prevHome;
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+// ── Failed reads are degraded or unknown, never a confident answer ───────────
+
+/** An engine whose maturity read (the only statement that touches `facts`) fails. */
+function maturityFailsEngine(sources: unknown[] = []): BrainEngine {
+  return {
+    kind: 'pglite',
+    executeRaw: async (sql: string) => {
+      if (sql.includes('FROM facts')) throw new Error('facts table unreadable');
+      if (sql.includes('FROM pages')) return [{ n: 3 }];
+      if (sql.includes('FROM sources')) return sources;
+      return [];
+    },
+  } as unknown as BrainEngine;
+}
+
+describe('computeBackupCoverage — unreadable maturity', () => {
+  test('a failed maturity read degrades the verdict instead of reading as a young brain', async () => {
+    const ws = join(tmp, 'ws-maturity');
+    mkdirSync(ws, { recursive: true });
+    writeReceipt(ws); // no repo_url → a blocking no_remote asset, so maturity is read
+
+    const s = await computeBackupCoverage(maturityFailsEngine(), { localGitProbes: true });
+
+    expect(s.overall).toBe('warn');
+    expect(s.degraded).toBe(true);
+    expect(s.maturity).toBeUndefined();
+  });
+
+  test('a degraded maturity verdict never overwrites a probed cache', async () => {
+    const ws = join(tmp, 'ws-maturity-cache');
+    mkdirSync(ws, { recursive: true });
+    writeReceipt(ws);
+    const probed = mkStatus('warn', new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString());
+    saveBackupStatus(probed);
+
+    const out = await getBackupStatus(maturityFailsEngine(), { localGitProbes: true, forceRefresh: true });
+
+    expect(out.degraded).toBe(true);
+    expect(loadBackupStatus()).toEqual(probed);
+  });
+
+  test('a cached young-brain verdict whose recount fails is degraded and drops the stale young count', async () => {
+    const young: BackupStatus = {
+      ...mkStatus('warn', new Date(Date.now() - 60_000).toISOString()),
+      maturity: { items: 1, since: new Date().toISOString() },
+    };
+    saveBackupStatus(young);
+
+    const out = await getBackupStatus(maturityFailsEngine(), { localGitProbes: true });
+
+    expect(out.degraded).toBe(true);
+    expect(out.maturity).toBeUndefined(); // coaching is due again: an unreadable count must not stay "young"
+    expect(loadBackupStatus()).toEqual(young); // the cache file is untouched
+  });
+
+  test('a failed full refresh falls back to the cache without its stale young count', async () => {
+    const ws = join(tmp, 'ws-maturity-refresh');
+    mkdirSync(ws, { recursive: true });
+    writeReceipt(ws); // a blocking no_remote asset, so the refresh reads maturity (and it fails)
+    const young: BackupStatus = {
+      ...mkStatus('warn', new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()),
+      maturity: { items: 0, since: new Date().toISOString() },
+    };
+    saveBackupStatus(young);
+
+    const out = await getBackupStatus(maturityFailsEngine(), { localGitProbes: true, forceRefresh: true });
+
+    expect(out.degraded).toBe(true);
+    expect(out.maturity).toBeUndefined(); // a degraded verdict cannot vouch that the brain is too young to coach
+    expect(loadBackupStatus()).toEqual(young); // the probed cache file is untouched
+  });
+});
+
+describe('computeBackupCoverage — receipt read', () => {
+  test('a missing receipt is legitimately empty: no bootstrap asset, verdict ok', async () => {
+    const s = await computeBackupCoverage(stubEngine({}), { localGitProbes: true });
+    expect(s.assets.find((a) => a.kind === 'bootstrap_workspace')).toBeUndefined();
+    expect(s.overall).toBe('ok');
+    expect(s.degraded).toBeUndefined();
+  });
+
+  test.each([
+    { label: 'invalid JSON', body: '{ not json' },
+    { label: 'written by a newer gbrain', body: JSON.stringify({ receipt_version: 2 }) },
+  ])('an unreadable receipt ($label) is an unknown bootstrap asset that keeps the verdict in warn', async ({ body }) => {
+    const dir = join(home(), 'bootstrap');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'receipt.json'), body);
+
+    const s = await computeBackupCoverage(stubEngine({}), { localGitProbes: true });
+
+    expect(s.assets.find((a) => a.kind === 'bootstrap_workspace')).toMatchObject({ state: 'unknown', detail: 'receipt_unreadable' });
+    expect(s.overall).toBe('warn');
+  });
+
+  test('an unreadable receipt does not hide pages that live only in the local DB', async () => {
+    const dir = join(home(), 'bootstrap');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'receipt.json'), '{ not json');
+
+    const s = await computeBackupCoverage(stubEngine({ pages: 7 }), { localGitProbes: true });
+
+    expect(s.assets.find((a) => a.kind === 'db_content')).toMatchObject({ state: 'no_remote' });
+    expect(s.totals.pages_at_risk).toBe(7);
+  });
+
+  test('an unresolvable gbrain home is an unknown bootstrap asset, not an empty receipt', async () => {
+    process.env.GBRAIN_HOME = 'relative/home'; // configDir() refuses a non-absolute override
+
+    const s = await computeBackupCoverage(stubEngine({}), { localGitProbes: true });
+
+    expect(s.assets.find((a) => a.kind === 'bootstrap_workspace')).toMatchObject({ state: 'unknown', detail: 'receipt_unreadable' });
+    expect(s.overall).toBe('warn');
+  });
+});
+
+describe('computeBackupCoverage — receipt directory that cannot be searched', () => {
+  const asRoot = typeof process.getuid === 'function' && process.getuid() === 0; // root ignores directory modes
+  test.skipIf(asRoot)('a receipt behind a directory that cannot be searched is unknown, not an absent receipt', async () => {
+    const dir = join(home(), 'bootstrap');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'receipt.json'), '{}');
+    chmodSync(dir, 0o000);
+    try {
+      const s = await computeBackupCoverage(stubEngine({}), { localGitProbes: true });
+
+      expect(s.assets.find((a) => a.kind === 'bootstrap_workspace')).toMatchObject({ state: 'unknown', detail: 'receipt_unreadable' });
+      expect(s.overall).toBe('warn');
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  });
+});
+
+describe('computeBackupCoverage — storage config read', () => {
+  test('an unreadable gbrain.yml is an unknown db_only row, not "no db_only tiering"', async () => {
+    const repo = join(tmp, 'repo-bad-yml');
+    initRepo(repo);
+    commitFile(repo, 'a.md', 'x', 'init');
+    mkdirSync(join(repo, 'gbrain.yml')); // exists but cannot be read as a file
+
+    const s = await computeBackupCoverage(stubEngine({ sources: [srcRow('bad-yml-src', repo)] }), { localGitProbes: true });
+
+    expect(s.assets.find((a) => a.kind === 'db_only')).toMatchObject({
+      id: 'bad-yml-src',
+      state: 'unknown',
+      detail: 'storage_config_unreadable',
+    });
+  });
+
+  /** A repo whose origin holds its HEAD: verified (verdict ok) under verifyRemoteRefs. */
+  const mkVerified = (name: string) => {
+    const bare = join(tmp, `${name}.git`);
+    execFileSync('git', ['init', '--bare', '-b', 'main', bare], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const work = join(tmp, name);
+    initRepo(work);
+    commitFile(work, 'a.md', 'x', 'init');
+    g(work, ['remote', 'add', 'origin', bare]);
+    g(work, ['push', '-u', 'origin', 'main']);
+    return work;
+  };
+  const probes = { localGitProbes: true, verifyRemoteRefs: true } as const;
+  const asRoot = typeof process.getuid === 'function' && process.getuid() === 0; // root ignores directory modes
+
+  test('an unreadable gbrain.yml keeps an otherwise verified verdict in warn', async () => {
+    const healthy = await computeBackupCoverage(stubEngine({ sources: [srcRow('ok-src', mkVerified('repo-ok'))] }), probes);
+    expect(healthy.overall).toBe('ok'); // control: the same verified repo with no gbrain.yml
+
+    const bad = mkVerified('repo-ok-bad-yml');
+    mkdirSync(join(bad, 'gbrain.yml'));
+    const s = await computeBackupCoverage(stubEngine({ sources: [srcRow('bad-src', bad)] }), probes);
+
+    expect(s.assets.find((a) => a.kind === 'db_only')).toMatchObject({ state: 'unknown', detail: 'storage_config_unreadable' });
+    expect(s.overall).toBe('warn');
+  });
+
+  test('an unreadable gbrain.yml in the bootstrap workspace is a warning, not ok', async () => {
+    const ws = mkVerified('workspace-repo');
+    writeReceipt(ws, { repo_url: 'https://example.com/acme-example/brain.git' });
+    const engine = (id: string) => stubEngine({ sources: [srcRow(id, ws)] });
+
+    const healthy = await computeBackupCoverage(engine('ws-ok'), probes);
+    expect(healthy.overall).toBe('ok'); // control: verified workspace repo, no gbrain.yml
+
+    mkdirSync(join(ws, 'gbrain.yml')); // exists but cannot be read as a file
+    const s = await computeBackupCoverage(engine('ws-bad'), probes);
+
+    expect(s.assets.find((a) => a.kind === 'db_only')).toMatchObject({ id: 'ws-bad', state: 'unknown', detail: 'storage_config_unreadable' });
+    expect(s.overall).toBe('warn');
+  });
+
+  test.skipIf(asRoot)('a symlinked gbrain.yml behind a denied directory keeps the db_only row and warns', async () => {
+    const repo = mkVerified('repo-link-yml');
+    const cfgDir = join(tmp, 'cfg');
+    mkdirSync(cfgDir);
+    writeFileSync(join(cfgDir, 'real.yml'), 'storage:\n  db_tracked:\n    - people/\n  db_only:\n    - media/\n');
+    symlinkSync(join(cfgDir, 'real.yml'), join(repo, 'gbrain.yml'));
+    const engine = stubEngine({ sources: [srcRow('link-src', repo)] });
+
+    const before = await computeBackupCoverage(engine, probes);
+    expect(before.assets.find((a) => a.kind === 'db_only')).toMatchObject({ state: 'info' }); // control: the config is read
+
+    chmodSync(cfgDir, 0o000);
+    try {
+      const s = await computeBackupCoverage(engine, probes);
+
+      expect(s.assets.find((a) => a.kind === 'db_only')).toMatchObject({ id: 'link-src', state: 'unknown', detail: 'storage_config_unreadable' });
+      expect(s.overall).toBe('warn');
+    } finally {
+      chmodSync(cfgDir, 0o700);
+    }
+  });
+
+  test('a dangling gbrain.yml symlink (ENOENT) still means no config', async () => {
+    const repo = mkVerified('repo-dangling-yml');
+    symlinkSync(join(tmp, 'nowhere.yml'), join(repo, 'gbrain.yml'));
+    g(repo, ['add', '.']);
+    g(repo, ['commit', '-m', 'dangling config link']);
+    g(repo, ['push', 'origin', 'main']); // keep the tree clean and the remote current
+
+    const s = await computeBackupCoverage(stubEngine({ sources: [srcRow('dangling-src', repo)] }), probes);
+
+    expect(s.assets.find((a) => a.kind === 'db_only')).toBeUndefined();
+    expect(s.overall).toBe('ok');
+  });
+
+  test('a repo with no gbrain.yml has no db_only row at all', async () => {
+    const repo = join(tmp, 'repo-no-yml');
+    initRepo(repo);
+    commitFile(repo, 'a.md', 'x', 'init');
+
+    const s = await computeBackupCoverage(stubEngine({ sources: [srcRow('no-yml-src', repo)] }), { localGitProbes: true });
+
+    expect(s.assets.find((a) => a.kind === 'db_only')).toBeUndefined();
   });
 });

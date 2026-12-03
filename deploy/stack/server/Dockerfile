@@ -9,11 +9,12 @@
 #     -f deploy/stack/server/Dockerfile -t gbrain-server:<sha12>-arm64 --load .
 # (bin/gbrainctl build does exactly this.)
 #
-# bun is pinned to 1.3.10, the version the launchd serve ran (`bun --version` on the Studio, 2026-11-20), by
+# bun is pinned to 1.4.4 (gbrain v0.60 needs >= 1.4.4: package.json engines; upstream CI runs 1.4.4; was 1.3.10, the
+# version the launchd serve ran, until the t_85e7b5f0 parity merge), by
 # multi-arch index digest. Dependencies come from bun.lock with --frozen-lockfile. --ignore-scripts skips
 # scripts/postinstall.ts, which would try `gbrain apply-migrations` against whatever DB it could find at build
 # time; migrations are an operator step, not an image build side effect.
-ARG BUN_IMAGE=oven/bun:1.3.10-debian@sha256:367842b35abbdf23f39e23c71f3a08eee940ff2679a14e08a5afcf4a1436cd89
+ARG BUN_IMAGE=oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e
 FROM ${BUN_IMAGE}
 ARG GBRAIN_REVISION=unknown
 # The non-root user the server (and the cron image built FROM this one) runs as. gbrainctl build passes the host

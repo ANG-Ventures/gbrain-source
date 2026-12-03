@@ -14,8 +14,10 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import type { HybridSearchMeta, SearchResult } from '../src/core/types.ts';
 
-const { hybridSearch, capLexicalQuery, LEXICAL_QUERY_MAX_CHARS, awaitPendingSearchCacheWrites } = await import('../src/core/search/hybrid.ts');
+const { hybridSearch, awaitPendingSearchCacheWrites } = await import('../src/core/search/hybrid.ts');
 const {
+  capLexicalQuery,
+  LEXICAL_QUERY_MAX_CHARS,
   parseCallerBudgets,
   rerankWindow,
   resolveCallerBudgetMs,
@@ -30,6 +32,7 @@ const {
   __setRerankTransportForTests,
 } = await import('../src/core/ai/gateway.ts');
 const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
+const { installFixtureChunks } = await import('./helpers/page-projection.ts');
 
 describe('parseCallerBudgets', () => {
   test('keeps positive finite numbers, floors them, drops the rest', () => {
@@ -135,7 +138,8 @@ beforeAll(async () => {
   ] as const) {
     const truth = `${title} is a builder shipping reranker plumbing.`;
     await engine.putPage(slug, { type, title, compiled_truth: truth });
-    await engine.upsertChunks(slug, [{ chunk_index: 0, chunk_text: truth, chunk_source: 'compiled_truth' }]);
+    // v0.60: searchable chunks are a sealed page projection, not a bare upsertChunks.
+    await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_text: truth, chunk_source: 'compiled_truth' }]);
   }
 });
 

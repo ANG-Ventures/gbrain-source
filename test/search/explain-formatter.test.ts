@@ -12,6 +12,7 @@ import {
   formatResultsExplain,
   formatAutocutSummary,
   formatDegradedSummary,
+  buildScoreDetails,
 } from '../../src/core/search/explain-formatter.ts';
 import type { AutocutDecision } from '../../src/core/search/autocut.ts';
 
@@ -48,6 +49,14 @@ describe('formatResultExplain — no boosts', () => {
 });
 
 describe('formatResultExplain — every boost type', () => {
+  test('title_mention_boost (search.title_qualified) renders apart from the exact title boost', () => {
+    const res = r('people/alice-example', 1.25, { base_score: 1.0, title_mention_boost: 1.25 });
+    const out = formatResultExplain(res, 1);
+    expect(out).toContain('+ title-mention ×1.25');
+    expect(out).not.toContain('no boosts applied');
+    expect(buildScoreDetails(res).boosts).toEqual({ title_mention: { factor: 1.25 } });
+  });
+
   test('backlink_boost renders', () => {
     const out = formatResultExplain(
       r('a/b', 1.5, { base_score: 1.0, backlink_boost: 1.5 }),
@@ -273,8 +282,8 @@ describe('formatDegradedSummary — v0.48.2 skipped-stage line', () => {
       'degraded: reranker_skipped (no_key)',
     );
     expect(
-      formatDegradedSummary([{ stage: 'keyword_zero' }, { stage: 'reranker_skipped', reason: 'sunset_short_circuit' }]),
-    ).toBe('degraded: keyword_zero, reranker_skipped (sunset_short_circuit)');
+      formatDegradedSummary([{ stage: 'keyword_zero' }, { stage: 'reranker_skipped', reason: 'no_key' }]),
+    ).toBe('degraded: keyword_zero, reranker_skipped (no_key)');
   });
 
   test('formatResultsExplain prepends the degraded line', () => {

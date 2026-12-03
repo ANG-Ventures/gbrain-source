@@ -1,3 +1,4 @@
+import { hasSourceFilesystemLock, withSourceFilesystemLock, assertSourceFilesystemActive } from './minions/source-filesystem.ts';
 /**
  * Shared disk write-through for the canonical ingestion path.
  *
@@ -21,16 +22,25 @@
  * only does "row exists + repo is a real dir → render + atomic write".
  */
 
-import { existsSync, statSync, mkdirSync, writeFileSync, renameSync, unlinkSync, readdirSync } from 'fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'path';
-import { randomBytes } from 'crypto';
+import { existsSync, statSync, mkdirSync, unlinkSync, readdirSync, readFileSync, renameSync, rmSync } from 'fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
+import { atomicStagingPath, atomicWriteFileSync } from './atomic-write.ts';
+import { flushDirectory } from './fs-durable.ts';
+import { isSegmentedPage } from './page-body/page-shape.ts';
 import type { BrainEngine } from './engine.ts';
-import { serializePageToMarkdown, resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
-import { isWriteTargetContained, msysToNativePath } from './path-confine.ts';
+import type { StreamedFileContent } from './persistence/large-file.ts';
+import { isRelativeFileUri, serializePageToMarkdown, resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
+import { isForeignAbsolutePath, isHostAbsolutePath, isWriteTargetContained, msysToNativePath } from './path-confine.ts';
+import { readSlugRootMode, resolveSlugRootMode, type SlugRootMode } from './sync-anchor.ts';
+import { resolveSlugForPath } from './sync.ts';
+import { PUSH_SCAN_MAX_FILE_BYTES } from './page-size-policy.ts';
+import { canonicalFilesystemPath } from './persistence/root-registry.ts';
 import {
   isDurabilityHardened, commitWriteThroughFile, currentBranch, getLastPushOutcome,
   type PushLogOutcome,
 } from './brain-repo-durability.ts';
+import { bindOrigin } from './persistence/origin-guard.ts';
+import { readOnlyCheckout } from './persistence/mirror-read-only.ts';
 
 /** Minimal logger surface — structurally compatible with operations.ts `Logger`. */
 export interface WriteThroughLogger {
@@ -40,6 +50,8 @@ export interface WriteThroughLogger {
 export interface WriteThroughResult {
   written: boolean;
   path?: string;
+  /** The bytes written to `path` (set with `written: true` for an inline page; a page stored in segments is streamed and never held whole), so a caller can tell its own write from a later edit. */
+  content?: string;
   /**
    * True when the write was also committed to git (#2426). Only attempted on
    * repos hardened via `gbrain sources harden` (durability hook installed).
@@ -73,7 +85,7 @@ export interface WriteThroughResult {
    *     or DB work.
    *   - no_repo_configured: the resolved target (source `local_path` or, for a
    *     sole-source brain, `sync.repo_path`) is unset (DB-only by design).
-   *   - repo_not_found: target set but missing / not a directory.
+   *   - repo_not_found: target set but relative (#7630), missing, or not a directory.
    *   - source_repo_belongs_to_other_source: the assigned source has no
    *     `local_path`, and `sync.repo_path` is another source's own working tree
    *     — #2018: writing here would pollute that sibling's repo, so we skip.
@@ -85,8 +97,17 @@ export interface WriteThroughResult {
    *     (macOS/Windows default), the target directory already holds a
    *     differently-cased entry that the FS folds onto this page's file, so
    *     writing would silently clobber the OTHER slug's file (#2831) — refused.
+   *   - file_changed: the caller passed `expectedFileBytes` and the file on
+   *     disk no longer holds them (an edit landed after the caller read it) —
+   *     the edit is kept and nothing is written.
+   *   - over_push_scan_cap: the rendered file is over the pre-push secret-scan
+   *     cap (PUSH_SCAN_MAX_FILE_BYTES), so committing it would block every push.
+   *   - mirror_read_only / url_clone: the source is a read-only mirror (#5409,
+   *     #7098) or a clone gbrain owns and pulls (#6946); its checkout is never written.
    */
-  skipped?: 'disabled_by_config' | 'no_repo_configured' | 'repo_not_found' | 'source_repo_belongs_to_other_source' | 'page_not_found_after_write' | 'path_escapes_source_root' | 'case_insensitive_collision';
+  skipped?: 'disabled_by_config' | 'mirror_read_only' | 'url_clone' | 'no_repo_configured' | 'repo_not_found' | 'source_repo_belongs_to_other_source' | 'page_not_found_after_write' | 'path_escapes_source_root' | 'case_insensitive_collision' | 'file_changed' | 'over_push_scan_cap' | 'segmented_page';
+  /** Caller-visible advisory when a permitted DB-only outcome is still risky. */
+  warning?: string;
   /** Set when the render/write/rename itself threw (EACCES, ENOTDIR, disk full). */
   error?: string;
 }
@@ -95,7 +116,38 @@ export interface WritePageThroughOpts {
   sourceId?: string;
   /** Merged over the page's own frontmatter at render time (e.g. provenance). */
   frontmatterOverrides?: Record<string, unknown>;
+  /** Skip a page stored in segments (`segmented_page`): the caller compares the written file as a string (derived writes). */
+  inlineOnly?: boolean;
   logger?: WriteThroughLogger;
+  /**
+   * The file bytes the caller read before writing the database row (null:
+   * the file was absent). Rechecked under the source filesystem lock right
+   * before the rename; a file that changed since is left untouched
+   * (`skipped: 'file_changed'`). Omitted: no preimage check.
+   */
+  expectedFileBytes?: string | null;
+  /** The caller commits the file itself (#8073: one commit per batch), so the hardened per-file commit is skipped. */
+  deferCommit?: boolean;
+  /** GST-2468: the exact file to write instead of the page rendered from its row (a label-only write keeps the file's own bytes). Inline pages only. */
+  fileText?: string;
+}
+
+export function withNoRepoWriteThroughWarning<T extends { written: boolean; skipped?: string; warning?: string }>(result: T, sourceId: string, operation = 'put_page'): T {
+  if (!result.written && result.skipped === 'relative_root') {
+    return {
+      ...result,
+      warning:
+        `${operation} wrote only to the database for source '${sourceId}': its stored repo path is not an absolute directory on this host, so no durable markdown file was created. ` +
+        `Ask the operator to run gbrain sources set-path ${sourceId} <absolute-directory> before relying on the write.`,
+    } as T;
+  }
+  if (result.written || result.skipped !== 'no_repo_configured') return result;
+  return {
+    ...result,
+    warning:
+      `${operation} wrote only to the database for source '${sourceId}': no repo/local_path is configured, so no durable markdown file was created. ` +
+      'Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.',
+  } as T;
 }
 
 /**
@@ -132,8 +184,8 @@ export function sanitizeRecordedSourcePath(raw: string | null | undefined): stri
  * to the slug path.
  */
 export function recordedPathFromFileUri(sourceUri: string | null | undefined, pageRoot: string): string | null {
-  if (!sourceUri || !sourceUri.startsWith('file://')) return null;
-  let abs = sourceUri.slice('file://'.length);
+  if (!sourceUri || !sourceUri.startsWith('file://') || isRelativeFileUri(sourceUri)) return null;
+  let abs = sourceUri.slice('file://'.length).replace(/^localhost(?=\/)/i, '');
   if (!abs) return null;
   // Percent-decode only when it looks encoded — the CLI stores raw paths, so a
   // literal '%' in a filename must not be mangled.
@@ -145,6 +197,7 @@ export function recordedPathFromFileUri(sourceUri: string | null | undefined, pa
     }
   }
   if (abs.includes('\0') || !abs.toLowerCase().endsWith('.md')) return null;
+  if (process.platform === 'win32' && /^\/[A-Za-z]:[\\/]/.test(abs)) abs = abs.slice(1);
   const rel = relative(resolve(pageRoot), resolve(abs));
   if (!rel || isAbsolute(rel) || rel.split(/[\\/]/).some((segment) => segment === '..')) return null;
   return rel;
@@ -213,18 +266,19 @@ export type PageWriteTarget =
 
 /**
  * Scanner-convention `pages.source_path` for a file under `scanRoot` (the
- * root a sync of this source walks). Mirrors sync's #774 rule — a scan root
- * INSIDE a git repo records GIT-ROOT-relative paths (scoped sync), a git-root
- * or non-git root records root-relative — and must stay the exact inverse of
- * `resolveSourceLocalFilePath` (markdown.ts): delete-reconcile keys on this
- * form, so a local_path-relative bind for a subdirectory-scoped source would
- * read as stale and sweep the page while its file is still on disk.
+ * root a sync of this source walks). Mirrors sync's origin rule — a scan root
+ * INSIDE a git repo records GIT-ROOT-relative paths under `git-root` slug mode
+ * (#774) and scan-root-relative paths under `source-root` mode (#4342, #5610);
+ * a git-root or non-git root records root-relative — and must stay the exact
+ * inverse of `resolveSourceLocalFilePath` (markdown.ts): delete-reconcile keys
+ * on this form, so a bind in the other form reads as stale or as a different
+ * origin while its file is still on disk.
  */
-function scannerSourcePath(scanRoot: string, filePath: string): string {
+export function scannerSourcePath(scanRoot: string, filePath: string, slugRootMode: SlugRootMode = 'git-root'): string {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- scanRoot is the operator-written sources.local_path / sync.repo_path config root; canonicalizing it here mints no fs read/write path
   const absRoot = resolve(scanRoot);
   let cursor = absRoot;
-  while (true) {
+  while (slugRootMode === 'git-root') {
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- cursor only walks UP (dirname) from the operator-config root joined with the literal '.git' segment; existsSync boolean probe, no content ever read or served
     if (existsSync(join(cursor, '.git'))) {
       // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- filePath was proven inside writeRoot by isWriteTargetContained before the sole call site (resolvePageWriteTarget); output is an in-memory source_path string, not an fs operand
@@ -236,6 +290,40 @@ function scannerSourcePath(scanRoot: string, filePath: string): string {
   }
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- same: containment-checked filePath relative to the operator-config root, string minting only
   return relative(absRoot, resolve(filePath)).replaceAll('\\', '/');
+}
+
+/** The slug-root mode sync records origins in for this scan root: the pin, or the mode the first sync would pin. */
+export async function scannerSlugRootMode(engine: BrainEngine, sourceId: string, scanRoot: string): Promise<SlugRootMode> {
+  const pinned = await readSlugRootMode(engine, sourceId) ?? (sourceId === 'default' ? await readSlugRootMode(engine, undefined) : null);
+  if (pinned) return pinned;
+  const scope = scannerSourcePath(scanRoot, scanRoot);
+  if (!scope) return 'git-root';
+  return resolveSlugRootMode(engine, { sourceId, explicitGitRoot: false, slugPrefix: resolveSlugForPath(`${scope}/x.md`).slice(0, -2), dryRun: true });
+}
+
+/**
+ * #2018/#7203: the other source whose own working tree is `path` or contains
+ * it, compared by filesystem identity, so a symlink, a trailing slash, or a
+ * macOS case or /private alias still matches. A spelling that cannot be
+ * resolved counts as a match: the leak guard fails closed. `relativeOwns: false`
+ * leaves out live relative rows, for doctor to find an absolute owner beside them.
+ */
+export async function otherSourceOwning(engine: BrainEngine, sourceId: string, path: string, relativeOwns = true): Promise<string | null> {
+  const rows = await engine.executeRaw<{ id: string; local_path: string; archived: boolean }>(
+    `SELECT id, local_path, archived IS TRUE AS archived FROM sources WHERE id <> $1 AND local_path IS NOT NULL AND local_path <> '' ORDER BY id`,
+    [sourceId],
+  );
+  const identity = (spelling: string) => { try { return canonicalFilesystemPath(msysToNativePath(spelling)); } catch { return null; } };
+  const target = identity(path);
+  return rows.find(row => {
+    // #7630: a live source's relative local_path names no known tree, so like any unresolvable spelling it counts as a match.
+    // An absolute path written by another OS (C:\ on POSIX) is not relative, the same reading sync, doctor and --clear use.
+    if (!isHostAbsolutePath(row.local_path) && !isForeignAbsolutePath(row.local_path)) return relativeOwns && !row.archived;
+    const other = identity(row.local_path);
+    if (target === null || other === null) return true;
+    const rel = relative(other, target);
+    return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`);
+  })?.id ?? null;
 }
 
 /**
@@ -269,6 +357,13 @@ function scannerSourcePath(scanRoot: string, filePath: string): string {
  * A NULL `source_path` means the page was born via put/capture and has no
  * file of record yet — the slug-derived path stays correct for those.
  *
+ * `opts.includeDeleted`: resolve from a soft-deleted row too. The default
+ * reads ACTIVE rows only (a tombstone must not steer a live write), but the
+ * purge remediation path in `delete_page` retries the artifact removal for a
+ * TOMBSTONE — whose recorded `source_path` the active-row read would miss,
+ * falling back to the slug-derived twin and reporting a clean
+ * `file_not_present` while the real file survives for sync to resurrect.
+ *
  * Shared by `writePageThrough` AND the facts fence writer (#4204): the fence
  * appends to the page's file, so both writers MUST compute the identical
  * path or the fence lands in a file sync never reads back and the next
@@ -278,35 +373,34 @@ export async function resolvePageWriteTarget(
   engine: BrainEngine,
   slug: string,
   sourceId: string,
+  opts: { includeDeleted?: boolean } = {},
 ): Promise<PageWriteTarget> {
   let filePath: string;
   let writeRoot: string;
   let scanRoot: string;
-  const srcRows = await engine.executeRaw<{ local_path: string | null }>(
-    `SELECT local_path FROM sources WHERE id = $1`,
-    [sourceId],
-  );
+  const srcRow = await engine.getSource(sourceId);
   // gbrain#2955: heal an msys-style local_path (`/c/Users/x`, recorded by a
   // Git Bash `sources add --path` on Windows) before it is joined — raw, it
   // resolves to a phantom `C:\c\Users\x` and every write silently misses the
   // real vault. Identity on POSIX and for already-native paths.
-  const rawLocalPath = srcRows[0]?.local_path ?? null;
+  const rawLocalPath = srcRow?.local_path ?? null;
   const sourceLocalPath = rawLocalPath ? msysToNativePath(rawLocalPath) : null;
 
   const pathRows = await engine.executeRaw<{ source_path: string | null; source_uri: string | null }>(
-    `SELECT source_path, source_uri FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL LIMIT 1`,
+    `SELECT source_path, source_uri FROM pages WHERE source_id = $1 AND slug = $2${opts.includeDeleted ? '' : ' AND deleted_at IS NULL'} LIMIT 1`,
     [sourceId, slug],
   );
   const recordedPath = sanitizeRecordedSourcePath(pathRows[0]?.source_path);
   const recordedUri = pathRows[0]?.source_uri ?? null;
 
   if (sourceLocalPath) {
-    if (!existsSync(sourceLocalPath) || !statSync(sourceLocalPath).isDirectory()) {
+    // #7630: a relative local_path (a legacy ".") names whatever directory gbrain runs from, never the source's tree.
+    if (!isHostAbsolutePath(sourceLocalPath) || !existsSync(sourceLocalPath) || !statSync(sourceLocalPath).isDirectory()) {
       return { ok: false, skipped: 'repo_not_found' };
     }
     filePath = recordedPath
       // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- result passes isWriteTargetContained before any write (#4204/#4289 guard)
-      ? resolveSourceLocalFilePath(sourceLocalPath, recordedPath) ?? join(sourceLocalPath, `${slug}.md`)
+      ? resolveSourceLocalFilePath(sourceLocalPath, recordedPath, slug, await scannerSlugRootMode(engine, sourceId, sourceLocalPath)) ?? join(sourceLocalPath, `${slug}.md`)
       : join(sourceLocalPath, recordedPathFromFileUri(recordedUri, sourceLocalPath) ?? `${slug}.md`); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- result passes isWriteTargetContained before any write (#4204/#4289 guard)
     writeRoot = sourceLocalPath;
     scanRoot = sourceLocalPath;
@@ -315,21 +409,18 @@ export async function resolvePageWriteTarget(
     if (!repoPath) {
       return { ok: false, skipped: 'no_repo_configured' };
     }
-    if (!existsSync(repoPath) || !statSync(repoPath).isDirectory()) {
+    if (!isHostAbsolutePath(repoPath) || !existsSync(repoPath) || !statSync(repoPath).isDirectory()) {
       return { ok: false, skipped: 'repo_not_found' };
-    }
-    // Leak guard: refuse to write into a path that is some OTHER source's
-    // own working tree (#2018).
-    const collide = await engine.executeRaw<{ one: number }>(
-      `SELECT 1 AS one FROM sources WHERE id <> $1 AND local_path = $2 LIMIT 1`,
-      [sourceId, repoPath],
-    );
-    if (collide.length > 0) {
-      return { ok: false, skipped: 'source_repo_belongs_to_other_source' };
     }
     const pageRoot = sourceId === 'default' ? repoPath : join(repoPath, '.sources', sourceId);
     const knownPath = recordedPath ?? recordedPathFromFileUri(recordedUri, pageRoot);
     filePath = knownPath ? join(pageRoot, knownPath) : resolvePageFilePath(repoPath, slug, sourceId);
+    // Leak guard: refuse a file inside some OTHER source's own working tree
+    // (#2018) under any spelling, whether sync.repo_path is that tree, lies
+    // inside it, or contains it (#7203).
+    if (await otherSourceOwning(engine, sourceId, filePath)) {
+      return { ok: false, skipped: 'source_repo_belongs_to_other_source' };
+    }
     writeRoot = repoPath;
     // pageRoot, not repoPath: a later `sources add --path <pageRoot>` scan
     // walks pageRoot, so the bind must speak that scan's convention.
@@ -345,14 +436,16 @@ export async function resolvePageWriteTarget(
     return { ok: false, skipped: 'path_escapes_source_root' };
   }
 
-  return { ok: true, filePath, writeRoot, sourcePathToBind: scannerSourcePath(scanRoot, filePath) };
+  return { ok: true, filePath, writeRoot, sourcePathToBind: scannerSourcePath(scanRoot, filePath, await scannerSlugRootMode(engine, sourceId, scanRoot)) };
 }
 
 /**
  * Render the DB row for `slug` to markdown and atomically write it under
  * `sync.repo_path`. Never throws — failures are reported via the result's
- * `skipped` / `error` fields (the DB write is the durable sink; the file is
- * best-effort and reconciled by the next `gbrain sync`).
+ * `skipped` / `error` fields. put_page calls it before its transaction commits
+ * and rejects non-deliberate skips so a file failure rolls back the DB write.
+ * A read-only mirror source is skipped (`mirror_read_only`, #7098), and so is a
+ * clone gbrain owns on an unmanaged brain (`url_clone`, #6946).
  */
 export async function writePageThrough(
   engine: BrainEngine,
@@ -369,21 +462,40 @@ export async function writePageThrough(
     if (await isWriteThroughDisabled(engine)) {
       return { written: false, skipped: 'disabled_by_config' };
     }
+    const readOnly = await readOnlyCheckout(engine, sourceId);
+    if (readOnly) return { written: false, skipped: readOnly };
     const target = await resolvePageWriteTarget(engine, slug, sourceId);
     if (!target.ok) {
       return { written: false, skipped: target.skipped };
     }
     const { filePath, writeRoot, sourcePathToBind } = target;
+    if (!hasSourceFilesystemLock(writeRoot)) {
+      return await withSourceFilesystemLock(engine, writeRoot, () => writePageThrough(engine, slug, opts));
+    }
 
     const writtenPage = await engine.getPage(slug, { sourceId });
     if (!writtenPage) {
       return { written: false, skipped: 'page_not_found_after_write' };
     }
 
-    const tags = await engine.getTags(slug, { sourceId });
-    const md = serializePageToMarkdown(writtenPage, tags, {
+    const segmented = isSegmentedPage(writtenPage);
+    if (segmented && (opts.inlineOnly || opts.fileText !== undefined)) return { written: false, skipped: 'segmented_page' };
+    if (segmented && opts.frontmatterOverrides) {
+      return { written: false, error: `page ${slug} is stored in segments, and its file is streamed as gbrain export writes it, without frontmatter overrides` };
+    }
+    const md = segmented ? null : opts.fileText ?? serializePageToMarkdown(writtenPage, await engine.getTags(slug, { sourceId }), {
       frontmatterOverrides: opts.frontmatterOverrides,
     });
+    // A segmented body alone over the cap is refused before its segments are streamed to measure the file.
+    const overByBody = segmented && Number((writtenPage as { body_bytes?: number | string | null }).body_bytes ?? 0) > PUSH_SCAN_MAX_FILE_BYTES;
+    const streamed = segmented && !overByBody ? await segmentedPageFile(engine, slug, sourceId) : null;
+    if (segmented && !overByBody && !streamed) return { written: false, skipped: 'page_not_found_after_write' };
+    // The pre-push secret scan refuses to push any file it cannot scan, so a
+    // file over its cap would block every later push of the brain repo.
+    if (overByBody || (md !== null ? Buffer.byteLength(md, 'utf-8') : streamed!.bytes) > PUSH_SCAN_MAX_FILE_BYTES) {
+      opts.logger?.warn(`[write-through] ${slug}: the rendered file is over the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
+      return { written: false, skipped: 'over_push_scan_cap' };
+    }
 
     // #2831: two distinct DB slugs differing only by case (FOO vs foo) resolve
     // to the SAME file on a case-insensitive filesystem — the second write
@@ -413,43 +525,23 @@ export async function writePageThrough(
     // EEXIST when the directory already exists (POSIX no-ops it). That aborts
     // the put_page / enrich / capture write-through whenever the prefix dir
     // already exists, silently leaving the DB and the .md file plane out of sync.
+    const fileChanged = () => opts.expectedFileBytes !== undefined
+      && (existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null) !== opts.expectedFileBytes;
+    if (fileChanged()) return { written: false, skipped: 'file_changed' };
+
+    await engine.transaction(tx => bindOrigin(tx, { sourceId, slug, sourcePath: sourcePathToBind, onlyIfUnset: true, liveOnly: true }));
+    assertSourceFilesystemActive();
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-
-    // Atomic write: unique temp sibling + rename. Unique name (pid + random)
-    // so two concurrent saves to the same target can't clobber each other's
-    // temp file. Clean up the temp on any failure so we never leak a stray
-    // `.tmp` next to the real file.
-    const tmpPath = `${filePath}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`;
+    assertSourceFilesystemActive();
+    if (fileChanged()) return { written: false, skipped: 'file_changed' };
+    const changedWhileStaging = new Error('file_changed');
+    const verify = () => { assertSourceFilesystemActive(); if (fileChanged()) throw changedWhileStaging; };
     try {
-      writeFileSync(tmpPath, md, 'utf8');
-      renameSync(tmpPath, filePath);
-    } catch (writeErr) {
-      try {
-        if (existsSync(tmpPath)) unlinkSync(tmpPath);
-      } catch {
-        // best-effort cleanup; surface the original write error below
-      }
-      throw writeErr;
-    }
-
-    // #4247: a page born via put/capture/reverse-write keeps source_path=NULL
-    // forever — mtime-watermark incremental sync never rescans an untouched
-    // file — so bind the just-materialized file of record now. NULL-guarded so
-    // a scanner-recorded path is never rewritten; best-effort because row and
-    // file are already durable and a full sync can still heal the bookkeeping.
-    try {
-      await engine.executeRaw(
-        `UPDATE pages
-            SET source_path = $1
-          WHERE source_id = $2
-            AND slug = $3
-            AND deleted_at IS NULL
-            AND source_path IS NULL`,
-        [sourcePathToBind, sourceId, slug],
-      );
-    } catch (bindErr) {
-      const msg = bindErr instanceof Error ? bindErr.message : String(bindErr);
-      opts.logger?.warn(`[write-through] wrote ${slug} but could not bind source_path: ${msg}`);
+      if (md !== null) atomicWriteFileSync(filePath, md, { verify });
+      else await writeStreamedFile(engine, filePath, streamed!, verify);
+    } catch (error) {
+      if (error === changedWhileStaging) return { written: false, skipped: 'file_changed' };
+      throw error;
     }
 
     // #2426: on a durability-hardened repo (user ran `gbrain sources harden`),
@@ -462,11 +554,12 @@ export async function writePageThrough(
     let pushed: 'pending' | undefined;
     let lastPushStatus: PushLogOutcome | undefined;
     try {
-      if (isDurabilityHardened(writeRoot)) {
+      assertSourceFilesystemActive();
+      if (!opts.deferCommit && isDurabilityHardened(writeRoot)) {
         committed = commitWriteThroughFile(writeRoot, filePath, slug);
         if (committed) {
           pushed = 'pending';
-          lastPushStatus = getLastPushOutcome(currentBranch(writeRoot));
+          lastPushStatus = getLastPushOutcome(currentBranch(writeRoot), writeRoot);
         }
       }
     } catch { /* best-effort */ }
@@ -474,6 +567,7 @@ export async function writePageThrough(
     return {
       written: true,
       path: filePath,
+      ...(md !== null ? { content: md } : {}),
       ...(committed ? { committed, pushed, lastPushStatus } : {}),
     };
   } catch (e) {
@@ -483,19 +577,63 @@ export async function writePageThrough(
   }
 }
 
+/**
+ * The file of a page stored in segments, with the bytes `gbrain export` writes for it: measured from the segments of
+ * the generation its snapshot names (unreadPageFile), as a segmented publication prepares its file, so it is sized
+ * before anything is bound or written. Null when the page is gone. Read on `engine` as given, so a caller inside a
+ * transaction (an owner repair) reads the rows it just wrote.
+ */
+async function segmentedPageFile(engine: BrainEngine, slug: string, sourceId: string): Promise<StreamedFileContent | null> {
+  const { unreadPageFile } = await import('./persistence/page-prepare.ts');
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId });
+  return snapshot ? unreadPageFile(engine, snapshot) : null;
+}
+
+/**
+ * Streams measured file content to `filePath` through the staging writer the withdrawal mirror and restore_page use
+ * (stageStreamedContent: an in-progress name, renamed once whole; bytes that are not the measured ones refuse as
+ * `revision_conflict`), keeping an existing file's mode as atomicWriteFileSync does, then renames it over `filePath`
+ * after `verify`. Never held as one string, whatever its size.
+ */
+async function writeStreamedFile(engine: BrainEngine, filePath: string, content: StreamedFileContent, verify: () => void): Promise<void> {
+  const { stageStreamedContent } = await import('./persistence/large-file.ts');
+  let mode: number | null = null;
+  try { if (existsSync(filePath)) mode = statSync(filePath).mode & 0o7777; } catch { /* stat raced a delete: default mode */ }
+  const stage = { path: atomicStagingPath(filePath), bytes: content.bytes, hash: content.hash };
+  await stageStreamedContent(engine, filePath, content, stage, mode);
+  try {
+    verify();
+    renameSync(stage.path, filePath);
+  } catch (error) {
+    rmSync(stage.path, { force: true });
+    throw error;
+  }
+  flushDirectory(dirname(filePath));
+}
+
 export interface DeleteThroughResult {
   /** True when an artifact existed and was unlinked. */
   removed: boolean;
   /** The path that was removed (or would have been). */
   path?: string;
   /**
+   * True when the removal was also committed (path-limited) because the repo
+   * is durability-hardened — the delete-side twin of
+   * `WriteThroughResult.committed`. Absent on unhardened repos and when the
+   * best-effort commit did not land (the unlink still stands).
+   */
+  committed?: boolean;
+  /**
    * Non-error reasons nothing was removed. Shares the target-resolution skip
    * vocabulary (kept in lockstep via the Extract), plus:
    *   - disabled_by_config: the operator opted the brain out of the disk sink.
+   *   - mirror_read_only / url_clone: the source is a read-only mirror (#7098) or a clone gbrain owns and pulls (#6946); its checkout is never written.
    *   - file_not_present: the page had no artifact on disk (DB-only page, or
    *     already removed by hand) — a clean no-op, not a failure.
+   *   - file_changed: the caller passed `expectedFileBytes` and the file no
+   *     longer holds them (an edit landed after the caller read it) — kept.
    */
-  skipped?: 'disabled_by_config' | 'file_not_present' | Extract<PageWriteTarget, { ok: false }>['skipped'];
+  skipped?: 'disabled_by_config' | 'mirror_read_only' | 'url_clone' | 'file_not_present' | 'file_changed' | Extract<PageWriteTarget, { ok: false }>['skipped'];
   /** Set when the unlink itself threw (EACCES, EPERM, read-only mount). */
   error?: string;
 }
@@ -523,11 +661,15 @@ export interface DeleteThroughResult {
  * stamp would miss the recorded path, fall back to the slug-derived twin, and
  * report a clean `file_not_present` no-op while the REAL artifact stayed on
  * disk — the very silent-no-op class this helper exists to close.
+ *
+ * `opts.expectedFileBytes`: the file bytes the caller compared; rechecked
+ * under the source filesystem lock right before the unlink, and a file that
+ * changed since is kept (`skipped: 'file_changed'`).
  */
 export async function deletePageThrough(
   engine: BrainEngine,
   slug: string,
-  opts: { sourceId?: string; logger?: WriteThroughLogger; target?: PageWriteTarget } = {},
+  opts: { sourceId?: string; logger?: WriteThroughLogger; target?: PageWriteTarget; expectedFileBytes?: string; deferCommit?: boolean } = {},
 ): Promise<DeleteThroughResult> {
   const sourceId = opts.sourceId ?? 'default';
   try {
@@ -536,16 +678,38 @@ export async function deletePageThrough(
     if (await isWriteThroughDisabled(engine)) {
       return { removed: false, skipped: 'disabled_by_config' };
     }
+    const readOnly = await readOnlyCheckout(engine, sourceId);
+    if (readOnly) return { removed: false, skipped: readOnly };
     const target = opts.target ?? await resolvePageWriteTarget(engine, slug, sourceId);
     if (!target.ok) return { removed: false, skipped: target.skipped };
-    const { filePath } = target;
+    const { filePath, writeRoot } = target;
+    if (!hasSourceFilesystemLock(target.writeRoot)) {
+      return await withSourceFilesystemLock(engine, target.writeRoot, () => deletePageThrough(engine, slug, opts));
+    }
 
     if (!existsSync(filePath)) {
       return { removed: false, path: filePath, skipped: 'file_not_present' };
     }
+    if (opts.expectedFileBytes !== undefined && readFileSync(filePath, 'utf-8') !== opts.expectedFileBytes) {
+      return { removed: false, path: filePath, skipped: 'file_changed' };
+    }
 
+    assertSourceFilesystemActive();
     unlinkSync(filePath);
-    return { removed: true, path: filePath };
+    // Mirror writePageThrough (#2426): on a durability-hardened repo, commit
+    // the removal (path-limited) so the post-commit hook pushes it. Pre-fix
+    // the deletion sat in the working tree as an uncommitted ` D` — invisible
+    // to commit-driven sync (the autopilot's own sync then warned "N
+    // uncommitted file(s) invisible to commit-driven sync") until a human
+    // committed it by hand. Best-effort, like the write side: a commit failure
+    // never fails the delete (the DB row + the unlink are the durable state).
+    let committed = false;
+    try {
+      if (!opts.deferCommit && isDurabilityHardened(writeRoot)) {
+        committed = commitWriteThroughFile(writeRoot, filePath, slug, 'delete write-through');
+      }
+    } catch { /* best-effort */ }
+    return { removed: true, path: filePath, ...(committed ? { committed } : {}) };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     opts.logger?.warn(`[write-through] delete failed for ${slug}: ${msg}`);

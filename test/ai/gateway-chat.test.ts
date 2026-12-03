@@ -5,7 +5,7 @@
  *   - chat() resolves provider:model strings + aliases
  *   - assertTouchpoint surfaces chat-only providers correctly
  *   - getChatModel() default + override
- *   - chat_fallback_chain plumbing (config plumbing only — chatWithFallback ships in commit 3)
+ *   - chat_fallback_chain plumbing (the fallback loop itself: test/ai/gateway-chat-fallback.test.ts)
  *   - new openai-compat recipes (deepseek, groq, together) parse + resolve
  *   - new ChatTouchpoint shape: supports_subagent_loop, supports_prompt_cache
  *   - mapStopReason via the chat() boundary (mocked client) — refusal / content_filter / tool_calls / end / length
@@ -33,14 +33,10 @@ import { AIConfigError } from '../../src/core/ai/errors.ts';
 import { listRecipes, getRecipe } from '../../src/core/ai/recipes/index.ts';
 import type { Recipe } from '../../src/core/ai/types.ts';
 
-// Test isolation (check-test-isolation R5): this file calls configureGateway(),
-// which is process-global. A reset in beforeEach / a test body runs BEFORE the
-// leak, so restore the preload baseline when the file finishes; otherwise the
-// NEXT file in this shard process inherits the last test's gateway shape in its
-// beforeAll (which runs before the preload's per-test beforeEach can repair it).
-afterAll(() => {
-  resetGateway();
-});
+// These cases configure the gateway without an embedding model (the default
+// shape). Restore the suite baseline so files that share this Bun process
+// (CI runs a shard in one process) keep the pinned embedding shape.
+afterAll(() => resetGateway());
 
 describe('chat touchpoint — recipe registry', () => {
   test('all hosted tool-loop providers ship a chat touchpoint with supports_subagent_loop', () => {
@@ -73,7 +69,12 @@ describe('chat touchpoint — recipe registry', () => {
     // it is a property of the whole provider. Anything else must declare no
     // caching.
     const PREDICATE = new Set(['openai', 'openrouter', 'google']);
-    const ALWAYS_CACHES = new Set(['anthropic', 'deepseek', 'llama-server']);
+    // claude-cli caches for the whole provider, so it is a boolean, not a
+    // predicate: Claude Code caches automatically on every model it routes,
+    // `--print` runs included. See the recipe for the measurement and
+    // test/ai/recipe-claude-cli-prompt-cache.test.ts for the behavior.
+    // Particle caches prompts server-side and bills cached input separately.
+    const ALWAYS_CACHES = new Set(['anthropic', 'deepseek', 'llama-server', 'claude-cli', 'particle']);
     for (const r of listRecipes()) {
       if (!r.touchpoints.chat) continue;
       const flag = r.touchpoints.chat.supports_prompt_cache;
@@ -234,9 +235,9 @@ describe('chat touchpoint — model resolver + aliases (Codex F-OV-5)', () => {
 describe('chat touchpoint — gateway config plumbing', () => {
   beforeEach(() => resetGateway());
 
-  test('default chat_model is anthropic:claude-sonnet-4-6', () => {
+  test('default chat_model is anthropic:claude-sonnet-5-5', () => {
     configureGateway({ env: {} });
-    expect(getChatModel()).toBe('anthropic:claude-sonnet-4-6');
+    expect(getChatModel()).toBe('anthropic:claude-sonnet-5-5');
   });
 
   test('explicit chat_model overrides the default', () => {
@@ -292,32 +293,6 @@ describe('chat touchpoint — config alias resolution', () => {
       env: { ANTHROPIC_API_KEY: 'fake' },
     });
     expect(isAvailable('chat')).toBe(true);
-  });
-});
-
-describe('chat touchpoint — chat() smoke + stop-reason mapping (Codex D8)', () => {
-  // We exercise chat() against a mocked AI-SDK 'generateText' to assert the
-  // gateway's structural-signal mapping (mapStopReason) covers refusal,
-  // content_filter, tool_calls, end, length without the regex layer (commit 3).
-  // A full integration test against real provider HTTP lives in
-  // test/e2e/agent-multi-provider.test.ts (commit 2).
-  //
-  // We can't easily monkey-patch ESM imports inside Bun's runtime; instead we
-  // write an end-to-end assertion against the resolver logic + verify the
-  // chat() function exists with the documented signature.
-
-  test('chat() function is exported with the expected signature', async () => {
-    const mod = await import('../../src/core/ai/gateway.ts');
-    expect(typeof mod.chat).toBe('function');
-    // Signature check: must accept ChatOpts. We don't call it without a real
-    // provider key — that's the e2e job.
-  });
-
-  test('ChatBlock + ChatMessage + ChatResult types are exported', async () => {
-    // Type-only assertion: if these imports compile, we're good. The test
-    // body is just a runtime touch.
-    const mod = await import('../../src/core/ai/gateway.ts');
-    expect(mod).toBeDefined();
   });
 });
 
@@ -427,6 +402,52 @@ describe('chat touchpoint — provider_chat_options passthrough', () => {
 
     expect(providerOptions).toEqual({
       deepseek: { thinking: { type: 'disabled' } },
+    });
+  });
+
+  test('anthropic call-scoped thinking override wins without dropping configured siblings (#5331)', async () => {
+    // From @kvnloo's #5972: the generic providerOptions merge is a per-call
+    // seam where call-scoped leaves win and configured siblings survive.
+    const providerOptions = await captureProviderOptions({
+      chat_model: 'anthropic:claude-sonnet-4-6',
+      provider_chat_options: {
+        anthropic: {
+          thinking: { type: 'adaptive' },
+          cacheControl: { type: 'ephemeral', ttl: '1h' },
+        },
+      },
+      env: { ANTHROPIC_API_KEY: 'fake' },
+    }, {
+      providerOptions: { anthropic: { thinking: { type: 'disabled' } } },
+    });
+
+    expect(providerOptions).toEqual({
+      anthropic: {
+        thinking: { type: 'disabled' },
+        cacheControl: { type: 'ephemeral', ttl: '1h' },
+      },
+    });
+  });
+
+  test("thinking: 'off' replaces a configured thinking object instead of merging into it (#5331)", async () => {
+    // A deep merge of { type: 'disabled' } into { type: 'enabled', budgetTokens }
+    // keeps budgetTokens; the switch replaces the whole thinking object.
+    const providerOptions = await captureProviderOptions({
+      chat_model: 'anthropic:claude-sonnet-4-6',
+      provider_chat_options: {
+        anthropic: {
+          thinking: { type: 'enabled', budgetTokens: 4000 },
+          cacheControl: { type: 'ephemeral', ttl: '1h' },
+        },
+      },
+      env: { ANTHROPIC_API_KEY: 'fake' },
+    }, { thinking: 'off' });
+
+    expect(providerOptions).toEqual({
+      anthropic: {
+        thinking: { type: 'disabled' },
+        cacheControl: { type: 'ephemeral', ttl: '1h' },
+      },
     });
   });
 

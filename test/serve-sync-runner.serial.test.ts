@@ -22,6 +22,7 @@ import { execSync } from 'child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { withSourceFilesystemLock } from '../src/core/minions/source-filesystem.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import {
   __deferredEmbedsPendingForTests,
@@ -95,6 +96,42 @@ describe('serve-sync-runner delegated jobs', () => {
     if (repoPath) rmSync(repoPath, { recursive: true, force: true });
   });
 
+  test('the legacy shared-secret sync lane cannot promote itself to a managed writer', async () => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    try {
+      const started = startDelegatedSync(engine, { sourceId: 'default', noPull: true, timeoutSeconds: 30 }, 'token-no-promotion');
+      const terminal = await waitForTerminal(started.jobId!);
+      expect(terminal.state).toBe('error');
+      expect(terminal.jobError).toContain('shared-secret sync delegation');
+      expect(await engine.executeRaw('SELECT id FROM pages')).toHaveLength(0);
+      expect(await engine.executeRaw('SELECT id FROM persistence_requests')).toHaveLength(0);
+    } finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1'); }
+  });
+
+  test('activation after the legacy preflight still cannot grant CLI authority', async () => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    let preflight = true;
+    const crossingActivation = new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      // The managed-mode read is the typed `readManagedModeRows` method.
+      if (key === 'readManagedModeRows') return async () => {
+        if (preflight) {
+          preflight = false; return [{ enabled: false }]; // activation occurs after this earlier snapshot
+        }
+        return target.readManagedModeRows();
+      };
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    try {
+      const started = startDelegatedSync(crossingActivation, { sourceId: 'default', noPull: true, timeoutSeconds: 30 }, 'token-activation-race');
+      const terminal = await waitForTerminal(started.jobId!);
+      expect(preflight).toBe(false); expect(terminal.state).toBe('error');
+      expect(terminal.jobError).toContain('durable CLI registration');
+      expect(await engine.executeRaw('SELECT id FROM pages')).toHaveLength(0);
+      expect(await engine.executeRaw('SELECT id FROM persistence_requests')).toHaveLength(0);
+    } finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1'); }
+  });
+
   test('start → status polls → done with a real WireSyncResult; embeds deferred', async () => {
     const start = startDelegatedSync(
       engine,
@@ -123,7 +160,60 @@ describe('serve-sync-runner delegated jobs', () => {
     expect(await engine.getPage('topics/alpha')).not.toBeNull();
   }, 60_000);
 
-  test('single-flight: a different token while running answers busy with the jobId', () => {
+  test('#8354: done is published only after the run settles its markers and schedules the deferred embeds', async () => {
+    // The post-run marker re-check is slowed so a status poll lands inside it: done must not be visible yet.
+    let markerReads = 0;
+    const slowSettle = new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key === 'executeRaw') return async (sql: string, params?: unknown[]) => {
+        if (sql.includes('FROM sync_wanted_markers m JOIN sources') && ++markerReads > 1) await new Promise((r) => setTimeout(r, 400));
+        return target.executeRaw(sql, params);
+      };
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    const start = startDelegatedSync(slowSettle, { sourceId: 'default', noPull: true, timeoutSeconds: 120 }, 'token-8354');
+    expect(start.ok).toBe(true);
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const s = getDelegatedSyncStatus(start.jobId!);
+      if (s.ok && (s.state === 'done' || s.state === 'error')) {
+        expect(s.state).toBe('done');
+        expect(markerReads).toBeGreaterThan(1);
+        expect(__deferredEmbedsPendingForTests()).toBe(true);
+        expect(isDelegatedSyncRunning()).toBe(false);
+        break;
+      }
+      if (Date.now() > deadline) throw new Error('job did not settle');
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }, 60_000);
+
+  test('#8354: a client abort while the finished run settles its markers leaves it done, never aborting', async () => {
+    let markerReads = 0;
+    let release!: () => void;
+    const settling = new Promise<void>((r) => { release = r; });
+    let inSettle!: () => void;
+    const entered = new Promise<void>((r) => { inSettle = r; });
+    const slowSettle = new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key === 'executeRaw') return async (sql: string, params?: unknown[]) => {
+        if (sql.includes('FROM sync_wanted_markers m JOIN sources') && ++markerReads > 1) { inSettle(); await settling; }
+        return target.executeRaw(sql, params);
+      };
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    const start = startDelegatedSync(slowSettle, { sourceId: 'default', noPull: true, timeoutSeconds: 120 }, 'token-8354-abort');
+    await entered;
+    const ab = abortDelegatedSync(start.jobId!);
+    expect(ab.ok).toBe(true);
+    expect(ab.state).toBe('running');
+    release();
+    const s = await waitForTerminal(start.jobId!);
+    expect(s.state).toBe('done');
+    expect(s.result!.added).toBe(2);
+  }, 60_000);
+
+  test('single-flight: a different token while running answers busy with the jobId', async () => {
     const first = startDelegatedSync(engine, { noPull: true, timeoutSeconds: 60, sourceId: 'default' }, 'token-a');
     expect(first.ok).toBe(true);
     // Same tick — the async job body has not settled, so the guard must hold.
@@ -131,7 +221,10 @@ describe('serve-sync-runner delegated jobs', () => {
     expect(second.ok).toBe(false);
     expect(second.error).toBe('busy');
     expect(second.jobId).toBe(first.jobId);
-  });
+    // The job shares this file's engine and the 'default' source row: left running, it reads a later test's
+    // local_path and imports that test's repo into the shared brain.
+    await waitForTerminal(first.jobId!);
+  }, 60_000);
 
   test('clientToken attach: running retry returns the SAME job; terminal retry returns completed', async () => {
     const first = startDelegatedSync(engine, { noPull: true, timeoutSeconds: 60, sourceId: 'default' }, 'token-attach');
@@ -163,6 +256,10 @@ describe('serve-sync-runner delegated jobs', () => {
     expect(s.state).toBe('done');
     expect(s.result!.status).toBe('partial');
     expect(['timeout', 'pull_timeout', 'stall_timeout']).toContain(s.result!.reason!);
+    expect(s.result!.filesImported).toBe(0);
+    expect(await engine.getPage('topics/alpha')).toBeNull();
+    const [source] = await engine.executeRaw<{ last_commit: string | null }>("SELECT last_commit FROM sources WHERE id = 'default'");
+    expect(source.last_commit).toBeNull();
 
     // Resume: a fresh delegated run completes the remainder.
     const second = startDelegatedSync(engine, { noPull: true, timeoutSeconds: 120, sourceId: 'default' }, 'token-resume');
@@ -171,6 +268,25 @@ describe('serve-sync-runner delegated jobs', () => {
     expect(['first_sync', 'synced', 'up_to_date']).toContain(s2.result!.status);
     expect(await engine.getPage('topics/alpha')).not.toBeNull();
     expect(await engine.getPage('topics/beta')).not.toBeNull();
+  }, 60_000);
+
+  test('abort while waiting for the filesystem lock remains a zero-work partial', async () => {
+    let release!: () => void, entered!: () => void;
+    const acquired = new Promise<void>(resolve => { entered = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const writer = withSourceFilesystemLock(engine, repoPath, async () => { entered(); await held; });
+    await acquired;
+    try {
+      const start = startDelegatedSync(engine, { noPull: true, timeoutSeconds: 120, sourceId: 'default' }, 'token-lock-wait');
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(getDelegatedSyncStatus(start.jobId!).state).toBe('running');
+      expect(abortDelegatedSync(start.jobId!).ok).toBe(true);
+      const status = await waitForTerminal(start.jobId!);
+      expect(status.state).toBe('done');
+      expect(status.result!.status).toBe('partial');
+      expect(status.result!.filesImported).toBe(0);
+      expect(await engine.getPage('topics/alpha')).toBeNull();
+    } finally { release(); await writer; }
   }, 60_000);
 
   test('unknown jobId: status and abort answer unknown_job (serve restarted mid-sync)', () => {

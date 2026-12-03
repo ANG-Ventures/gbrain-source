@@ -21,6 +21,7 @@
 
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { installFixtureChunks } from '../helpers/page-projection.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { hybridSearch } from '../../src/core/search/hybrid.ts';
 import { classifyQueryIntent } from '../../src/core/search/query-intent.ts';
@@ -50,7 +51,7 @@ beforeAll(async () => {
     compiled_truth: 'a moat that grows stronger the longer it persists, snowballing returns from early wins',
     timeline: 'a moat that grows stronger the longer it persists, snowballing returns from early wins',
   });
-  await engine.upsertChunks('concepts/durable-moat-example', [
+  await installFixtureChunks(engine, 'concepts/durable-moat-example', [
     {
       chunk_index: 0,
       chunk_text: 'a moat that grows stronger the longer it persists, snowballing returns from early wins',
@@ -68,7 +69,7 @@ beforeAll(async () => {
     compiled_truth: 'the compounding advantage idea came up in notes',
     timeline: 'the compounding advantage idea came up: compounding advantage idea',
   });
-  await engine.upsertChunks('notes/compounding-advantage-idea-notes', [
+  await installFixtureChunks(engine, 'notes/compounding-advantage-idea-notes', [
     {
       chunk_index: 0,
       chunk_text: 'the compounding advantage idea came up: compounding advantage idea',
@@ -80,10 +81,8 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  resetGateway(); // R5: restore the preload baseline for later files in this shard
   await engine.disconnect();
-  // configureGateway above mutates the PROCESS-GLOBAL gateway; restore the
-  // preload baseline so later files in this bun shard don't inherit it.
-  resetGateway();
 });
 
 describe('concept-intent weights (Cat 13)', () => {

@@ -37,9 +37,9 @@
  * Tier mapping mirrors the Anthropic ladder in TIER_DEFAULTS:
  *   utility → cheapest class (luna | nano | mini), reasoning/subagent → mid
  *   class (terra, else the flagship), deep → top class (sol | pro, else the
- *   bare family alias). utility/reasoning/subagent come from the newest family
- *   that has a terra; deep from the newest family. Ids containing "astra" are
- *   never ranked.
+ *   bare family alias). A family with no bare alias names each tier on its
+ *   own release (gpt-6-luna, gpt-6.2-sol), so a tier it lacks comes from the
+ *   newest family of the same generation that has it.
  */
 
 import { readFileSync, writeFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
@@ -47,6 +47,7 @@ import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { configDir } from '../config.ts';
 import { canonicalLookup } from '../model-pricing.ts';
+import { providerDeclineRecord } from '../setup/local-receipts.ts';
 // Type-only import — erased at compile, so no runtime cycle with
 // model-config.ts (which imports this module for the sync overlay).
 import type { ModelTier } from '../model-config.ts';
@@ -110,8 +111,6 @@ export interface ParsedOpenAIChatId {
 
 /** Parse a chat-shaped GPT id; null for anything outside the known grammar. */
 export function parseOpenAIChatId(id: string): ParsedOpenAIChatId | null {
-  // Astra is opt-in only (fleet seat policy): never an automatic pick for any tier.
-  if (id.includes('astra')) return null;
   const m = /^gpt-(\d+)(?:\.(\d+))?(?:-([a-z]+))?$/.exec(id);
   if (!m) return null;
   const suffix = m[3] ?? '';
@@ -152,7 +151,11 @@ export function rankOpenAIChatModels(
 
   const newestFamily = eligible.reduce((best, p) =>
     familyCmp(p.family, best) > 0 ? p.family : best, eligible[0].family);
-  const members = eligible.filter((p) => familyCmp(p.family, newestFamily) === 0);
+  const newest = eligible.filter((p) => familyCmp(p.family, newestFamily) === 0);
+  const members = newest.some((p) => p.suffix === '')
+    ? newest
+    : [...newest, ...eligible.filter((p) => p.family[0] === newestFamily[0] && familyCmp(p.family, newestFamily) < 0
+        && !newest.some((n) => n.suffix === p.suffix)).sort((a, b) => familyCmp(b.family, a.family))];
   // Only surface an unpriced id when its family is strictly NEWER than the
   // newest priced family — accounts often still list obsolete unpriced ids
   // (legacy families), and warning about those tells a release engineer to
@@ -161,28 +164,17 @@ export function rankOpenAIChatModels(
     ? newestSkipped.id
     : undefined;
 
-  // Tier picks degrade WITHIN a family — an account exposing only a partial
-  // family (e.g. terra/luna without sol or the bare alias) still gets usable
-  // tiers rather than tiers:null and a static fallback the account may not
-  // serve. Since `fam` is non-empty, every tier resolves.
-  const ladder = (fam: ParsedOpenAIChatId[]) => {
-    // Top: named top tier, else the bare family alias, else the best remaining.
-    const top = pickBySuffix(fam, TOP_SUFFIXES) ?? pickBySuffix(fam, [''])
-      ?? pickBySuffix(fam, MID_SUFFIXES) ?? pickBySuffix(fam, CHEAP_SUFFIXES);
-    // Mid: named mid tier, else the bare alias, else top.
-    const mid = pickBySuffix(fam, MID_SUFFIXES) ?? pickBySuffix(fam, ['']) ?? top;
-    // Cheap: named cheap tier, else mid.
-    return { top, mid, cheap: pickBySuffix(fam, CHEAP_SUFFIXES) ?? mid };
-  };
-  const { top } = ladder(members);
-  // Routine tiers (utility/reasoning/subagent) anchor on the newest family that
-  // ships a terra-class model, so a new top-class pricing row (gpt-6.2-sol) never
-  // moves them onto a dearer model by accident. No terra anywhere: newest family.
-  const terraFamily = eligible.filter((p) => (MID_SUFFIXES as readonly string[]).includes(p.suffix))
-    .reduce<[number, number] | null>((best, p) => (!best || familyCmp(p.family, best) > 0 ? p.family : best), null);
-  const { mid, cheap } = terraFamily
-    ? ladder(eligible.filter((p) => familyCmp(p.family, terraFamily) === 0))
-    : ladder(members);
+  // Tier picks degrade WITHIN the newest priced family — an account exposing
+  // only a partial family (e.g. terra/luna without sol or the bare alias)
+  // still gets usable tiers rather than tiers:null and a static fallback the
+  // account may not serve. Since `members` is non-empty, every tier resolves.
+  // Top: named top tier, else the bare family alias, else the best remaining.
+  const top = pickBySuffix(members, TOP_SUFFIXES) ?? pickBySuffix(members, [''])
+    ?? pickBySuffix(members, MID_SUFFIXES) ?? pickBySuffix(members, CHEAP_SUFFIXES);
+  // Mid: named mid tier, else the bare alias, else top.
+  const mid = pickBySuffix(members, MID_SUFFIXES) ?? pickBySuffix(members, ['']) ?? top;
+  // Cheap: named cheap tier, else mid.
+  const cheap = pickBySuffix(members, CHEAP_SUFFIXES) ?? mid;
   if (!top || !mid || !cheap) return { tiers: null, newestUnpriced };
 
   return {
@@ -251,6 +243,7 @@ export function latestOpenAITiers(tier?: ModelTier): OpenAITierPick | string | n
 /* ── refresh (async, throttled, fail-open) ────────────────────────────────── */
 
 let _refreshInFlight: Promise<void> | null = null;
+let _refreshInFlightFp = '';
 let _warnedUnpriced: string | null = null;
 // Failure backoff: a persistently-failing refresh (blackholed network,
 // revoked key, unwritable config dir — nothing lands in the cache, so the
@@ -310,6 +303,7 @@ function stampAttempt(fp: string): void {
 
 export function _resetOpenAILatestForTests(): void {
   _refreshInFlight = null;
+  _refreshInFlightFp = '';
   _warnedUnpriced = null;
   _lastAttemptAt = 0;
   _lastAttemptFp = '';
@@ -328,9 +322,11 @@ export interface RefreshOpts {
 /**
  * Refresh the discovery cache from `GET /v1/models`, at most once per TTL.
  * Best-effort by contract: never throws, never blocks longer than
- * FETCH_TIMEOUT_MS, no-ops without a key or with GBRAIN_MODEL_DISCOVERY=off.
- * Call sites: reconfigureGatewayWithEngine (engine connect) and — through
- * it — the jobs worker's per-job gateway refresh.
+ * FETCH_TIMEOUT_MS, no-ops without a key, with GBRAIN_MODEL_DISCOVERY=off, or
+ * when a `gbrain setup` receipt recorded provider use as declined.
+ * Call site: the gateway's discoverBeforeOpenAICall, once per reconfigure,
+ * when an OpenAI-routed call is about to go out (#6607: never on engine
+ * connect, so a brain that never calls OpenAI sends nothing).
  */
 export async function refreshLatestOpenAIModels(opts: RefreshOpts = {}): Promise<void> {
   const disc = process.env.GBRAIN_MODEL_DISCOVERY;
@@ -352,10 +348,19 @@ export async function refreshLatestOpenAIModels(opts: RefreshOpts = {}): Promise
     ? Date.parse(cacheFile?.last_attempt_at ?? '') || 0 : 0;
   const moduleAttempt = _lastAttemptFp === fp ? _lastAttemptAt : 0;
   if (!opts.force && Date.now() - Math.max(moduleAttempt, persistedAttempt) < FAILURE_BACKOFF_MS) return;
+  // A key in the environment is not consent: `gbrain setup` recorded provider
+  // use as declined for this install, so discovery never contacts the account.
+  // An unreadable record fails closed (no request).
+  try { if (providerDeclineRecord()) return; } catch { return; }
 
-  if (_refreshInFlight) return _refreshInFlight;
+  if (_refreshInFlight) {
+    if (_refreshInFlightFp === fp) return _refreshInFlight;
+    await _refreshInFlight;
+    return refreshLatestOpenAIModels(opts);
+  }
   _lastAttemptAt = Date.now();
   _lastAttemptFp = fp;
+  _refreshInFlightFp = fp;
   _refreshInFlight = (async () => {
     try {
       const doFetch = opts.fetchImpl ?? fetch;
@@ -400,6 +405,7 @@ export async function refreshLatestOpenAIModels(opts: RefreshOpts = {}): Promise
       stampAttempt(fp);
     } finally {
       _refreshInFlight = null;
+      _refreshInFlightFp = '';
     }
   })();
   return _refreshInFlight;

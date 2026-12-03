@@ -23,11 +23,13 @@ import type {
 } from '../src/core/creds/vault.ts';
 import {
   CalendarClient,
+  CONTACT_PERSON_FIELDS,
   extractCalendarMethod,
   GmailClient,
   GoogleApiClient,
   GoogleCursorExpiredError,
   PeopleClient,
+  rateLimitBackoffMs,
   type FetchImpl,
 } from '../src/core/google/google-clients.ts';
 
@@ -231,6 +233,27 @@ function b64url(s: string): string {
   return Buffer.from(s, 'utf-8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+// ── rateLimitBackoffMs (pure) ────────────────────────────────────────────────
+
+describe('rateLimitBackoffMs', () => {
+  test('stays within [half, base] of the exponential-backoff schedule and never exceeds the 60s cap', () => {
+    // attempt 0: base=2000, half=1000 → [1000, 2000]
+    // attempt 4: base=32000, half=16000 → [16000, 32000]
+    // attempt 10: base would exceed the cap, so base clamps to 60000 → [30000, 60000]
+    for (const [attempt, [lo, hi]] of [
+      [0, [1000, 2000]],
+      [4, [16000, 32000]],
+      [10, [30000, 60000]],
+    ] as const) {
+      for (let i = 0; i < 20; i++) {
+        const ms = rateLimitBackoffMs(attempt);
+        expect(ms).toBeGreaterThanOrEqual(lo);
+        expect(ms).toBeLessThanOrEqual(hi);
+      }
+    }
+  });
+});
+
 // ── GoogleApiClient core: auth, retry, error mapping ─────────────────────────
 
 describe('GoogleApiClient request core', () => {
@@ -267,6 +290,34 @@ describe('GoogleApiClient request core', () => {
     expect(profile.historyId).toBe('88');
     expect(apiCalls).toBe(2);
     expect(h.tokenPosts()).toBe(0); // no refresh on a rate limit
+  });
+
+  test('429 with NO Retry-After falls back to the jittered backoff: logs a delay inside the attempt-0 bounds, sleeps, retries once', async () => {
+    let apiCalls = 0;
+    const h = makeHarness(() => {
+      apiCalls++;
+      if (apiCalls === 1) return json({ error: { message: 'rate limit' } }, 429); // no retry-after header
+      return json({ ok: true });
+    });
+    const logs: string[] = [];
+    const client = new GoogleApiClient(h.tokens, h.fetchImpl, (m) => logs.push(m));
+    const t0 = Date.now();
+    const body = await client.fetchJSON<{ ok: boolean }>('https://gmail.googleapis.com/gmail/v1/fake', 'gmail', {
+      rateLimitRetries: 1,
+    });
+    const elapsedMs = Date.now() - t0;
+    expect(body.ok).toBe(true);
+    expect(apiCalls).toBe(2); // exactly one retry
+    expect(h.tokenPosts()).toBe(0);
+    // rateLimitBackoffMs(0) ∈ [1000, 2000] → the log's rounded delay is 1s or 2s, never 0s.
+    const line = logs.find((l) => l.startsWith('[google] HTTP 429; retrying in '));
+    expect(line).toBeDefined();
+    expect(line).toContain('(rate limit, attempt 1/1)');
+    const secs = Number(/retrying in (\d+)s/.exec(line ?? '')?.[1]);
+    expect(secs).toBeGreaterThanOrEqual(1);
+    expect(secs).toBeLessThanOrEqual(2);
+    // The jittered sleep really ran (not a fixed 0 delay): at least the lower bound, minus timer slack.
+    expect(elapsedMs).toBeGreaterThanOrEqual(950);
   });
 
   test('403 accessNotConfigured maps to api_not_enabled with the project deep link', async () => {
@@ -348,7 +399,7 @@ describe('GoogleApiClient request core', () => {
 });
 
 describe('GoogleApiClient retry exhaustion + 403 mapping', () => {
-  test("always-429 (Retry-After: 0) exhausts the retries and maps to 'rate_limited'", async () => {
+  test("always-429 (Retry-After: 0) exhausts the RATE-LIMIT retry budget (bigger than the plain retry budget) and maps to 'rate_limited'", async () => {
     let apiCalls = 0;
     const h = makeHarness(() => {
       apiCalls++;
@@ -363,9 +414,74 @@ describe('GoogleApiClient retry exhaustion + 403 mapping', () => {
     }
     expect(thrown).toBeInstanceOf(CredentialError);
     expect((thrown as CredentialError).code).toBe('rate_limited');
-    // Default retries=2: attempts 0 and 1 are retried, attempt 2 throws.
-    expect(apiCalls).toBe(3);
+    // Default rate-limit retries=6 (bigger than the plain retries=2 used for
+    // 401): attempts 0-5 are retried, attempt 6 throws. This is deliberately
+    // MORE patient than a plain retryable failure — the whole point of this
+    // fix (a 403/429 used to give up after 3 calls and poison the thread).
+    expect(apiCalls).toBe(7);
     expect(h.tokenPosts()).toBe(0); // a rate limit never triggers a token refresh
+  });
+
+  test('always-429 (Retry-After: 0) honors an explicit smaller rateLimitRetries override', async () => {
+    let apiCalls = 0;
+    const h = makeHarness(() => {
+      apiCalls++;
+      return json({ error: { message: 'rate limit' } }, 429, { 'retry-after': '0' });
+    });
+    const client = new GoogleApiClient(h.tokens, h.fetchImpl);
+    let thrown: unknown;
+    try {
+      await client.fetchJSON('https://gmail.googleapis.com/gmail/v1/fake', 'gmail', {
+        rateLimitRetries: 1,
+      });
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(CredentialError);
+    expect((thrown as CredentialError).code).toBe('rate_limited');
+    expect(apiCalls).toBe(2); // attempt 0 retried, attempt 1 throws
+  });
+
+  test('a 403 quota reason gets the same patient rate-limit retry budget as 429', async () => {
+    let apiCalls = 0;
+    const h = makeHarness(() => {
+      apiCalls++;
+      return json(
+        { error: { code: 403, message: 'Quota exceeded', errors: [{ reason: 'quotaExceeded' }] } },
+        403,
+        { 'retry-after': '0' },
+      );
+    });
+    const client = new GoogleApiClient(h.tokens, h.fetchImpl);
+    let thrown: unknown;
+    try {
+      await client.fetchJSON('https://gmail.googleapis.com/gmail/v1/fake', 'gmail');
+    } catch (e) {
+      thrown = e;
+    }
+    expect((thrown as CredentialError).code).toBe('rate_limited');
+    expect(apiCalls).toBe(7);
+  });
+
+  test('a 401 still exhausts at its OWN (unchanged, smaller) retry budget even though the rate-limit budget is larger', async () => {
+    let apiCalls = 0;
+    const h = makeHarness(() => {
+      apiCalls++;
+      return json({ error: { code: 401, message: 'Invalid Credentials' } }, 401);
+    });
+    const gmail = new GmailClient(h.tokens, h.fetchImpl, () => {}, CLIENT_ID);
+    let thrown: unknown;
+    try {
+      await gmail.getProfile();
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(CredentialError);
+    expect((thrown as CredentialError).code).toBe('upstream');
+    // Default retries=2 for 401 (unaffected by the bigger rate-limit budget):
+    // attempts 0 and 1 retried (with a forceRefresh each), attempt 2 throws.
+    expect(apiCalls).toBe(3);
+    expect(h.tokenPosts()).toBe(2);
   });
 
   test("403 with a non-rate, non-quota reason maps to 'upstream' WITHOUT a retry", async () => {
@@ -553,6 +669,71 @@ describe('GmailClient', () => {
     expect(third.labelIds).toEqual(['SENT']);
   });
 
+  test('#5586: getThread stamps RFC 3834 Auto-Submitted: any keyword but "no", case-insensitive, parameters and comments ignored', async () => {
+    const cases: Array<[string | null, boolean]> = [
+      ['auto-generated', true], ['Auto-Replied', true], [' AUTO-NOTIFIED ; owner-email="x@example.com"', true],
+      ['auto-generated (tracker)', true], ['x-custom-robot', true],
+      ['no', false], ['No', false], [' no ; reason=human', false], ['no (sent by a person)', false], ['', false], [null, false],
+    ];
+    const rawThread = {
+      id: '17aa9999ffff0000',
+      messages: cases.map(([value], i) => ({
+        id: `18c2f4a9b3d21f${String(i).padStart(2, '0')}`,
+        threadId: '17aa9999ffff0000',
+        labelIds: [],
+        internalDate: String(Date.parse('2026-08-10T09:00:00Z') + i * 60_000),
+        payload: {
+          mimeType: 'text/plain',
+          headers: [
+            { name: 'From', value: 'Tracker <tracker@example.com>' },
+            { name: 'To', value: 'a@example.com' },
+            { name: 'Subject', value: `Issue #${i}` },
+            ...(value === null ? [] : [{ name: i % 2 ? 'auto-submitted' : 'Auto-Submitted', value }]),
+          ],
+          body: { data: b64url('Status changed.') },
+        },
+      })),
+    };
+    const h = makeHarness(() => json(rawThread));
+    const thread = await new GmailClient(h.tokens, h.fetchImpl, () => {}, CLIENT_ID).getThread('17aa9999ffff0000', 'a@example.com');
+    expect(thread.messages.map((m) => m.autoSubmitted)).toEqual(cases.map(([, expected]) => expected));
+  });
+
+  test('#5012: getThread captures Precedence, List-Id and Reply-To; absent headers read as human mail', async () => {
+    const headerSets: Array<Array<{ name: string; value: string }>> = [
+      [{ name: 'Precedence', value: ' Bulk ' }],
+      [{ name: 'list-id', value: 'Team updates <updates.example.com>' }],
+      [{ name: 'Reply-To', value: 'Alerts <no-reply@bank.example.com>, help@bank.example.com' }],
+      [],
+    ];
+    const rawThread = {
+      id: '17aa5555dddd0000',
+      messages: headerSets.map((extra, i) => ({
+        id: `18c2f4a9b3d21a${String(i).padStart(2, '0')}`,
+        threadId: '17aa5555dddd0000',
+        labelIds: [],
+        internalDate: String(Date.parse('2026-08-10T09:00:00Z') + i * 60_000),
+        payload: {
+          mimeType: 'text/plain',
+          headers: [
+            { name: 'From', value: 'Sender <sender@example.com>' },
+            { name: 'To', value: 'a@example.com' },
+            { name: 'Subject', value: `Notice ${i}` },
+            ...extra,
+          ],
+          body: { data: b64url('Your statement is ready.') },
+        },
+      })),
+    };
+    const h = makeHarness(() => json(rawThread));
+    const thread = await new GmailClient(h.tokens, h.fetchImpl, () => {}, CLIENT_ID).getThread('17aa5555dddd0000', 'a@example.com');
+    const [bulk, list, replyTo, human] = thread.messages as unknown as Array<Record<string, unknown>>;
+    expect(bulk.precedence).toBe('bulk');
+    expect(list.listId).toBe(true);
+    expect(replyTo.replyTo).toEqual(['no-reply@bank.example.com', 'help@bank.example.com']);
+    expect([human.precedence, human.listId, human.replyTo]).toEqual(['', false, []]);
+  });
+
   test('getThread stamps calendarMethod from a real-shape text/calendar part; plain messages get null', async () => {
     const rawThread = {
       id: '17aa7777eeee8888',
@@ -640,6 +821,31 @@ describe('GmailClient', () => {
     const body = thread.messages[0].bodyText;
     expect(body.endsWith('[truncated]')).toBe(true);
     expect(body.length).toBe(8_000 + '\n[truncated]'.length);
+  });
+
+  // #5752: a cap that cuts a UTF-16 code unit leaves a lone surrogate, which
+  // Postgres rejects inside the managed request intent's jsonb.
+  const emojiThread = (mimeType: string, text: string) => ({
+    id: '17aa5555dddd7777',
+    messages: [{
+      id: '18c2f4a9b3d21e05', threadId: '17aa5555dddd7777', labelIds: [], internalDate: String(Date.parse('2026-08-10T09:00:00Z')),
+      payload: { mimeType, headers: [{ name: 'From', value: 'Charlie Example <charlie@example.com>' }, { name: 'Subject', value: 'Emoji' }],
+        body: { data: b64url(text) } },
+    }],
+  });
+  test('the 8KB body cap never splits a surrogate pair (#5752)', async () => {
+    const h = makeHarness(() => json(emojiThread('text/plain', 'x'.repeat(7_999) + '\u{1F600}' + 'y'.repeat(50))));
+    const body = (await new GmailClient(h.tokens, h.fetchImpl, () => {}, CLIENT_ID).getThread('17aa5555dddd7777', 'a@example.com')).messages[0].bodyText;
+    expect(body.endsWith('[truncated]')).toBe(true);
+    expect(body.isWellFormed()).toBe(true);
+    expect(body.startsWith('x'.repeat(7_999))).toBe(true);
+  });
+  test('the HTML pre-truncation never splits a surrogate pair (#5752)', async () => {
+    const markup = '<b></b>'.repeat(Math.floor(127_999 / 7));
+    const html = markup + 'z'.repeat(127_999 - markup.length) + '\u{1F600}' + 'tail';
+    const h = makeHarness(() => json(emojiThread('text/html', html)));
+    const body = (await new GmailClient(h.tokens, h.fetchImpl, () => {}, CLIENT_ID).getThread('17aa5555dddd7777', 'a@example.com')).messages[0].bodyText;
+    expect(body.isWellFormed()).toBe(true);
   });
 });
 
@@ -784,9 +990,44 @@ describe('CalendarClient', () => {
 // ── PeopleClient ─────────────────────────────────────────────────────────────
 
 describe('PeopleClient', () => {
+  test.each([null, {}, [null], ['invalid'], []])('malformed expiry details preserve typed errors: %j', async details => {
+    for (const expired of [true, false]) {
+      const h = makeHarness(() => json({ error: {
+        code: 400,
+        message: expired ? 'Sync token is expired.' : 'Invalid personFields',
+        details,
+      } }, 400));
+      const people = new PeopleClient(h.tokens, h.fetchImpl, () => {}, CLIENT_ID);
+      await expect(people.listConnections({ syncToken: 'stale' })).rejects.toBeInstanceOf(
+        expired ? GoogleCursorExpiredError : CredentialError,
+      );
+    }
+  });
+
+  test.each([
+    { message: 'Sync token is expired. Clear local cache and retry call without the sync token.' },
+    { details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'EXPIRED_SYNC_TOKEN' }] },
+  ])('HTTP 400 expired sync tokens surface cursor expiry: %j', async error => {
+    const h = makeHarness(() => json({ error: { code: 400, ...error } }, 400));
+    const people = new PeopleClient(h.tokens, h.fetchImpl, () => {}, CLIENT_ID);
+    await expect(people.listConnections({ syncToken: 'stale' })).rejects.toBeInstanceOf(GoogleCursorExpiredError);
+  });
+
+  test.each([
+    ['people', 'https://people.googleapis.com/v1/people/me/connections?syncToken=stale', { message: 'Invalid personFields' }],
+    ['people', 'https://people.googleapis.com/v1/people/me/connections', { message: 'Sync token is expired.' }],
+    ['gmail', 'https://gmail.googleapis.com/gmail/v1/users/me/history?syncToken=stale', { message: 'Sync token is expired.' }],
+    ['calendar-json', 'https://www.googleapis.com/calendar/v3/calendars/primary/events?syncToken=stale', { message: 'Sync token is expired.' }],
+    ['people', 'https://people.googleapis.com/v1/people/me/connections?syncToken=stale', { details: [{ reason: 'INVALID_ARGUMENT' }] }],
+  ] as const)('other HTTP 400 errors remain upstream failures: %s %s', async (api, url, error) => {
+    const h = makeHarness(() => json({ error: { code: 400, ...error } }, 400));
+    const client = new GoogleApiClient(h.tokens, h.fetchImpl, () => {}, CLIENT_ID);
+    await expect(client.fetchJSON(url, api)).rejects.toBeInstanceOf(CredentialError);
+  });
+
   test('listConnections requests personFields and normalizes contacts', async () => {
     const h = makeHarness((u) => {
-      expect(u.searchParams.get('personFields')).toBe('names,emailAddresses,organizations');
+      expect(u.searchParams.get('personFields')).toBe(CONTACT_PERSON_FIELDS);
       expect(u.searchParams.get('requestSyncToken')).toBe('true');
       return json({
         connections: [
@@ -812,8 +1053,10 @@ describe('PeopleClient', () => {
       resourceName: 'people/c000000001',
       displayName: 'Alice Example', // primary name wins
       emails: ['alice@example.com'], // trimmed, lowercased, non-addresses dropped
+      phones: [],
       organization: 'Acme Example',
       title: 'Engineer',
+      groups: [],
       deleted: false,
     });
     expect(contacts[1].deleted).toBe(true);
@@ -840,5 +1083,21 @@ describe('PeopleClient', () => {
     }
     expect(thrown).toBeInstanceOf(GoogleCursorExpiredError);
     expect((thrown as GoogleCursorExpiredError).status).toBe(410);
+  });
+});
+
+// ── Calendar event privacy (fail closed) ─────────────────────────────────────
+
+describe('CalendarClient event privacy', () => {
+  test('Google private and confidential events map to private; default and public do not', async () => {
+    const h = makeHarness(() => json({
+      items: ['private', 'confidential', 'default', 'public', undefined].map((visibility, i) => ({
+        id: `ev${i}`, summary: `Event ${i}`, start: { dateTime: '2026-10-01T10:00:00Z' }, end: { dateTime: '2026-10-01T11:00:00Z' },
+        ...(visibility ? { visibility } : {}),
+      })),
+      nextSyncToken: 'sync-1',
+    }));
+    const { events } = await new CalendarClient(h.tokens, h.fetchImpl).listEvents('a@example.com', { timeMinIso: '2026-09-01T00:00:00Z' });
+    expect(events.map((e) => [e.id, e.private])).toEqual([['ev0', true], ['ev1', true], ['ev2', false], ['ev3', false], ['ev4', false]]);
   });
 });

@@ -1,6 +1,7 @@
 ---
 name: conversation-archive
 version: 1.0.0
+audience: owner
 description: >
   Import AI-assistant chat exports (ChatGPT, Claude, Perplexity) and agent
   session transcripts into the brain as one dated page per conversation under
@@ -23,7 +24,7 @@ mutating: true
 writes_pages: true
 writes_to:
   - conversations/
-upstream: conversation-history+transcript-save@fc834ee
+when_to_use: "Use when the user asks: \"chatgpt export\", \"claude export\", \"perplexity export\", \"conversation history\", \"import my conversations\"."
 ---
 
 # conversation-archive — AI-Chat Exports + Session Transcripts as Brain Pages
@@ -50,9 +51,10 @@ upstream: conversation-history+transcript-save@fc834ee
 Two halves of one loop:
 
 1. **IMPORT** — raw export or session log → dated markdown pages under
-   `conversations/` (the native importer writes them directly and splits
-   long sessions into parts; the manual path converts one page per
-   conversation, then `gbrain import`/`gbrain sync`) → parser validation →
+   `conversations/` (the native importer writes them directly, one page per
+   new session; sessions it split into parts before keep their parts; the
+   manual path converts one page per conversation, then
+   `gbrain import`/`gbrain sync`) → parser validation →
    fact extraction → gap check.
 2. **RETRIEVE** — search the archive, pull threads, build timelines, and
    answer "when did I first discuss X".
@@ -64,8 +66,8 @@ blob in a downloads folder.
 **A native importer now exists: `gbrain transcripts ingest`.** It parses
 agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build) AND
 extracted consumer exports (ChatGPT `conversations.json`, Claude.ai export)
-directly: detection, secret redaction, imessage-slack rendering,
-long-session splitting, and idempotent re-runs are all native. Prefer it
+directly: detection, secret redaction, imessage-slack rendering, one page
+per session, and idempotent re-runs are all native. Prefer it
 over the manual procedure whenever the source is one of those seven
 formats:
 
@@ -73,19 +75,29 @@ formats:
 gbrain transcripts ingest ~/Downloads/conversations.json   # unzip first
 gbrain transcripts ingest                                  # discover harness logs
 gbrain transcripts ingest --max-bytes 4gb <store>          # oversized store (omit = per-format caps)
+gbrain transcripts ingest converted.json --format claude-export --provider muse-example
 gbrain transcripts status                                  # found vs imported gaps
+gbrain transcripts archive run                             # one page per conversation per local day (on by default on a personal brain, run by maintenance; `archive off` stops it)
 ```
 
-`--max-bytes` note: the cap is part of the `--since last` checkpoint
-fingerprint — running with a different cap (or dropping it) starts a fresh
-watermark scope, so a capped run's skipped tail is never mistaken for
-already-scanned.
+Use `--provider` for converted logs: it labels the origin under
+`conversations/<provider>/`, without changing the parser or renaming old
+pages. Use 1–40 characters: lowercase letters or digits, with single
+hyphens between them. Changing or dropping the provider or byte cap starts a
+separate `--since last` checkpoint.
 
-Native-vs-manual delta to know: the native lane redacts SECRETS (key
-patterns) plus your `~/.gbrain/harvest-private-patterns.txt` regexes and
-counts agent-directed imperatives into frontmatter, but broad PII detection
-(names, phones, addresses) remains YOUR review pass — the manual procedure's
-human scrub step still applies to sensitive corpora. Two more deltas: the
+Native-vs-manual delta to know: the native lane redacts SECRETS by FORMAT
+(vendor key prefixes, JWTs, cloud/API key shapes, `Bearer` headers,
+connection strings carrying inline passwords, PEM private keys, and
+high-entropy `KEY=`/`TOKEN=`/`PASSWORD=` assignments) plus your
+`~/.gbrain/harvest-private-patterns.txt` regexes and counts agent-directed
+imperatives into frontmatter, but broad PII detection (names, phones,
+addresses) remains YOUR review pass — the manual procedure's human scrub step
+still applies to sensitive corpora. Preview what will be scrubbed with
+`--dry-run` before a bulk `--all`. If a secret still reached a page, rotate
+it first, then remove the page immediately with
+`gbrain delete <slug> --purge` (local CLI only — no 72h tombstone); the
+brain-repo git history or a synced file may still hold it. Two more deltas: the
 native lane caps each message at ~4K characters in the page body (readable
 archive, not verbatim — the session file named in `source_uri` stays the
 verbatim record), and tool/thinking traffic appears only as one-line
@@ -104,6 +116,16 @@ conversations/sessions/YYYY-MM-DD-<slug>.md     — agent session transcripts
 One page per conversation. Date-prefixed slugs make origin tracing sortable
 and feed the recency ranking; the frontmatter `date:` drives the page's
 `effective_date` (used by `--since`/`--until` filters).
+
+**Don't split a conversation for size.** One page per conversation is fine up
+to the 24 MiB page ceiling: it is chunked and keyword-searchable at any size
+under it, and a page over 1 MiB embeds after the write. Don't write `-p2`,
+`-p3` part pages to get under a size limit. Only a conversation over 24 MiB
+needs more than one page. A page bigger than one MCP request goes through an
+upload session (`begin_page_upload`, parts, `commit_page_upload`; `gbrain put
+<slug> --file` and `gbrain capture --file` do this on a remote brain), or import
+the file on the brain host (Step 4). Limits and costs:
+`docs/guides/memory-boundaries.md#large-pages`.
 
 **Slug collisions are real — disambiguate deterministically.** Untitled threads
 share a title ("New chat"), and several conversations can land on the same day,
@@ -141,9 +163,11 @@ Before writing each page, scan the transcript for secret-shaped strings and
 PII, and redact each match to a labeled placeholder (`[REDACTED_API_KEY]`,
 `[REDACTED_TOKEN]`, `[REDACTED_EMAIL]`):
 
-- OpenAI-style keys (`sk-…`), GitHub tokens (`ghp_…`), AWS access-key ids
-  (`AKIA…`), bearer/authorization tokens, and long high-entropy hex or base64
-  blobs.
+- Vendor-prefixed keys (`sk-…`, `ghp_…`, `AKIA…`/`ASIA…`, `AIza…`,
+  `sk_live_…`, `glpat-…`, `npm_…`, `hf_…`), format-only credentials with NO
+  prefix (JWTs `eyJ….eyJ….…`, account SIDs, connection strings with an inline
+  password), bearer/authorization tokens, PEM private-key blocks, and
+  `KEY=`/`TOKEN=`/`PASSWORD=` assignments whose value is high-entropy.
 - Personal data the transcript wasn't meant to publish: phone numbers, home
   addresses, government ids, private emails.
 
@@ -222,7 +246,8 @@ read — fix the converter and regenerate, don't hand-patch individual pages.
 # Preview: segmentation + counts, no DB writes
 gbrain extract-conversation-facts --types conversation --dry-run --limit 5
 
-# Real run, cost-capped; use --background for large archives
+# Real run (paid, cost-capped): only after the user agrees to the cap;
+# use --background for large archives
 gbrain extract-conversation-facts --types conversation --max-cost-usd 5
 ```
 
@@ -232,11 +257,10 @@ backlinks, and deeper enrichment route through the existing
 [ingest](../ingest/SKILL.md) / [enrich](../enrich/SKILL.md) skills — do not
 re-implement them here.
 
-## Three Invariants (root-caused upstream — do not reintroduce)
+## Three Invariants (do not reintroduce)
 
-An upstream deployment of this pipeline silently lost days of transcripts.
-The root cause was three stacked bugs; the fixes are structural. Preserve
-them in any archiver you build with this skill:
+Breaking any of these silently loses transcripts; the fixes are structural.
+Preserve them in any archiver you build with this skill:
 
 1. **Capture cadence must outrun store eviction.** Session stores rotate
    content out of their retained window. Content written early in a long
@@ -290,6 +314,26 @@ transcripts from the dream-cycle corpus directories (local-only). That is a
 read of the raw corpus, not the durable archive — this skill is what makes
 session history permanent, searchable, and fact-extracted.
 
+## Appending to a Live Conversation
+
+A conversation that keeps growing (an agent session, a running chat log) gets
+its new messages with `append_page` (CLI: `gbrain append <slug> --file new.md`,
+or the text on stdin). It adds text to the end of the page in time
+proportional to the text added and is idempotent by `request_id`, so a retry
+with the same id never adds a message twice. **Never re-put a large page to
+add a message**: `put_page` rewrites, re-chunks and re-indexes the whole page
+every time.
+
+- Keep one `request_id` per batch of messages, and retry with the same one.
+- Two writers that don't track revisions pass `expected_tail_sha256`
+  (`get_page` with `body: 'none'` returns `tail_sha256`). A `tail_changed`
+  refusal carries the current tail sha in its fix: re-read, then append again.
+- To fix a line you saw in a window read, call `edit_page` with `within` set to
+  the window's `edit_target` range. That tells repeated lines ("ok", "thanks")
+  apart without matching the rest of the page.
+- An append bigger than one request goes through an upload session with mode
+  `append`; `gbrain append` does this by itself.
+
 ## Retrieval & Tracing
 
 - **Find a conversation:**
@@ -337,6 +381,15 @@ Evolution:
 - YYYY-MM-DD — <one-line development> (conversations/...)
 ```
 
+## When it fails
+
+Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) for any gbrain error `code`, exit code, `[AGENT]` block or notice block. Specific to this skill:
+
+- `gbrain extract-conversation-facts` stops at its cost cap (exit 11): run the printed `resume_command`; it skips pages already done. Raise `--max-cost-usd` only after the user agrees.
+- Under an explicit cap it refuses with `no_pricing`: the user must agree to register the model price; the brain host's operator runs `gbrain pricing set <model> --input <usd-per-1M> --output <usd-per-1M>`.
+- `gbrain transcripts ingest` writes nothing: check the path the converter actually writes to before re-running; an empty import is silent, so verify page counts.
+- A "did we discuss X?" search is empty with a degraded notice: that is not proof it was never discussed; say the search was keyword-only.
+
 ## Anti-Patterns
 
 - ❌ Summarizing or paraphrasing transcripts on import — the page IS the
@@ -346,6 +399,8 @@ Evolution:
   searchable, leakable page (redaction is the one sanctioned edit)
 - ❌ Overwriting a colliding slug (same-day "New chat") — suffix a short thread
   hash; `put_page` has no CAS, so a blind write silently loses the first thread
+- ❌ Re-putting a whole conversation page to add a message — append it with
+  `append_page` (`gbrain append`)
 - ❌ Inventing a message line format the parser can't read — validate with
   `gbrain conversation-parser scan` before bulk-converting
 - ❌ Hand-patching pages the parser rejects — fix the converter and
@@ -365,8 +420,8 @@ Evolution:
 ## Dedup (sharp boundaries)
 
 - **[chat-connectors](../chat-connectors/SKILL.md)** — the LIVE, account-connected
-  lane: connect a ChatGPT/Claude account and sync new conversations
-  automatically (cookie/OAuth, incremental watermark, scheduled). This skill owns
+  lane: syncs new conversations from a connected ChatGPT/Claude account (that
+  skill covers how an account connects and what is stored). This skill owns
   the EXPORT-FILE lane (a downloaded `conversations.json`) and ALL retrieval/
   tracing. Route "connect my chatgpt / keep my conversations synced" there;
   route "I downloaded my export" / "when did I first discuss X" here. Perplexity
@@ -400,11 +455,16 @@ This skill guarantees:
   `conversations/<provider>/YYYY-MM-DD-<slug>.md` with `type: conversation`,
   a `date:` frontmatter field, and a verbatim transcript in a
   parser-recognized message format.
-- Every conversation is scanned for secret-shaped strings and PII before its
-  page is written; matches are redacted to labeled placeholders and counted in
-  the import receipt (untrusted-content convention).
+- Every conversation is scanned for secret-shaped strings (by wire format,
+  not just vendor prefix — JWTs, cloud/API key shapes, connection-string
+  credentials, high-entropy assignments) and PII before its page is written;
+  matches are redacted to labeled placeholders and counted in the import
+  receipt (untrusted-content convention). A page that still captured a
+  secret is removed immediately with `gbrain delete <slug> --purge`.
 - Colliding slugs (untitled/same-day threads) are disambiguated with a short
   stable thread hash and check-before-write, never overwritten.
+- New messages on an existing conversation page are appended with
+  `append_page`, never by re-putting the page.
 - Every import run validates a sample via `gbrain conversation-parser scan`
   before bulk conversion, and reports parser results in the import receipt.
 - Fact extraction goes through the native `gbrain extract-conversation-facts`
@@ -418,8 +478,6 @@ This skill guarantees:
 - Tracing answers cite dated slugs and verbatim quotes; negative answers
   ("never discussed") come only after synonym retries and a facts-arm check.
 - Output written under the directories listed in `writes_to:`.
-- Privacy contract preserved: no real names in examples or reports, no
-  fork-specific filesystem path literals, no upstream-fork references.
+- Examples and reports use placeholder names and paths.
 
-The full behavior contract is documented in the body sections above; this
-section exists for the conformance test.
+The full behavior contract is documented in the body sections above.

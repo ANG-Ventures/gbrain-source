@@ -11,9 +11,12 @@
  */
 
 import { createHash } from 'node:crypto';
+import { renderAttachmentInspection, threadAttachmentReceipts } from './attachment-receipts.ts';
 
 import { emailCitation } from '../output/scaffold.ts';
-import type { CalendarEventData, ContactData, GmailThreadData } from './types.ts';
+import { neutralizeOutsideText } from '../outside-content.ts';
+import { speakerOwnerFromTurns, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
+import { DEFAULT_CONTACTS_DIR, type CalendarEventData, type ContactData, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 
 // ── Noise + signature rules (recipes/email-to-brain.md, now code) ───────────
 
@@ -29,9 +32,37 @@ const NOISE_SENDER_SUBSTRINGS = [
   'do-not-reply',
 ];
 
+/**
+ * #7856: separator and localized no-reply spellings, matched against the
+ * local part only (from its start or after a separator), so a person whose
+ * name or domain merely contains a fragment stays a person.
+ */
+const NOISE_LOCAL_PART = /(?:^|[-._+])(?:no[._]reply|do[-._]not[-._]reply|no[-._]?responder|ne[-._]?pas[-._]?repondre|keine[-._]?antwort)|notifica(?:ciones|coes)$/;
+
+/**
+ * Fixed Google system addresses that carry no human obligation (#5103: the
+ * Meet notes digest). Matched by EQUALITY, never as a substring, so a
+ * lookalike address on another domain is still treated as a person.
+ */
+const GOOGLE_SYSTEM_SENDERS: ReadonlySet<string> = new Set(['gemini-notes@google.com']);
+
 export function isNoiseSender(fromAddress: string): boolean {
   const f = fromAddress.toLowerCase();
-  return NOISE_SENDER_SUBSTRINGS.some((p) => f.includes(p));
+  return GOOGLE_SYSTEM_SENDERS.has(f) || NOISE_SENDER_SUBSTRINGS.some((p) => f.includes(p))
+    || NOISE_LOCAL_PART.test(f.replace(/@[^@]*$/, ''));
+}
+
+const BULK_PRECEDENCE = new Set(['bulk', 'list', 'junk']);
+
+/**
+ * #5012: mail that positively declares itself automated: `Precedence:
+ * bulk|list|junk`, a `List-Id` header, or a no-reply `From` or `Reply-To`.
+ * Category labels and sender guesses are deliberately not signals, so a cold
+ * introduction from a real person still owes a reply.
+ */
+export function isPositivelyAutomated(m: GmailMessageMeta): boolean {
+  return BULK_PRECEDENCE.has(m.precedence ?? '') || m.listId === true || isNoiseSender(m.fromAddress)
+    || (m.replyTo ?? []).some((a) => isNoiseSender(a));
 }
 
 /**
@@ -146,18 +177,36 @@ export function htmlToText(html: string): string {
   return t.trim();
 }
 
+function isForwardSeparator(trimmedLine: string): boolean {
+  return /^-{2,}\s*Forwarded message\s*-{2,}$/i.test(trimmedLine) || /^Begin forwarded message:$/i.test(trimmedLine);
+}
+
+/**
+ * The sender's own words in a stored message body: the text above the first
+ * forward separator. `trimQuotedReply` keeps what follows it (#8719), and
+ * that part was written by someone else.
+ */
+export function textAboveForward(text: string): string {
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => isForwardSeparator(l.trim()));
+  return at < 0 ? text : lines.slice(0, at).join('\n');
+}
+
 /**
  * Trim quoted-reply tails: trailing '>'-quoted runs and the "On ... wrote:"
  * marker line and everything after it. Conservative — only the TAIL is cut,
- * inline quotes mid-message survive.
+ * inline quotes mid-message survive. A forward separator (Gmail, Apple Mail)
+ * before any reply marker keeps the whole body (#8719): forwarded content is
+ * new to the brain, while a reply's quoted tail repeats a message of the thread.
  */
 export function trimQuotedReply(text: string): string {
   const lines = text.split('\n');
-  // Find the "On <date>, <name> wrote:" marker (also matches forwarded-message separators).
+  // Find the "On <date>, <name> wrote:" or Original Message marker.
   let cut = lines.length;
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i].trim();
-    if (/^On .{4,80} wrote:$/.test(l) || /^-{2,}\s*Original Message\s*-{2,}$/i.test(l) || /^-{2,}\s*Forwarded message\s*-{2,}$/i.test(l)) {
+    if (isForwardSeparator(l)) return text.trim();
+    if (/^On .{4,80} wrote:$/.test(l) || /^-{2,}\s*Original Message\s*-{2,}$/i.test(l)) {
       cut = i;
       break;
     }
@@ -222,7 +271,11 @@ export interface RenderedPage {
  * Render one Gmail thread as a page. Returns null for pure noise (every
  * message from a noise sender) — those threads never materialize.
  */
-export function renderThreadPage(thread: GmailThreadData): RenderedPage | null {
+/**
+ * GST-3216: the account's own messages are the ones Gmail filed as SENT. A From line is set by the sender, so a
+ * message that only shows one of the account's addresses is not one.
+ */
+export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerStamp): RenderedPage | null {
   if (thread.messages.length === 0) return null;
   const nonNoise = thread.messages.filter((m) => !isNoiseSender(m.fromAddress));
   if (nonNoise.length === 0) return null;
@@ -255,33 +308,51 @@ export function renderThreadPage(thread: GmailThreadData): RenderedPage | null {
     `date: ${yamlStr(last.dateIso)}`,
     `first_message_date: ${yamlStr(first.dateIso)}`,
     `message_count: ${thread.messages.length}`,
+    `gmail_attachment_receipts: ${JSON.stringify(threadAttachmentReceipts(thread))}`,
     `participants: ${yamlList([...participants].sort())}`,
     `senders: ${yamlList([...senders].sort())}`,
     `labels: ${yamlList([...new Set(thread.messages.flatMap((m) => m.labelIds))].sort())}`,
     ...(signature ? [`noise: signature-request`] : []),
-    '---',
   ];
+  if (owner) {
+    const turns = thread.messages.map((m) => ({ label: m.from || m.fromAddress, owner: m.labelIds.includes('SENT') }));
+    const marker = speakerOwnerFromTurns(turns, 'gmail_sent', owner.member);
+    if (marker) fm.push(`speaker_owner: ${JSON.stringify(marker)}`);
+  }
+  fm.push('---');
 
-  const body: string[] = ['', `# ${subject}`, ''];
+  const body: string[] = ['', neutralizeOutsideText(`# ${subject}`), ''];
   for (const m of thread.messages) {
-    const cite = emailCitation({
+    const cite = /^[A-Za-z0-9]{10,60}$/.test(m.id) ? emailCitation({
       account: thread.account,
       messageId: m.id,
       subject: m.subject || subject,
       dateISO: m.dateIso.slice(0, 10),
-    });
+    }) : 'Gmail message link unavailable.';
     const sent = m.labelIds.includes('SENT');
     body.push(
-      `## ${sent ? '→ ' : ''}${m.from || m.fromAddress} · ${m.dateIso.slice(0, 16).replace('T', ' ')}`,
+      neutralizeOutsideText(`## ${sent ? '→ ' : ''}${m.from || m.fromAddress} · ${m.dateIso.slice(0, 16).replace('T', ' ')}`),
       '',
       cite,
       '',
     );
-    if (m.to.length > 0) body.push(`To: ${m.to.join(', ')}${m.cc.length > 0 ? ` · Cc: ${m.cc.join(', ')}` : ''}`, '');
-    body.push(m.bodyText || '_empty message_', '');
+    if (m.to.length > 0) body.push(neutralizeOutsideText(`To: ${m.to.join(', ')}${m.cc.length > 0 ? ` · Cc: ${m.cc.join(', ')}` : ''}`), '');
+    body.push(neutralizeOutsideText(m.bodyText || '_empty message_'), '', renderAttachmentInspection(m.attachmentInspection), '');
   }
 
   return { relPath: threadRelPath(thread), markdown: fm.join('\n') + body.join('\n') + '\n' };
+}
+
+/**
+ * The rendered page with `visibility: private` in its frontmatter (any other
+ * `visibility` line replaced). A re-render of a page that is private today
+ * keeps it private: tighten-only, whoever set the label.
+ */
+export function withPrivateVisibility(markdown: string): string {
+  const match = /^---\n([\s\S]*?)\n---(\n|$)/.exec(markdown);
+  if (!match) return `---\nvisibility: private\n---\n${markdown}`;
+  const lines = match[1]!.split('\n').filter((line) => !/^visibility\s*:/.test(line));
+  return `---\n${[...lines, 'visibility: private'].join('\n')}\n---${markdown.slice(match[0].length - match[2]!.length)}`;
 }
 
 // ── Calendar event page ──────────────────────────────────────────────────────
@@ -311,6 +382,7 @@ export function renderCalendarEventPage(ev: CalendarEventData): RenderedPage | n
     `attendees: ${yamlList(attendees.map((a) => a.email))}`,
     ...(ev.location ? [`location: ${yamlStr(ev.location)}`] : []),
     ...(ev.htmlLink ? [`url: ${yamlStr(ev.htmlLink)}`] : []),
+    ...(ev.private ? ['visibility: private'] : []),
     '---',
   ];
   const body: string[] = [
@@ -329,24 +401,49 @@ export function renderCalendarEventPage(ev: CalendarEventData): RenderedPage | n
   }
   if (ev.description) body.push('## Description', '', htmlToText(ev.description), '');
   if (ev.hangoutLink) body.push(`Meet: ${ev.hangoutLink}`, '');
-  return { relPath: calendarRelPath(ev), markdown: fm.join('\n') + body.join('\n') + '\n' };
+  return { relPath: calendarRelPath(ev), markdown: fm.join('\n') + neutralizeOutsideText(body.join('\n')) + '\n' };
 }
 
 // ── Person page (contacts) ───────────────────────────────────────────────────
 
-export function personSlugFromContact(c: ContactData, disambiguate = false): string | null {
-  const base = c.displayName ?? c.emails[0]?.split('@')[0] ?? null;
-  if (!base) return null;
+/**
+ * #6324: the page a contact with neither a name nor an email lives at, keyed
+ * on its id (never on phone digits). The tombstone path lists it as a delete
+ * candidate because the tombstone itself carries no phones.
+ */
+export function contactIdSlug(resourceName: string, dir: string = DEFAULT_CONTACTS_DIR): string {
+  return `${dir}/contact-${sha8(resourceName)}`;
+}
+
+export function personSlugFromContact(c: ContactData, disambiguate = false, dir: string = DEFAULT_CONTACTS_DIR): string | null {
+  const base = c.displayName ?? c.emails[0]?.split('@')[0] ?? '';
   const slug = base
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 64);
-  if (!slug) return null;
+  // #10450: a contact with no name, or one with no ASCII letters or digits (张三), keeps the stable id path whenever it
+  // has an email or phone; the page still carries its own display name.
+  if (!slug) return c.emails.length > 0 || c.phones.length > 0 ? contactIdSlug(c.resourceName, dir) : null;
   // Two different contacts named "John Smith" must not fight over one page —
   // the caller requests disambiguation when the base slug is already owned
   // by a DIFFERENT google_contact_id.
-  return disambiguate ? `people/${slug}-${sha8(c.resourceName)}` : `people/${slug}`;
+  return disambiguate ? `${dir}/${slug}-${sha8(c.resourceName)}` : `${dir}/${slug}`;
+}
+
+/**
+ * How another contacts source renders the same page shape (apple-contacts): its own ownership key and source line,
+ * groups as `tags`, the name parts and nickname, and each value's label in the contact line. Empty for Google.
+ */
+export interface PersonPageOptions {
+  idKey?: string;
+  sourceLabel?: string;
+  groupsKey?: 'groups' | 'tags';
+  names?: { given: string | null; family: string | null; nickname: string | null };
+  /** value → label ("mobile", "work") shown beside the value. */
+  valueLabels?: ReadonlyMap<string, string>;
+  /** `visibility: private`: the page stays database-only, never in a Git checkout. */
+  private?: boolean;
 }
 
 /**
@@ -355,30 +452,39 @@ export function personSlugFromContact(c: ContactData, disambiguate = false): str
  * marker are connector-owned and fully re-rendered; hand-authored pages at
  * the same path are skipped entirely — body AND frontmatter untouched.
  */
-export function renderPersonPage(c: ContactData, disambiguate = false): RenderedPage | null {
-  const slug = personSlugFromContact(c, disambiguate);
-  if (!slug || c.emails.length === 0) return null;
-  const name = c.displayName ?? c.emails[0];
+export function renderPersonPage(c: ContactData, disambiguate = false, dir: string = DEFAULT_CONTACTS_DIR, opts: PersonPageOptions = {}): RenderedPage | null {
+  const slug = personSlugFromContact(c, disambiguate, dir);
+  if (!slug || (c.emails.length === 0 && c.phones.length === 0)) return null;
+  const name = c.displayName ?? c.emails[0] ?? c.phones[0];
+  // Phones are exact identifiers (`phones:`), not aliases: a digit string as
+  // an alias would pollute mention matching.
   const aliases = [...new Set([...c.emails, ...(c.displayName ? [c.displayName] : [])])];
+  const groups = c.groups.map((g) => g.name ?? g.id);
   const fm: string[] = [
     '---',
     `type: person`,
     `title: ${yamlStr(name)}`,
     `aliases: ${yamlList(aliases)}`,
     `emails: ${yamlList(c.emails)}`,
-    `google_contact_id: ${yamlStr(c.resourceName)}`,
+    ...(c.phones.length > 0 ? [`phones: ${yamlList(c.phones)}`] : []),
+    `${opts.idKey ?? 'google_contact_id'}: ${yamlStr(c.resourceName)}`,
+    ...(opts.names?.given ? [`given_name: ${yamlStr(opts.names.given)}`] : []),
+    ...(opts.names?.family ? [`family_name: ${yamlStr(opts.names.family)}`] : []),
+    ...(opts.names?.nickname ? [`nickname: ${yamlStr(opts.names.nickname)}`] : []),
     ...(c.organization ? [`company: ${yamlStr(c.organization)}`] : []),
     ...(c.title ? [`role: ${yamlStr(c.title)}`] : []),
+    ...(groups.length > 0 ? [`${opts.groupsKey ?? 'groups'}: ${yamlList(groups)}`] : []),
+    ...(opts.private ? ['visibility: private'] : []),
     '---',
   ];
   const body = [
     '',
-    `# ${name}`,
+    neutralizeOutsideText(`# ${name}`),
     '',
     [
-      c.title && c.organization ? `${c.title} at ${c.organization}.` : c.organization ? `Works at ${c.organization}.` : null,
-      `Contact: ${c.emails.join(', ')}.`,
-      `[Source: Google Contacts]`,
+      c.title && c.organization ? neutralizeOutsideText(`${c.title} at ${c.organization}.`) : c.organization ? neutralizeOutsideText(`Works at ${c.organization}.`) : null,
+      neutralizeOutsideText(`Contact: ${[...c.emails, ...c.phones].map((v) => opts.valueLabels?.get(v) ? `${v} (${opts.valueLabels.get(v)})` : v).join(', ')}.`),
+      `[Source: ${opts.sourceLabel ?? 'Google Contacts'}]`,
     ]
       .filter(Boolean)
       .join(' '),

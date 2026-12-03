@@ -15,7 +15,7 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll, mock } from 'bun:test';
-import type { SearchResult } from '../../src/core/types.ts';
+import type { SearchResult, SearchOpts } from '../../src/core/types.ts';
 
 const HYBRID_PATH = '../../src/core/search/hybrid.ts';
 const actualHybrid = await import(HYBRID_PATH);
@@ -23,6 +23,7 @@ const actualHybrid = await import(HYBRID_PATH);
 function row(i: number, rerankScore: number): SearchResult {
   return {
     slug: `notes/n${i}`,
+    source_id: 'default',
     page_id: 900000 + i,
     title: `n${i}`,
     type: 'note',
@@ -38,16 +39,16 @@ function row(i: number, rerankScore: number): SearchResult {
 
 // Call log: one entry per hybridSearchCached invocation with the opts we
 // need to pin (limit + autocut identify the escalated re-run).
-const calls: Array<{ limit: unknown; autocut: unknown }> = [];
+const calls: SearchOpts[] = [];
 
 mock.module(HYBRID_PATH, () => ({
   ...actualHybrid,
   hybridSearchCached: async (
     _engine: unknown,
     _query: string,
-    opts: { limit?: number; autocut?: boolean },
+    opts: SearchOpts,
   ): Promise<SearchResult[]> => {
-    calls.push({ limit: opts?.limit, autocut: opts?.autocut });
+    calls.push(opts);
     if (opts?.autocut === false) {
       // The escalated high-ceiling sweep: 30 rows, strong rank-1.
       return Array.from({ length: 30 }, (_, i) => row(100 + i, i === 0 ? 0.9 : 0.05));
@@ -75,6 +76,23 @@ afterAll(async () => {
 });
 
 describe('#4610 query op — adopted escalation is sliced to the caller limit', () => {
+  test('escalation retains default and empty holder grants with the page/source policy', async () => {
+    for (const holders of [undefined, []]) {
+      calls.length = 0;
+      const ctx: OperationContext = {
+        engine, remote: true, sourceId: 'default', takesHoldersAllowList: holders,
+        config: { engine: 'pglite' }, logger: { info() {}, warn() {}, error() {} }, dryRun: false,
+      };
+      await operationsByName.query.handler(ctx, { query: 'sprocket subsystem retries', expand: false });
+      expect(calls).toHaveLength(2);
+      for (const call of calls) {
+        expect(call.sourceId).toBe('default');
+        expect(call.excludePrivate).toBe(true);
+        expect(call.takesHoldersAllowList).toEqual(holders ?? ['world']);
+      }
+    }
+  });
+
   test('limit:10 caller gets exactly 10 rows from the adopted 30-row sweep', async () => {
     calls.length = 0;
     const meta: Record<string, unknown> = {};
@@ -152,8 +170,12 @@ describe('#4610 escalation limit — resolveEffectiveLimit contract (shared with
     // is a trusted-local privilege. So the effective limit is the CONFIGURED
     // conservative searchLimit (10), not tokenmax's 50; a broken gate would
     // hand back the full 30-row sweep.
+    // The remote page cap (search.remote_page_cap, GBRA-156) would cut these
+    // meaning-only mock rows to 3 pages and hide the limit under test, so it
+    // is off here; test/search-remote-page-cap.test.ts covers the cap.
     calls.length = 0;
     await engine.setConfig('search.mode', 'conservative');
+    await engine.setConfig('search.remote_page_cap', '0');
     try {
       const meta: Record<string, unknown> = {};
       const ctx = {
@@ -177,6 +199,7 @@ describe('#4610 escalation limit — resolveEffectiveLimit contract (shared with
       expect(results.length).toBe(10);
     } finally {
       await engine.setConfig('search.mode', 'balanced');
+      await engine.unsetConfig('search.remote_page_cap');
     }
   }, 30000);
 

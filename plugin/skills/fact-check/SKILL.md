@@ -29,7 +29,7 @@ tools:
   - web_fetch
 mutating: true
 writes_pages: false
-upstream: fact-check@fc834ee
+when_to_use: "Use when the user asks: \"fact check\", \"fact-check\", \"verify the facts\", \"check the claims\", \"is this accurate\"."
 ---
 
 # Fact-Check — Claim-by-Claim Verification Before Anything Ships
@@ -413,6 +413,14 @@ Confirmation bias is the fact-checker's enemy.
 everybody "knows" are true. Zombie statistics, misattributed quotes, and
 folk history survive fact-checking because nobody thinks to check them.
 
+## When it fails
+
+Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) for any gbrain error `code`, exit code, `[AGENT]` block or notice block. Specific to this skill:
+
+- A claim's supporting page returns `page_not_found`, or the search is empty with a degraded notice: mark the claim UNSUPPORTED (it blocks delivery), and say the search was keyword-only when it was.
+- A `gbrain graph-query` walk returns nothing: verify the slug and link type before concluding a relationship does not exist.
+- Applying a correction returns `revision_conflict`: re-read and apply it to the current text.
+
 ## Anti-Patterns
 
 - **Checking from training data.** Live sources only. AI memory is not verification.
@@ -420,7 +428,7 @@ folk history survive fact-checking because nobody thinks to check them.
 - **Producer as verifier.** Re-running the query that produced a claim proves nothing; it reproduces the bug. Independent path or it isn't verification.
 - **Affiliation promoted to authorship.** "They co-occur in three meeting pages" is not "she founded it." Typed edges or explicit page statements only.
 - **Web-searching data-derived claims.** The web cannot verify what your pipeline asserted about your own brain. Wrong authoritative source.
-- **Shipping with hard fails.** The data-derived lane is a gate. A report listing known-false claims that ships anyway is documentation of negligence.
+- **Shipping with hard fails.** The data-derived lane is a gate. Fix or remove every known-false claim before the report ships.
 - **Over-hedging verified claims.** Don't add "reportedly" to things you confirmed with 2 sources.
 - **Under-hedging unverifiable claims.** "Estimated $500M" is different from "$500M."
 - **Skipping the correction step.** A report without applied fixes is documentation of known errors.

@@ -41,6 +41,7 @@ beforeAll(async () => {
 }, 30000);
 
 afterAll(async () => {
+  resetGateway(); // R5: restore the preload baseline for later files in this shard
   await engine.disconnect();
   // configureGateway above mutates the PROCESS-GLOBAL gateway; restore the
   // preload baseline so later files in this bun shard don't inherit it.

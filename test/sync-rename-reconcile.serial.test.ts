@@ -30,6 +30,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { dropOriginIndex } from './helpers/origin-index.ts';
+import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 
 let engine: PGLiteEngine;
 const repos: string[] = [];
@@ -44,6 +46,9 @@ beforeAll(async () => {
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
+  // These tests recreate legacy bookkeeping (several live rows naming one source_path), which only a brain whose
+  // pages_live_origin_key index is pending can hold (#6948).
+  await dropOriginIndex(engine);
 });
 
 afterAll(async () => {
@@ -126,6 +131,9 @@ describe('#3056: rename fallback reconciles the stale old row', () => {
       type: 'person', title: 'Dana (stale)', compiled_truth: 'occupies the destination slug',
     }, { sourceId: 'default' });
 
+    const destination = (await engine.getPage('people/dana'))!;
+    expect(destination.text_projection_revision).not.toBe(destination.knowledge_revision);
+
     execSync('git mv people/carol.md people/dana.md', { cwd: repo, stdio: 'pipe' });
     execSync('git commit -m "rename carol to dana"', { cwd: repo, stdio: 'pipe' });
 
@@ -149,12 +157,12 @@ describe('#3056: rename fallback reconciles the stale old row', () => {
     expect(staleRows[0].deleted_at).not.toBeNull();
   });
 
-  test('dedup-skip against the old row must NOT reconcile: the only copy survives', async () => {
+  test('identity match against the old row never loses the only copy', async () => {
     const { performSync } = await import('../src/commands/sync.ts');
-    // frontmatter.id gives identity dedup a handle: the import at the new
-    // path can skip as "identical to <old row>" — in which case NOTHING
-    // landed at the destination and deleting the old row would destroy the
-    // only copy of the content.
+    // frontmatter.id gives identity dedup a handle on the old row. The old
+    // file is gone, so the import at the new path is a move, never a
+    // "duplicate" skip: the renamed content lands at the destination and the
+    // old row may then be reconciled. Exactly one live copy must remain.
     const md = ['---', 'type: person', 'title: Carol', 'id: ext-3056', '---', '', 'Carol is a person.'].join('\n');
     const repo = mkRepo({ 'people/carol.md': md });
     await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
@@ -170,13 +178,13 @@ describe('#3056: rename fallback reconciles the stale old row', () => {
 
     await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
 
-    // The import skipped against the OLD row (identity dedup), so the
-    // destination never materialized with the renamed content — the
-    // reconcile must not have deleted the old row, which still holds the
-    // only copy.
-    const carol = await engine.getPage('people/carol');
-    expect(carol).not.toBeNull();
-    expect(carol!.compiled_truth).toContain('Carol is a person.');
+    const copies = await engine.executeRaw<{ slug: string; compiled_truth: string }>(
+      `SELECT slug, compiled_truth FROM pages
+        WHERE source_id = 'default' AND deleted_at IS NULL AND frontmatter->>'id' = 'ext-3056'`,
+    );
+    expect(copies).toHaveLength(1);
+    expect(copies[0].slug).toBe('people/dana');
+    expect(copies[0].compiled_truth).toContain('Carol is a person.');
   });
 
   test('reconcile never deletes by slug guess: unrelated manual row survives', async () => {
@@ -249,7 +257,7 @@ describe('#3056: rename fallback reconciles the stale old row', () => {
 
     // Inject a transient failure into the reconcile delete (#4587: the
     // reconcile soft-deletes via softDeletePages now).
-    const origDelete = engine.softDeletePages.bind(engine);
+    const origDelete = engine.softDeletePages;
     engine.softDeletePages = async () => { throw new Error('injected transient delete failure'); };
     let blocked;
     try {
@@ -291,23 +299,20 @@ describe('#3056: rename fallback reconciles the stale old row', () => {
 
   test('#3479: an errorless unchanged-skip AT the new slug counts as materialized — the stale row reconciles without any write', async () => {
     const { performSync } = await import('../src/commands/sync.ts');
-    const repo = mkRepo({ 'people/carol.md': personMd('Carol', 'Carol is a person.') });
+    const { importFromContent } = await import('../src/core/import-file.ts');
+    const md = personMd('Carol', 'Carol is a person.');
+    const repo = mkRepo({ 'people/carol.md': md });
     await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
     expect(await engine.getPage('people/carol')).not.toBeNull();
 
-    // The destination row pre-exists AND its content_hash matches what the
-    // renamed file would import to (forged via SQL to construct the shape;
-    // in reality equal hashes mean byte-identical parsed content). The
-    // import at the new path is then an errorless unchanged-skip at the NEW
-    // slug — the one destMaterialized path where NOTHING is written.
-    await engine.putPage('people/dana', {
-      type: 'person', title: 'Dana occupier', compiled_truth: 'occupier body, untouched by the skip',
-    }, { sourceId: 'default' });
-    await engine.executeRaw(
-      `UPDATE pages SET content_hash =
-         (SELECT content_hash FROM pages WHERE source_id = 'default' AND slug = 'people/carol')
-       WHERE source_id = 'default' AND slug = 'people/dana'`,
-    );
+    // Materialize matching canonical content and a verified projection at
+    // the destination. A fabricated matching hash on different, unsealed
+    // content cannot establish a safe unchanged-import fixture.
+    await importFromContent(engine, 'people/dana', md, {
+      sourceId: 'default', noEmbed: true, sourcePath: 'people/dana.md',
+    });
+    const before = (await engine.readPageSnapshot('people/dana', { sourceId: 'default' }))!;
+    expect(before.page.text_projection_revision).toBe(before.revision);
 
     execSync('git mv people/carol.md people/dana.md', { cwd: repo, stdio: 'pipe' });
     execSync('git commit -m "rename carol to dana"', { cwd: repo, stdio: 'pipe' });
@@ -317,10 +322,12 @@ describe('#3056: rename fallback reconciles the stale old row', () => {
 
     // The stale old row reconciled away even though the skip wrote nothing...
     expect(await engine.getPage('people/carol')).toBeNull();
-    // ...and the destination row is genuinely untouched (the skip was real).
-    const dana = await engine.getPage('people/dana');
-    expect(dana).not.toBeNull();
-    expect(dana!.compiled_truth).toContain('occupier body');
+    // ...and the destination row is genuinely untouched (the skip was real):
+    // the only change is the file origin every file import records (#5675),
+    // bookkeeping that leaves the revision alone.
+    const after = (await engine.readPageSnapshot('people/dana', { sourceId: 'default' }))!;
+    expect(after.page.source_uri).toMatch(/^file:\/\/.*\/people\/dana\.md$/);
+    expect(after).toEqual({ ...before, page: { ...before.page, source_uri: after.page.source_uri } });
     expect(await countPages()).toBe(1);
   });
 });
@@ -341,7 +348,7 @@ describe('#3479 blocker 1: a permanent reconcile failure has a documented operat
     // environment where UPDATE still works but this DELETE never will):
     // every retry fails the same way. Capture stderr to pin that the
     // blocked message documents the operator exit, not just the retry.
-    const origDelete = engine.softDeletePages.bind(engine);
+    const origDelete = engine.softDeletePages;
     engine.softDeletePages = async () => { throw new Error('permission denied for table pages (injected permanent failure)'); };
     const stderrChunks: string[] = [];
     const origWrite = process.stderr.write.bind(process.stderr);
@@ -413,7 +420,7 @@ describe('#3479 blocker 2: an orphaned rename sentinel self-clears; a real dupli
     }, { sourceId: 'default' });
     execSync('git mv people/carol.md people/dana.md', { cwd: repo, stdio: 'pipe' });
     execSync('git commit -m "rename carol to dana"', { cwd: repo, stdio: 'pipe' });
-    const origDelete = engine.softDeletePages.bind(engine);
+    const origDelete = engine.softDeletePages;
     engine.softDeletePages = async () => { throw new Error('injected transient delete failure'); };
     try {
       const blocked = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
@@ -559,7 +566,7 @@ describe('#3479: non-unique source_path — a soft-deleted row must not mask a l
     }, { sourceId: 'default' });
     execSync('git mv people/carol.md people/dana.md', { cwd: repo, stdio: 'pipe' });
     execSync('git commit -m "rename carol to dana"', { cwd: repo, stdio: 'pipe' });
-    const origDelete = engine.softDeletePages.bind(engine);
+    const origDelete = engine.softDeletePages;
     engine.softDeletePages = async () => { throw new Error('injected transient delete failure'); };
     try {
       const blocked = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
@@ -602,6 +609,15 @@ describe('#3583 review: a live page sharing the stale source_path survives the r
     execSync('git mv people/alpha.md people/beta.md', { cwd: repo, stdio: 'pipe' });
     execSync('git commit -m "cheap rename alpha to beta"', { cwd: repo, stdio: 'pipe' });
     await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+
+    // An unrelated NEW file appears at the old path, and the live beta row
+    // names that path again (the legacy bookkeeping): two active rows now
+    // share source_path=people/alpha.md. No writer records a held origin on
+    // a second page any more (#6948), so the legacy row is set last, as a
+    // brain written before that guard holds it.
+    writeFileSync(join(repo, 'people/alpha.md'), personMd('Alpha II', 'A fresh, unrelated alpha.'));
+    execSync('git add -A && git commit -m "new unrelated alpha"', { cwd: repo, stdio: 'pipe' });
+    await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
     await engine.executeRaw(
       `UPDATE pages SET source_path = 'people/alpha.md'
        WHERE source_id = 'default' AND slug = 'people/beta'`,
@@ -612,12 +628,6 @@ describe('#3583 review: a live page sharing the stale source_path survives the r
     );
     expect(betaRows).toHaveLength(1);
     expect(betaRows[0].source_path).toBe('people/alpha.md');
-
-    // An unrelated NEW file appears at the old path — two active rows now
-    // share source_path=people/alpha.md.
-    writeFileSync(join(repo, 'people/alpha.md'), personMd('Alpha II', 'A fresh, unrelated alpha.'));
-    execSync('git add -A && git commit -m "new unrelated alpha"', { cwd: repo, stdio: 'pipe' });
-    await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
     expect(await engine.getPage('people/alpha')).not.toBeNull();
     expect(await engine.getPage('people/beta')).not.toBeNull();
 
@@ -968,11 +978,13 @@ describe('#3583 review: orphan-sentinel self-heal probe/clear race', () => {
     // after the first orphan probe returned "no active row". The second
     // probe must see it and keep the sentinel open — a single-probe sweep
     // cleared it while the duplicate existed.
-    const origExecuteRaw = engine.executeRaw.bind(engine);
+    // Preserve the dynamic receiver: import transaction clones inherit this
+    // interceptor and must query their own transaction, including after restore.
+    const origExecuteRaw = engine.executeRaw;
     let probeCalls = 0;
     (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw =
-      (async (sql: string, params?: unknown[]) => {
-        const res = await origExecuteRaw(sql, params);
+      (async function (this: PGLiteEngine, sql: string, params?: unknown[]) {
+        const res = await origExecuteRaw.call(this, sql, params);
         if (sql.includes('source_path = ANY')) {
           probeCalls++;
           if (probeCalls === 1) {
@@ -980,7 +992,7 @@ describe('#3583 review: orphan-sentinel self-heal probe/clear race', () => {
               type: 'person', title: 'Dana (revenant)',
               compiled_truth: 'materialized between probe and clear',
             }, { sourceId: 'default' });
-            await origExecuteRaw(
+            await origExecuteRaw.call(this,
               `UPDATE pages SET source_path = 'people/dana-old.md'
                WHERE source_id = 'default' AND slug = 'people/dana-old-revenant'`,
             );
@@ -1022,7 +1034,7 @@ describe('#3583 review: an over-size-gate fallback-regime file suspends deletes 
     // noise), but the liveness index reads the WORKING TREE — where the
     // file now sits over the gate. Concluding "no row possible" from the
     // current size would delete the row imported before the growth.
-    const bigBody = 'x'.repeat(5_100_000);
+    const bigBody = 'x'.repeat(PAGE_MAX_BYTES + 100_000);
     writeFileSync(join(repo, '\u{1F389}.md'), [
       '---', 'type: person', 'title: Party Notes', 'slug: Party-Notes', '---',
       '', bigBody,
@@ -1082,7 +1094,7 @@ describe('#3583 review: an over-size-gate fallback-regime file suspends deletes 
     // Now make the tracked-slug index incomplete, exactly as above.
     writeFileSync(join(repo, '\u{1F389}.md'), [
       '---', 'type: person', 'title: Party Notes', 'slug: Party-Notes', '---',
-      '', 'x'.repeat(5_100_000),
+      '', 'x'.repeat(PAGE_MAX_BYTES + 100_000),
     ].join('\n'));
     await engine.putPage('people/ghost', {
       type: 'person', title: 'Ghost (stale)', compiled_truth: 'no backing file anywhere',
@@ -1298,11 +1310,11 @@ describe('#3583 review: a writer landing AFTER the second probe gets its sentine
     // the second probe returned, i.e. after the double-probe verdict is
     // final and the clear is committed. The post-clear verify probe must
     // detect the row and RESTORE the sentinel.
-    const origExecuteRaw = engine.executeRaw.bind(engine);
+    const origExecuteRaw = engine.executeRaw;
     let probeCalls = 0;
     (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw =
-      (async (sql: string, params?: unknown[]) => {
-        const res = await origExecuteRaw(sql, params);
+      (async function (this: PGLiteEngine, sql: string, params?: unknown[]) {
+        const res = await origExecuteRaw.call(this, sql, params);
         if (sql.includes('source_path = ANY')) {
           probeCalls++;
           if (probeCalls === 2) {
@@ -1310,7 +1322,7 @@ describe('#3583 review: a writer landing AFTER the second probe gets its sentine
               type: 'person', title: 'Dana (late writer)',
               compiled_truth: 'materialized after the second probe',
             }, { sourceId: 'default' });
-            await origExecuteRaw(
+            await origExecuteRaw.call(this,
               `UPDATE pages SET source_path = 'people/dana-old.md'
                WHERE source_id = 'default' AND slug = 'people/dana-old-late-writer'`,
             );
@@ -1370,11 +1382,11 @@ describe('#3583 review: the failure-gate clear paths also verify-and-restore', (
     writeFileSync(join(repo, 'people/newfile.md'), personMd('New', 'New person.'));
     execSync('git add -A && git commit -m "unrelated addition"', { cwd: repo, stdio: 'pipe' });
 
-    const origExecuteRaw = engine.executeRaw.bind(engine);
+    const origExecuteRaw = engine.executeRaw;
     let probeCalls = 0;
     (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw =
-      (async (sql: string, params?: unknown[]) => {
-        const res = await origExecuteRaw(sql, params);
+      (async function (this: PGLiteEngine, sql: string, params?: unknown[]) {
+        const res = await origExecuteRaw.call(this, sql, params);
         if (sql.includes('source_path = ANY')) {
           probeCalls++;
           if (probeCalls === 2) {
@@ -1383,7 +1395,7 @@ describe('#3583 review: the failure-gate clear paths also verify-and-restore', (
               type: 'person', title: 'Dana (gate writer)',
               compiled_truth: 'materialized between the gate verdict and the clear',
             }, { sourceId: 'default' });
-            await origExecuteRaw(
+            await origExecuteRaw.call(this,
               `UPDATE pages SET source_path = 'people/dana-old.md'
                WHERE source_id = 'default' AND slug = 'people/dana-old-gate-writer'`,
             );
@@ -1425,15 +1437,15 @@ describe('#3583 review: the failure-gate clear paths also verify-and-restore', (
     // Both orphan probes succeed (empty) → clear commits; the post-clear
     // VERIFY probe (third matching SELECT) throws. Fail-closed means every
     // cleared sentinel comes back.
-    const origExecuteRaw = engine.executeRaw.bind(engine);
+    const origExecuteRaw = engine.executeRaw;
     let probeCalls = 0;
     (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw =
-      (async (sql: string, params?: unknown[]) => {
+      (async function (this: PGLiteEngine, sql: string, params?: unknown[]) {
         if (sql.includes('source_path = ANY')) {
           probeCalls++;
           if (probeCalls === 3) throw new Error('injected verify-probe outage');
         }
-        return origExecuteRaw(sql, params);
+        return origExecuteRaw.call(this, sql, params);
       }) as typeof engine.executeRaw;
     try {
       const result = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
@@ -1515,13 +1527,13 @@ describe('#3583 review: a throwing bookmark advance can no longer lose a sentine
     writeFileSync(join(repo, 'people/newfile.md'), personMd('New', 'New person.'));
     execSync('git add -A && git commit -m "unrelated addition"', { cwd: repo, stdio: 'pipe' });
 
-    const origExecuteRaw = engine.executeRaw.bind(engine);
+    const origExecuteRaw = engine.executeRaw;
     (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw =
-      (async (sql: string, params?: unknown[]) => {
+      (async function (this: PGLiteEngine, sql: string, params?: unknown[]) {
         if (sql.includes('UPDATE sources SET last_commit')) {
           throw new Error('injected advance outage');
         }
-        return origExecuteRaw(sql, params);
+        return origExecuteRaw.call(this, sql, params);
       }) as typeof engine.executeRaw;
     let threw = false;
     try {
@@ -2269,7 +2281,7 @@ describe('#3583 review: GATE13 — chunker_version is acknowledged only by a com
   });
 
   test('a BLOCKED forced re-chunk keeps the version stale, so the retry actually re-runs', async () => {
-    const { CHUNKER_VERSION } = await import('../src/core/chunkers/code.ts');
+    const { chunkerStamp } = await import('../src/core/chunkers/code.ts');
     const { performSync } = await import('../src/commands/sync.ts');
     const goodAlpha = personMd('Alpha', 'Alpha is a person.');
     const repo = mkRepo({ 'people/alpha.md': goodAlpha });
@@ -2281,6 +2293,8 @@ describe('#3583 review: GATE13 — chunker_version is acknowledged only by a com
     // Invalid YAML frontmatter, NOT a NUL byte: #3998 NUL-sanitizes page
     // bodies at write time, so a NUL now ingests cleanly instead of failing.
     writeFileSync(join(repo, 'people/alpha.md'), '---\ntitle: [unclosed\n---\ngarbage\n');
+    // #5988: content refusals are held by default; sync.holds=fail keeps the fail-closed gate this test exercises.
+    await engine.setConfig('sync.holds', 'fail');
     const blocked = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
     expect(blocked.status).toBe('blocked_by_failures');
     const staleVersion = await engine.executeRaw<{ chunker_version: string | null }>(
@@ -2297,8 +2311,9 @@ describe('#3583 review: GATE13 — chunker_version is acknowledged only by a com
     const ackedVersion = await engine.executeRaw<{ chunker_version: string | null }>(
       `SELECT chunker_version FROM sources WHERE id = 'default'`,
     );
-    expect(ackedVersion[0]?.chunker_version).toBe(String(CHUNKER_VERSION));
+    expect(ackedVersion[0]?.chunker_version).toBe(chunkerStamp());
     expect(await engine.getPage('people/alpha')).not.toBeNull();
+    await engine.setConfig('sync.holds', 'hold');
   });
 });
 
@@ -2500,7 +2515,7 @@ describe('#3583 review: GATE25 — the upgrade path for someone already wedged b
 describe('rename destination import: an errored skip must not checkpoint the rename as done', () => {
   test('a frontmatter slug-authority rejection at the destination is retried, never falsely checkpointed', async () => {
     const { performSync } = await import('../src/commands/sync.ts');
-    const repo = mkRepo({ 'people/alpha.md': personMd('Alpha', 'Alpha is a person.') });
+    const repo = mkRepo({ 'people/alpha.md': `${personMd('Alpha', 'Alpha is a person.')}\n` });
     await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
     expect(await engine.getPage('people/alpha')).not.toBeNull();
 
@@ -2515,12 +2530,16 @@ describe('rename destination import: an errored skip must not checkpoint the ren
     execSync('git mv people/alpha.md people/beta.md', { cwd: repo, stdio: 'pipe' });
     writeFileSync(join(repo, 'people/beta.md'), [
       '---', 'type: person', 'title: Alpha', 'slug: totally-different', '---',
-      '', 'Alpha is a person.',
+      '', 'Alpha is a person.', '',
     ].join('\n'));
     execSync('git add -A && git commit -m "rename alpha to beta, corrupted frontmatter"', {
       cwd: repo, stdio: 'pipe',
     });
+    expect(execSync('git diff --name-status -M HEAD~1 HEAD', { cwd: repo }).toString())
+      .toMatch(/^R\d+\tpeople\/alpha\.md\tpeople\/beta\.md\n$/);
 
+    // #5988: content refusals are held by default; sync.holds=fail keeps the fail-closed gate this test exercises.
+    await engine.setConfig('sync.holds', 'fail');
     const first = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
     expect(first.status).toBe('blocked_by_failures');
     // The cheap DB-level rename (updateSlug) runs unconditionally before
@@ -2548,6 +2567,7 @@ describe('rename destination import: an errored skip must not checkpoint the ren
     const third = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
     expect(third.status).toBe('synced');
     expect((await engine.getPage('people/beta'))?.compiled_truth).toBe('Alpha is a person, fixed.');
+    await engine.setConfig('sync.holds', 'hold');
   });
 });
 
@@ -2691,5 +2711,84 @@ describe('#3942: the rename lane must not repoint a foreign-origin page', () => 
     expect(cleanPage?.compiled_truth).toBe('clean body');
     expect((await engine.getPage('notes/renamed', { sourceId: 'default' }))?.compiled_truth)
       .toBe('legacy body');
+  });
+});
+
+describe('#4597: a fallback rename\'s own stale duplicate converges under incremental sync', () => {
+  // Negative control lives above: "the anchor tree is enumerated on its own
+  // paths" (from=people/alpha.md, anchor proof at the emoji path) pins that
+  // anchor proof from a DIFFERENT path than the reconciled rename's from
+  // still spares the row. This case is the self-referential sub-case only.
+  test('the anchor blob at the rename\'s own from-path is not liveness proof: the pre-rename row is removed and the next run is quiet', async () => {
+    const { performSync } = await import('../src/commands/sync.ts');
+    const repo = mkRepo({
+      '\u{1F389}.md': exoticMd,
+      'people/alpha.md': personMd('Alpha', 'Alpha is a person.'),
+    });
+    await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+    expect(await engine.getPage('party-notes')).not.toBeNull();
+
+    // Occupied destination forces the fallback lane (updateSlug throws).
+    await engine.putPage('notes/party', {
+      type: 'person', title: 'Occupant', compiled_truth: 'occupies the destination slug',
+    }, { sourceId: 'default' });
+
+    // The exotic file moves to an ORDINARY path and drops its slug: line
+    // (identical body, so `diff -M` reports a rename, not delete + add).
+    // The destination derives its slug from the path now; the only state
+    // still naming `party-notes` is the anchor blob at the rename's own
+    // from-path — the pre-rename content of the file just re-imported.
+    mkdirSync(join(repo, 'notes'), { recursive: true });
+    execSync('git mv "\u{1F389}.md" notes/party.md', { cwd: repo, stdio: 'pipe' });
+    writeFileSync(join(repo, 'notes/party.md'), exoticMd.replace('slug: Party-Notes\n', ''));
+    execSync('git add -A && git commit -m "move party notes to an ordinary path"', { cwd: repo, stdio: 'pipe' });
+
+    const result = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+    expect(result.status).toBe('synced');
+    const dest = await engine.getPage('notes/party');
+    expect(dest).not.toBeNull();
+    expect(dest!.compiled_truth).toContain('Party notes live here.');
+    // The stale half of the rename is gone (soft-deleted, 72h recoverable)...
+    expect(await engine.getPage('party-notes')).toBeNull();
+
+    // ...and the incremental path is converged: no sentinel, no wedge.
+    const quiet = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+    expect(quiet.status).toBe('up_to_date');
+    expect(await engine.getPage('party-notes')).toBeNull();
+  });
+});
+
+describe('#4588: a legacy row whose source_path names a pre-rename path self-heals on the next full sync', () => {
+  test('sync --full refreshes source_path on the unchanged-content skip instead of reconcile-deleting the live page', async () => {
+    const { performSync } = await import('../src/commands/sync.ts');
+    const repo = mkRepo({ 'people/alpha.md': personMd('Alpha', 'Alpha original body.') });
+    await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+
+    // Cheap rename alpha -> beta, then recreate the LEGACY bookkeeping a
+    // pre-GATE13 brain still carries: the live beta row naming the OLD path
+    // (which git history once committed, so the reconcile may delete it).
+    execSync('git mv people/alpha.md people/beta.md', { cwd: repo, stdio: 'pipe' });
+    execSync('git commit -m "cheap rename alpha to beta"', { cwd: repo, stdio: 'pipe' });
+    await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+    await engine.executeRaw(
+      `UPDATE pages SET source_path = 'people/alpha.md'
+       WHERE source_id = 'default' AND slug = 'people/beta'`,
+    );
+
+    // Full sync: runImport sees people/beta.md unchanged (hash-equal skip),
+    // THEN the reconcile re-reads source_path. Pre-fix the skip wrote
+    // nothing, the reconcile read 'people/alpha.md' as "file removed" and
+    // soft-deleted the live page (the mass valve needs >20 pages to trip).
+    const result = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, full: true });
+    expect(result.status).toBe('first_sync');
+    const beta = await engine.getPage('people/beta');
+    expect(beta).not.toBeNull();
+    expect(beta!.compiled_truth).toContain('Alpha original body.');
+    const rows = await engine.executeRaw<{ source_path: string | null }>(
+      `SELECT source_path FROM pages
+        WHERE source_id = 'default' AND slug = 'people/beta' AND deleted_at IS NULL`,
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].source_path).toBe('people/beta.md');
   });
 });

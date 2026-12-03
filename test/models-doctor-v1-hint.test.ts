@@ -1,4 +1,4 @@
-import { describe, test, expect, afterAll } from 'bun:test';
+import { describe, test, expect, afterEach } from 'bun:test';
 import { versionRoot, maybeAttachVersionSuffixHint } from '../src/core/ai/base-url-probe.ts';
 import {
   probeModel,
@@ -7,6 +7,8 @@ import {
 } from '../src/commands/models.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import type { AIGatewayConfig } from '../src/core/ai/types.ts';
+
+afterEach(() => resetGateway());
 
 /**
  * `gbrain models doctor` — the openai-compatible-proxy base-URL classifier.
@@ -37,7 +39,7 @@ import type { AIGatewayConfig } from '../src/core/ai/types.ts';
  *     `applyOpenAICompatConfig` / `applyResolveAuth` / `authToHeaders` /
  *     `requireConfig`, which every `classify` case drives via `deps.cfg`.
  *
- * Providers that serve NO `/models` list (Voyage = embeddings only; ZeroEntropy,
+ * Providers that serve NO `/models` list (Voyage = embeddings only; Voyage,
  * the default reranker = `/v1/models/rerank` only) are the all-404 cases: the
  * "wrong-endpoint" test (auth -> leads with the key, since the host is reachable)
  * and the model_not_found "silent: all 404" test (a model-name typo -> no
@@ -204,7 +206,7 @@ describe('auth-trigger verdicts', () => {
   });
 
   test('wrong-endpoint: all 404 -> leads with the key, host/path secondary (no overclaim)', async () => {
-    // No-/models-list providers (Voyage embeddings, the default ZeroEntropy
+    // No-/models-list providers (Voyage embeddings, the default Voyage
     // reranker) 404 every /models. Reached via a 401, the host is proven
     // reachable and the real endpoint auth-gated, so lead with the key; never
     // a false "the base URL is wrong".
@@ -253,7 +255,7 @@ describe('model_not_found-trigger verdicts (only a 200 speaks)', () => {
     expect(fix).toContain('switch /v4 to /v1');
   });
   test('silent: all 404 -> no hint (no wrong-endpoint, no key wording)', async () => {
-    // A no-/models provider (Voyage / ZeroEntropy) + a model-name typo: all
+    // A no-/models provider (Voyage / Voyage) + a model-name typo: all
     // /models 404 -> stay silent so the raw model-not-found stands, never a
     // misleading "fix your URL".
     expect(await classify('http://localhost:4000', routes(404, 404, 404), 'model_not_found')).toBeUndefined();
@@ -310,12 +312,6 @@ describe('gate exclusions (no probe at all)', () => {
 // these drive the wiring end-to-end at ALL THREE probe sites; reverting any
 // site's hint call drops exactly one test.
 describe('probe-site wiring (discrimination — fails if a hint call is reverted)', () => {
-  // configureGateway below swaps the PROCESS-GLOBAL gateway to a LiteLLM embed
-  // model. Without a reset, a later file in the same shard inherits it (its
-  // PGLite schema is sized to the leaked dims and 1536-dim inserts then fail:
-  // eval-canary "expected 1280 dimensions, not 1536").
-  afterAll(() => resetGateway());
-
   test('probeModel: a chat 401 attaches the /v1 hint', async () => {
     const r = await probeModel(LITELLM_CHAT, 'chat', {
       chat: throwAuth, cfg: cfg('http://localhost:4000'), fetchImpl: stubFetch(V1_CONFIRMED),

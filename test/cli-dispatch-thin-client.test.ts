@@ -17,7 +17,7 @@
  * GBRAIN_REMOTE_CLIENT_SECRET is stripped per-call — the helper doesn't do
  * it and an ambient secret would alter thin-client auth routing.
  *
- * The 9 refusedCommands spawns run ONCE through runCliBatch (width 2 — the
+ * The refusedCommands spawns run ONCE through runCliBatch (width 2 — the
  * machine-wide cap, see cli-spawn.ts) in the describe's beforeAll against a
  * single seeded thin-client home; the loop's tests assert on the cached
  * results. Sharing the home is safe because refusal happens at the dispatch
@@ -31,15 +31,11 @@
  * to connectEngine normally.
  */
 
-import { describe, test as testRaw, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test';
+import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { runCli, runCliBatch, type CliResult } from './helpers/cli-spawn.ts';
-
-function test(name: string, fn: () => void | Promise<unknown>): void {
-  testRaw(name, fn, 30000);
-}
 
 // The original hand-rolled spawner stripped this alongside the database
 // URLs; cli-spawn.ts strips only the URLs, so keep stripping it here.
@@ -101,7 +97,21 @@ describe('thin-client dispatch guard refuses DB-bound commands', () => {
     ['repair-jsonb', '--dry-run'],
     ['orphans'],
     ['integrity', 'check'],
-    ['serve'],
+    ['serve', '--http'],
+    // v0.32 audit REFUSE additions (no MCP route, or localOnly ops) and the
+    // v0.31.1-era refusals not covered above.
+    ['pages', 'purge-deleted'],
+    ['files', 'list'],
+    ['eval', 'export'],
+    ['code-def', 'fixture'],
+    ['code-refs', 'fixture'],
+    ['code-callers', 'fixture'],
+    ['code-callees', 'fixture'],
+    ['dream'],
+    ['transcripts', 'ingest'],
+    ['storage', 'status'],
+    ['takes', 'extract'],
+    ['sources', 'list'],
   ];
 
   // One shared seeded home for the batch (see file header for why sharing
@@ -147,6 +157,14 @@ describe('thin-client dispatch guard does NOT refuse safe commands', () => {
   // Commands that are still useful in thin-client mode (init, auth, version,
   // help) MUST NOT be refused. We assert the canonical thin-client error
   // does NOT appear.
+  test('`gbrain --brain <id> serve` refuses instead of bridging to the configured remote', async () => {
+    seedThinClientConfig(tmp);
+    const r = await run(['--brain', 'other-brain', 'serve']);
+    expect(r.exitCode).toBe(2);
+    expect(r.stderr).toContain('--brain is not supported on a thin-client install');
+    expect(r.stderr).not.toContain('[gbrain-bridge] relaying');
+  });
+
   test('`gbrain --version` works on thin-client install', async () => {
     seedThinClientConfig(tmp);
     const r = await run(['--version']);
@@ -213,6 +231,15 @@ describe('thin-client scratch-DB guard — jobs partial dispatch + config refusa
     expect(r.stderr).toContain('thin-client of https://brain-host.example/mcp');
   });
 
+  // #5254: the unbound-write policy decides whether Postgres pages may skip
+  // their canonical files; only the brain host may change it (no MCP op writes config).
+  test('`gbrain config set persistence.unbound_write` is refused on a thin client', async () => {
+    seedThinClientConfig(tmp);
+    const r = await run(['config', 'set', 'persistence.unbound_write', 'database_only']);
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toContain('not routable');
+  });
+
   test('`gbrain jobs work` is refused with pinpoint hint (host-queue-bound)', async () => {
     seedThinClientConfig(tmp);
     const r = await run(['jobs', 'work']);
@@ -243,6 +270,8 @@ describe('thin-client scratch-DB guard — jobs partial dispatch + config refusa
   test('`gbrain jobs list` never fabricates a scratch local engine', async () => {
     seedThinClientConfig(tmp, { engine: 'pglite' });
     const r = await run(['jobs', 'list']);
+    // Partial dispatch owns `jobs`: list/get route over MCP, never refused.
+    expect(r.stderr).not.toContain('not routable');
     expect(existsSync(join(tmp, '.gbrain', 'brain.pglite'))).toBe(false);
     expect(r.stdout + r.stderr).not.toContain('Schema version');
     expect(r.stdout + r.stderr).not.toContain('Setting up brain schema');
