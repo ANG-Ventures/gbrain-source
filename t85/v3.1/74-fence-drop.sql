@@ -1,4 +1,4 @@
--- t85/v3/74-fence-drop.sql: last step on the serving DB once the fence is lifted for good: remove the fence functions
+-- t85/v3.1/74-fence-drop.sql: last step on the serving DB once the fence is lifted for good: remove the fence functions
 -- (the triggers and the DDL event trigger are already gone after t85_fence_off()) so the schema is fresh-install equal.
 \set ON_ERROR_STOP on
 select 'fence_triggers_left', count(*) from pg_trigger where tgname in ('t85_maintenance_fence','t85_maintenance_fence_trunc');

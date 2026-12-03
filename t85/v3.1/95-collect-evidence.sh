@@ -1,5 +1,5 @@
 #!/bin/bash
-# t85/v3/95-collect-evidence.sh: copy the rehearsal's aggregate outputs into the repo's evidence dir (run on ace-media,
+# t85/v3.1/95-collect-evidence.sh: copy the rehearsal's aggregate outputs into the repo's evidence dir (run on ace-media,
 # then rsync the dir back). No row text: the request logs hold counts only; the run stderr files are NOT copied (their
 # failure lines name page slugs); any slug that reached a step log ("First error: <slug>: ...") is masked.
 . "$(dirname "$0")/lib.sh"

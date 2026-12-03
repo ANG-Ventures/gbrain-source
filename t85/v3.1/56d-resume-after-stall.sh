@@ -1,11 +1,11 @@
 #!/bin/bash
-# t85/v3/56d-resume-after-stall.sh: finish 56c (its run Z never started: the script stopped on a grep with no match after
+# t85/v3.1/56d-resume-after-stall.sh: finish 56c (its run Z never started: the script stopped on a grep with no match after
 # run Y). Rehearsal-only deviation, logged: green is fenced (W11) when this runs, so the fence is lifted for the run and
 # put back after. Run Z = the live command against the mock (1.5 s answers), sampled every 10 s: mock requests answered,
 # the run container's CPU, the DB sessions; to completion; then stale must be 0.
 . "$(dirname "$0")/lib.sh"
 G=${1:-gbrain_v060}; L=$D/logs/embed
-export AS=gbrain_owner; embed_home
+export AS=gbrain; embed_home
 EP=$CARD-embed-ep; RUN=$CARD-embed-run
 stale() { app "$G" src/cli.ts embed --stale --dry-run --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("would_embed"))'; }
 echo "fence_off_for_run $(qo "$G" -c "select t85_fence_off()")"
@@ -14,7 +14,7 @@ DK rm -f "$EP" "$RUN" >/dev/null 2>&1 || true
 DK run -d --name "$EP" --pull=never --network "container:$PG" -u "$(id -u):$(id -g)" -e MODE=mock -e PORT=8090 \
   -e LOG=/out/diagZ.jsonl -e DELAY_MS=1500 -v "$APP":/app:ro -v "$D/v3":/v3:ro -v "$L":/out "$BUNIMG" bun /v3/52-embed-endpoint.ts >/dev/null; sleep 3
 DK run -d --init --name "$RUN" --pull=never --network "container:$PG" -u "$(id -u):$(id -g)" -e HOME=/tmp -e GBRAIN_HOME=/gh \
-  -e "DATABASE_URL=postgresql://gbrain_owner@127.0.0.1:5432/$G?sslmode=disable" -e GBRAIN_TELEMETRY=off \
+  -e "DATABASE_URL=postgresql://gbrain@127.0.0.1:5432/$G?sslmode=disable" -e GBRAIN_TELEMETRY=off \
   -e OPENAI_BASE_URL=http://127.0.0.1:8090/v1 -v "$APP":/app:ro -v "$GH":/gh -w /app "$BUNIMG" bun src/cli.ts embed --stale --max-usd 5 >/dev/null
 T=$(date +%s)
 while [ "$(DK inspect "$RUN" --format '{{.State.Running}}')" = true ]; do

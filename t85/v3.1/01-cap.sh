@@ -1,5 +1,5 @@
 #!/bin/bash
-# t85/v3/01-cap.sh: cap the rehearsal postgres container to the live gbrain-pg limits (2 CPUs, 14 GiB) before the window.
+# t85/v3.1/01-cap.sh: cap the rehearsal postgres container to the live gbrain-pg limits (2 CPUs, 14 GiB) before the window.
 . "$(dirname "$0")/lib.sh"
 DK update --cpus 2 --memory 15032385536 --memory-swap 15032385536 "$PG" >/dev/null
 DK inspect "$PG" --format 'capped NanoCpus={{.HostConfig.NanoCpus}} Memory={{.HostConfig.Memory}} Shm={{.HostConfig.ShmSize}}'

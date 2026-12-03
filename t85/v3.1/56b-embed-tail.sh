@@ -1,11 +1,11 @@
 #!/bin/bash
-# t85/v3/56b-embed-tail.sh: the exact token count of the 8 pages (123 chunks) the FULL run's mock answered 500 (its
+# t85/v3.1/56b-embed-tail.sh: the exact token count of the 8 pages (123 chunks) the FULL run's mock answered 500 (its
 # tokenizer refused text that quotes "<|endoftext|>"; fixed in 52, and 58c showed OpenAI accepts such text: 200, 24
 # tokens = tiktoken with special tokens as ordinary text). Rehearsal only: null those pages' vectors (run C embedded
 # them), then the live command once more against the fixed mock; its log is exactly those chunks. Prints no slug.
 . "$(dirname "$0")/lib.sh"
 G=${1:-gbrain_v060}; L=$D/logs/embed
-export AS=${AS:-gbrain_owner}; embed_home
+export AS=${AS:-gbrain}; embed_home
 # a failure line reads "<two words> <slug>: [embed(openai:...)] Internal Server Error": take the token before the colon
 grep -v 'First error' "$L/run-FULL.err" | sed -nE 's/^.* ([^ ]+): \[embed\(openai:text-embedding-3-large\)\] Internal Server Error.*$/\1/p' | sort -u >"$D/sec/tail-slugs"
 echo "tail_pages $(wc -l <"$D/sec/tail-slugs")"

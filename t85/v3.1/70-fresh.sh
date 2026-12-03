@@ -1,5 +1,5 @@
 #!/bin/bash
-# t85/v3/70-fresh.sh: a FRESH v0.60 install in the same rehearsal cluster (database `fresh`), the reference for step 4.
+# t85/v3.1/70-fresh.sh: a FRESH v0.60 install in the same rehearsal cluster (database `fresh`), the reference for step 4.
 # init with the store's own embedding config (openai:text-embedding-3-large, 1536); no key, so the embed check is skipped.
 . "$(dirname "$0")/lib.sh"
 q postgres -c "drop database if exists fresh" -c "create database fresh"

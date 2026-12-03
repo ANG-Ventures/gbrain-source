@@ -1,4 +1,4 @@
-// t85/v3/52-embed-endpoint.ts: a local OpenAI-compatible /v1/embeddings endpoint for the v3 rehearsal (bun).
+// t85/v3.1/52-embed-endpoint.ts: a local OpenAI-compatible /v1/embeddings endpoint for the v3 rehearsal (bun).
 //   MODE=mock   answers every request itself with deterministic unit vectors: ZERO metered calls. Lets v0.60's own
 //               `gbrain embed --stale` run over the WHOLE green population and records, per request, exactly what it
 //               would have sent to OpenAI: input count, chars, and cl100k_base tokens (the text-embedding-3 tokenizer,

@@ -1,5 +1,5 @@
 #!/bin/bash
-# t85/v3/31-green-index.sh: RUNBOOK v3 step 8, after the full embed: build the HNSW index once, vacuum analyze, and read
+# t85/v3.1/31-green-index.sh: RUNBOOK v3 step 8, after the full embed: build the HNSW index once, vacuum analyze, and read
 # back index validity and planner statistics (the outside read: readbacks after each build step).
 # Usage: 31-green-index.sh [green=gbrain_v060]
 . "$(dirname "$0")/lib.sh"

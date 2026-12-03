@@ -1,5 +1,5 @@
 #!/bin/bash
-# t85/v3/58-embed-sample-real.sh: ruling 1's proof of the embed path with REAL metered calls, bounded to <= 200 chunks.
+# t85/v3.1/58-embed-sample-real.sh: ruling 1's proof of the embed path with REAL metered calls, bounded to <= 200 chunks.
 # v0.60's own `gbrain embed --slugs <pages> --max-usd 0.05` on green (after the rebuild, before the full mock run), with
 # OPENAI_BASE_URL pointing at a relay in the rehearsal namespace -> unix socket -> the counting proxy (52, MODE=proxy) on
 # a bridge network -> api.openai.com with the live embedding key (1Password ref of deploy/stack/env.schema.toml
@@ -9,7 +9,7 @@
 . "$(dirname "$0")/lib.sh"
 G=${1:-gbrain_v060}; MAXCH=${MAXCH:-200}
 L=$D/logs/embed; mkdir -p "$L" "$D/sock"; chmod 777 "$L" "$D/sock"
-export AS=${AS:-gbrain_owner}
+export AS=${AS:-gbrain}
 embed_home
 [ -s "$D/sec/openai-key" ] || { echo "no key file"; exit 1; }
 PX=$CARD-sample-proxy; RL=$CARD-sample-relay

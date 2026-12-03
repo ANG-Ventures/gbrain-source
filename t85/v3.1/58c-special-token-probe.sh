@@ -1,5 +1,5 @@
 #!/bin/bash
-# t85/v3/58c-special-token-probe.sh: ONE metered call. Does OpenAI's embeddings endpoint accept input text that quotes a
+# t85/v3.1/58c-special-token-probe.sh: ONE metered call. Does OpenAI's embeddings endpoint accept input text that quotes a
 # tokenizer special token ("<|endoftext|>")? 8 pages (123 chunks) of the live corpus do, and the rehearsal mock's
 # tokenizer refused them on the first full run. Synthetic text only (no row text). Prints status + usage, shreds the key.
 . "$(dirname "$0")/lib.sh"

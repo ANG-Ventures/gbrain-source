@@ -1,18 +1,18 @@
 #!/bin/bash
-# t85/v3/56c-stop-resume-diag.sh: re-drill of 56's run B (an operator stop after an earlier stop), with sampling, because
+# t85/v3.1/56c-stop-resume-diag.sh: re-drill of 56's run B (an operator stop after an earlier stop), with sampling, because
 # run B sent its first 10 requests and then nothing for 88 s before the SIGTERM. Rehearsal only: null the vectors of
 # NPAGES pages, run X (stopped after 20 s), then run Y sampled every 10 s (mock requests answered, client sessions by
 # state/wait), stopped after 90 s, then run Z to completion. Prints no row text.
 . "$(dirname "$0")/lib.sh"
 G=${1:-gbrain_v060}; L=$D/logs/embed; NPAGES=${NPAGES:-300}
-export AS=gbrain_owner; embed_home
+export AS=gbrain; embed_home
 EP=$CARD-embed-ep; RUN=$CARD-embed-run
 mock() { DK rm -f "$EP" >/dev/null 2>&1 || true
   DK run -d --name "$EP" --pull=never --network "container:$PG" -u "$(id -u):$(id -g)" -e MODE=mock -e PORT=8090 \
     -e "LOG=/out/$1.jsonl" -e DELAY_MS=1500 -v "$APP":/app:ro -v "$D/v3":/v3:ro -v "$L":/out "$BUNIMG" bun /v3/52-embed-endpoint.ts >/dev/null; sleep 3; }
 start_run() { DK rm -f "$RUN" >/dev/null 2>&1 || true
   DK run -d --init --name "$RUN" --pull=never --network "container:$PG" -u "$(id -u):$(id -g)" -e HOME=/tmp -e GBRAIN_HOME=/gh \
-    -e "DATABASE_URL=postgresql://gbrain_owner@127.0.0.1:5432/$G?sslmode=disable" -e GBRAIN_TELEMETRY=off \
+    -e "DATABASE_URL=postgresql://gbrain@127.0.0.1:5432/$G?sslmode=disable" -e GBRAIN_TELEMETRY=off \
     -e OPENAI_BASE_URL=http://127.0.0.1:8090/v1 -v "$APP":/app:ro -v "$GH":/gh -w /app "$BUNIMG" \
     bun src/cli.ts embed --stale --max-usd 5 >/dev/null; }
 stale() { app "$G" src/cli.ts embed --stale --dry-run --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("would_embed"))'; }

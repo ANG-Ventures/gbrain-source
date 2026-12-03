@@ -1,4 +1,4 @@
--- t85/v3/73-schema-cleanup.sql: step 4, the fork artifacts green does not carry. Run on green after the build, before
+-- t85/v3.1/73-schema-cleanup.sql: step 4, the fork artifacts green does not carry. Run on green after the build, before
 -- cutover. Every dropped object stays in blue (kept 7 days after cutover), in the pre-upgrade dump and in restic.
 -- Nothing in v0.60 (src/), the deploy stack or hermes-home/hermes-agent reads any of them (rg, t85/v3/RESULT.md step 4).
 \set ON_ERROR_STOP on

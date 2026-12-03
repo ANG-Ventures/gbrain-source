@@ -1,10 +1,10 @@
 #!/bin/bash
-# t85/v3/80-rename.sh: the cutover (and the pre-lift rollback) is a DATABASE RENAME, one transaction, connections refused
+# t85/v3.1/80-rename.sh: the cutover (and the pre-lift rollback) is a DATABASE RENAME, one transaction, connections refused
 # while it runs: IN becomes `gbrain`, the current `gbrain` becomes OUT and stays closed. Every caller keeps naming
 # `gbrain`. Prints the WAL LSN right after the commit (RENAME_LSN: the standby must replay past it) and both databases'
 # OIDs (the standby must read the same). On a failed rename (e.g. OUT already exists) the transaction rolls back and the
 # original `gbrain` is reopened, so the failure leaves the serving database as it was (the outside read: a collision
-# left both closed). Run as the owner (gbrain_owner in the window). Usage: 80-rename.sh <IN> <OUT>
+# left both closed). Run as the owner (gbrain, OID 10). Usage: 80-rename.sh <IN> <OUT>
 . "$(dirname "$0")/lib.sh"
 IN=$1; OUT=$2
 [ -z "$(qo postgres -c "select 1 from pg_database where datname='$OUT'")" ] || { echo "refused: $OUT already exists"; exit 3; }

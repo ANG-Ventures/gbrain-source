@@ -1,5 +1,5 @@
 #!/bin/bash
-# t85/v3/57-standby-drill.sh: ruling 4's post-cutover standby readback, drilled on a REAL physical pg16 standby (same image
+# t85/v3.1/57-standby-drill.sh: ruling 4's post-cutover standby readback, drilled on a REAL physical pg16 standby (same image
 # as live) of a small primary: the cutover rename (80-rename.sh, unchanged), then the exact readback the runbook asks
 # for: the standby is still in recovery, has replayed past RENAME_LSN, and reads the same database OIDs as the primary.
 # Small databases on purpose: the mechanics are the catalog rename and WAL replay, not data volume. Self-contained:
@@ -23,7 +23,7 @@ for _ in $(seq 90); do DK exec "$S" pg_isready -q -h 127.0.0.1 -p 5433 -U gbrain
 DK exec "$S" pg_isready -q -h 127.0.0.1 -p 5433 -U gbrain -d postgres || { echo "standby did not start:"; DK logs "$S" 2>&1 | tail -8; exit 1; }
 echo "standby_in_recovery $(ss -d postgres -c 'select pg_is_in_recovery()')"
 echo "primary_sees $(sp -d postgres -c "select application_name||' '||state from pg_stat_replication")"
-# the cutover, with the runbook's own script (OWNER=gbrain: the drill primary has no window role)
+# the cutover, with the runbook's own script (OWNER=gbrain)
 PG=$P OWNER=gbrain bash "$(dirname "$0")/80-rename.sh" gbrain_v060 gbrain_v048 | tee "$R/rename.out"
 LSN=$(awk -F'|' '/^RENAME_LSN/{print $2}' "$R/rename.out")
 # the runbook readback on the standby (RUNBOOK step 14): replayed past RENAME_LSN, same OIDs, still a standby

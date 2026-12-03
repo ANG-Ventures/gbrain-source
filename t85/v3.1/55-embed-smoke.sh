@@ -1,9 +1,9 @@
 #!/bin/bash
-# t85/v3/55-embed-smoke.sh: smoke test of the embed plumbing on a throwaway database (2 synthetic pages): the mock
+# t85/v3.1/55-embed-smoke.sh: smoke test of the embed plumbing on a throwaway database (2 synthetic pages): the mock
 # endpoint answers, v0.60's `embed --stale --max-usd` runs non-interactively through OPENAI_BASE_URL, vectors land.
 . "$(dirname "$0")/lib.sh"
 db=t85_embedsmoke; L=$D/logs/embed; mkdir -p "$L"; chmod 777 "$L"
-export AS=gbrain_owner
+export AS=gbrain
 embed_home
 qo postgres -c "drop database if exists $db" -c "create database $db template fresh" >/dev/null
 for i in 1 2; do printf -- '---\ntitle: t85 smoke %s\n---\n\nSynthetic smoke page %s. %s\n' $i $i "$(printf 'word%s ' $(seq 1 400))" \

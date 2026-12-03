@@ -1,5 +1,5 @@
 #!/bin/bash
-# t85/v3/56-embed-full.sh: RUNBOOK v3 step 7 rehearsed with ZERO metered calls. v0.60's own embed path
+# t85/v3.1/56-embed-full.sh: RUNBOOK v3 step 7 rehearsed with ZERO metered calls. v0.60's own embed path
 # (`gbrain embed --stale --max-usd <cap>`, the exact live command) runs over the WHOLE green population against the
 # local mock endpoint (52-embed-endpoint.ts, MODE=mock, OPENAI_BASE_URL), which records per request exactly what would
 # have been sent to OpenAI: inputs, chars, cl100k_base tokens.
@@ -15,7 +15,7 @@
 . "$(dirname "$0")/lib.sh"
 G=${1:-gbrain_v060}
 L=$D/logs/embed; mkdir -p "$L"; chmod 777 "$L"
-export AS=${AS:-gbrain_owner}
+export AS=${AS:-gbrain}
 embed_home
 : "${CAP_USD:=150}" "${FAIL_AFTER:=40}" "${STOP_AFTER_S:=90}" "${DRILL_DELAY_MS:=1500}" "${DRILL_PAGES:=1000}"
 EP=$CARD-embed-ep; RUN=$CARD-embed-run

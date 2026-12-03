@@ -1,5 +1,5 @@
 #!/bin/bash
-# t85/v3/00-pg-up-restore.sh: start the isolated pg16 rehearsal cluster and restore the pre-upgrade dump as `gbrain`
+# t85/v3.1/00-pg-up-restore.sh: start the isolated pg16 rehearsal cluster and restore the pre-upgrade dump as `gbrain`
 # (the live DB name, so blue in the rehearsal has the live name). The restored `gbrain` is never written after this.
 # v3: the cluster runs with the LIVE settings (pg_settings read 2026-12-02: shared_buffers 6 GB, maintenance_work_mem
 # 1 GB, max_parallel_maintenance_workers 2, max_worker_processes 8, max_parallel_workers 8, max_wal_size 8 GB,

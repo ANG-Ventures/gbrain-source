@@ -1,5 +1,5 @@
 #!/bin/bash
-# t85/v3/status.sh: what the rehearsal cluster is doing right now (no row text).
+# t85/v3.1/status.sh: what the rehearsal cluster is doing right now (no row text).
 . "$(dirname "$0")/lib.sh"
 DK ps --filter name="$PG" --format '{{.Names}} {{.Status}}'
 q postgres -c "select datname, pg_size_pretty(pg_database_size(datname)) from pg_database where datname not in ('template0','template1','postgres') order by 1"

@@ -1,13 +1,15 @@
 #!/bin/bash
-# t85/v3/59-build-probes.sh: the real build of a side, AS THE APPLICATION ROLE (the name `gbrain`), on a database:
-# CLI search (rows), CLI put (must be refused while fenced), and an MCP `search` over stdio `serve` (the mem0 prefetch's
-# call: tools/call search {query, limit}). No key: keyword arm. Usage: 59-build-probes.sh <db> <048|060> [expect=refused|ok]
+# t85/v3.1/59-build-probes.sh: the real build of a side AS THE APPLICATION (`gbrain`, OID 10, the owner: v3.1 has no
+# role rename), on a database: CLI search (rows), CLI put (must be refused by the fence while fenced), an MCP `search`
+# over stdio `serve` (tools/call search {query, limit}), and the HTTP server (`serve --http`, what the live stack runs):
+# /health, plus MCP-over-HTTP search with a token minted by 63-mint-token.sh when $D/sec/token-<side> exists.
+# No key: keyword arm. Usage: 59-build-probes.sh <db> <048|060> [expect=refused|ok]
 . "$(dirname "$0")/lib.sh"
 db=$1; side=$2; expect=${3:-refused}
 [ "$side" = 048 ] && export APP=$APP048
 export AS=gbrain
 n=$(app "$db" src/cli.ts search "incident review prism" --limit 5 --json 2>/dev/null | nrows)
-echo "v$side cli search rows (as app role): $n"
+echo "v$side cli search rows (as app): $n"
 rc=0; out=$(printf -- '---\ntitle: t85 v3 probe\n---\n\nsynthetic probe page (rehearsal only).\n' | appi "$db" src/cli.ts put "t85-probe/v$side-put" 2>&1) || rc=$?
 echo "v$side cli put rc=$rc ($expect expected) $(printf '%s' "$out" | grep -o -E '(permission denied[^"]{0,60}|gbrain maintenance fence[^,]{0,60})' | head -1)"
 python3 - "$db" "$side" <<'PY'
@@ -42,10 +44,10 @@ txt=c[0].get("text","") if c else ""
 try: body=json.loads(txt)
 except ValueError: body=None
 rows=len(body) if isinstance(body,list) else (len(body.get("results",[])) if isinstance(body,dict) else None)
-print(f"v{side} mcp search (as app role): isError={r.get('isError')} rows={rows}")
+print(f"v{side} mcp search (as app): isError={r.get('isError')} rows={rows}")
 PY
-# the HTTP server the live stack runs (serve --http), as the application role: up, and /health answers
-if [ "$side" = 060 ]; then
+# the HTTP server the live stack runs (serve --http), as the application: up, /health answers, MCP over HTTP searches
+if true; then
   H=$CARD-http-probe; DK rm -f "$H" >/dev/null 2>&1 || true
   DK run -d --name "$H" --pull=never --network "container:$PG" -u "$(id -u):$(id -g)" -e HOME=/tmp -e GBRAIN_HOME=/gh \
     -e "DATABASE_URL=postgresql://gbrain@127.0.0.1:5432/$db?sslmode=disable" -e GBRAIN_TELEMETRY=off -v "$APP":/app:ro \
@@ -53,7 +55,11 @@ if [ "$side" = 060 ]; then
   h=ERR; for _ in $(seq 30); do sleep 2
     h=$(DK run --rm --pull=never --network "container:$PG" "$BUNIMG" bun -e 'fetch("http://127.0.0.1:8199/health").then(async r=>console.log(r.status, (await r.text()).slice(0,120))).catch(e=>console.log("ERR",e.message))' 2>/dev/null)
     case $h in 200*) break;; esac; done
-  echo "v$side http serve /health (as app role): $h; running=$(DK inspect "$H" --format '{{.State.Running}}')"
+  echo "v$side http serve /health (as app): $h; running=$(DK inspect "$H" --format '{{.State.Running}}')"
+  if [ -s "$D/sec/token-$side" ]; then
+    DK run --rm --pull=never --network "container:$PG" -v "$D/v3":/v3:ro "$BUNIMG" bun /v3/62-mcp-http.ts 8199 "$(cat "$D/sec/token-$side")" 1 \
+      | sed "s/^/v$side mcp-over-http (as app): /"
+  else echo "v$side mcp-over-http: no token minted for this side"; fi
   DK logs "$H" 2>&1 | { grep -i -E 'error|denied|fatal' || true; } | cut -c1-160 | head -3
   DK rm -f "$H" >/dev/null
 fi

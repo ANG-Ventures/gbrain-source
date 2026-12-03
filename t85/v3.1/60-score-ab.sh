@@ -1,5 +1,5 @@
 #!/bin/bash
-# t85/v3/60-score-ab.sh: step 6 measurement. The same 20 fixed operator-written queries (no row text) on blue with the
+# t85/v3.1/60-score-ab.sh: step 6 measurement. The same 20 fixed operator-written queries (no row text) on blue with the
 # v0.48 build and on green with the v0.60 build, keyword arm only (no embedding key exists here, no reranker reachable:
 # --network container:<pg>, which has no route out). Prints only per-query counts and score fields.
 . "$(dirname "$0")/lib.sh"

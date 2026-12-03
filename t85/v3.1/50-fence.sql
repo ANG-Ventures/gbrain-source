@@ -1,18 +1,19 @@
--- t85/v3/50-fence.sql: the content-write fence, layer 2 of 2 (layer 1 is the window role swap, 53-window-role.sql:
--- during the window the name `gbrain` is a NON-superuser, NON-owner role whose only write grants are the operational
--- allowlist below, so the application cannot write content whatever this file does). This layer makes a write by
--- ANY role, the owner included, fail loudly, and closes the four holes the outside read found in v2's fence:
---   child partition INSERT   -> every user relation of kind r or p gets the triggers, partitions included
---   second-schema INSERT     -> every user schema, not just public (pg_catalog, information_schema, pg_toast excluded)
---   a table created after    -> an event trigger refuses every DDL command (CREATE/ALTER/DROP/GRANT/...) while on
---   sequence nextval         -> no trigger can see it; layer 1 closes it (the window role has USAGE only on the
---                               sequences of allowlisted tables). For the owner it is allocator state only: blue's
---                               sequences are not copied anywhere after the snapshot, and a rollback to blue keeps ids
---                               unique (a gap, never a reuse).
--- Session bypass: `SET session_replication_role = replica` disables ORIGIN triggers and event triggers, and only a
--- superuser may set it. The window role is not one. The owner is (bootstrap superuser, OID 10, cannot be demoted:
--- RESULT.md section 3); no gbrain code path sets it (rg over both builds, RESULT.md), and the owner name is used only
--- by the operator during the window.
+-- t85/v3.1/50-fence.sql: the content-write fence for the v0.60 upgrade window. v3.1 has ONE layer: these triggers.
+-- The application stays `gbrain` (OID 10, the bootstrap superuser and owner of every relation) for the whole window;
+-- v3's role rename (53-window-role.sql, 54-window-grants.sql, gbrain_maint, gbrain_window) is gone. The window's risk is
+-- an ACCIDENTAL write, and a trigger refuses it whoever the writer is, owner and superuser included:
+--   INSERT/UPDATE/DELETE/MERGE/COPY -> a BEFORE ... FOR EACH STATEMENT trigger on every user relation of kind r or p, in
+--                                    every user schema, partitions included (a zero-row statement is refused too)
+--   TRUNCATE                         -> a BEFORE TRUNCATE trigger on the same relations
+--   any DDL (CREATE/ALTER/DROP/GRANT/DISABLE TRIGGER/...) -> the ddl_command_start event trigger, so a table created
+--                                    after the fence cannot be written either, and no trigger can be dropped or disabled
+-- The operational allowlist below (public schema only) stays writable: the read path of serve/search writes there.
+-- Two known limits, accepted by the operator (RUNBOOK v3.1 "The fence and its two limits"):
+--   1. `SET session_replication_role = replica` (superuser only, which gbrain is) stops ordinary triggers firing in that
+--      session, so a session that sets it can write. No fleet client sets it: checked in both builds' source and in the
+--      live server's pg_stat_statements (RESULT.md section 2).
+--   2. nextval is allowed: no trigger sees it. It is allocator state only: blue's sequences are copied nowhere after the
+--      snapshot, and a rollback to blue keeps ids unique (a gap, never a reuse).
 -- Usage:  select t85_fence_on('<card>');   select t85_fence_off();   select * from t85_fence_status();
 -- Same SQL on blue (v0.48) and green (v0.60): table lists are read from the catalog at call time.
 create or replace function t85_fence_reject() returns trigger language plpgsql as $$

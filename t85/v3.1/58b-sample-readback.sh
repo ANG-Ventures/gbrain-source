@@ -1,5 +1,5 @@
 #!/bin/bash
-# t85/v3/58b-sample-readback.sh: the readbacks of 58-embed-sample-real.sh, run on their own (the first run's readback query
+# t85/v3.1/58b-sample-readback.sh: the readbacks of 58-embed-sample-real.sh, run on their own (the first run's readback query
 # had an operator-precedence error after the embed had succeeded; its exit trap had already removed the slug list).
 # Right after 58 and before the full run, the sample is exactly the set of chunks on green that hold a vector.
 . "$(dirname "$0")/lib.sh"

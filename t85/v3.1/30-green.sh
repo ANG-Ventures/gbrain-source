@@ -1,13 +1,13 @@
 #!/bin/bash
-# t85/v3/30-green.sh: RUNBOOK v3 step 6, build green (gbrain_v060) from the fenced snapshot, as the owner (OID 10,
-# named gbrain_owner during the window). v0.60's OWN rebuild only: no label correction, no stamp, no carried vector.
+# t85/v3.1/30-green.sh: RUNBOOK v3.1 step 6, build green (gbrain_v060) from the fenced snapshot, as the owner (OID 10,
+# named gbrain throughout in v3.1). v0.60's OWN rebuild only: no label correction, no stamp, no carried vector.
 #   a fence off on green   b 147 -> 145   c apply-migrations   d drop HNSW   e projections drain   f vector census
 #   g stale dry-run (what the full re-embed will send)   [embed: 56-embed-full.sh, then 31-green-index.sh]
 # Usage: 30-green.sh [green=gbrain_v060]
 . "$(dirname "$0")/lib.sh"
 G=${1:-gbrain_v060}
 L=$D/logs/green-$G; mkdir -p "$L"
-export AS=${AS:-gbrain_owner}
+export AS=${AS:-gbrain}
 TT=$(date +%s)
 phase "6a fence off on green (green inherited blue's fence through the snapshot)"; t0
 qo "$G" -c "select 'green_fence_off', t85_fence_off()" -c "select 'green_fence_status', * from t85_fence_status()"
@@ -20,6 +20,9 @@ phase "6c apply-migrations (v0.60, as $AS)"; t0
 app "$G" src/cli.ts apply-migrations --yes --mode off --no-autopilot-install >"$L/migrate.log" 2>&1
 t1 6c_migrate
 qo "$G" -c "select '6c_version_after', value from config where key='version'"
+# item 4 of t_bb653184: was idx_chunks_embedding (re)built by apply-migrations? (schema replay has CREATE INDEX IF NOT EXISTS)
+qo "$G" -c "select '6c_hnsw_after_migrate', count(*), coalesce(max(pg_size_pretty(pg_relation_size(indexrelid))),'-') from pg_index where indexrelid = to_regclass('public.idx_chunks_embedding')"
+grep -n -i -E 'idx_chunks_embedding|hnsw' "$L/migrate.log" | cut -c1-200 | head -5 || true
 grep -o 'pages_live_origin_key[^.]*' "$L/migrate.log" | head -2 || true
 grep -c 'action_required' "$L/migrate.log" | sed 's/^/6c_action_required_lines /' || true
 phase "6d drop the HNSW index (rebuilt once after the embed: every vector write below is non-HOT)"; t0

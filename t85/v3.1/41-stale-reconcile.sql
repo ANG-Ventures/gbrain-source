@@ -1,4 +1,4 @@
--- t85/v3/41-stale-reconcile.sql: step 3, reconcile v0.60's `embed --stale --dry-run` count with the vectorless chunks.
+-- t85/v3.1/41-stale-reconcile.sql: step 3, reconcile v0.60's `embed --stale --dry-run` count with the vectorless chunks.
 -- v0.60's stale predicate (engine-sql/chunks.ts staleChunkWhere) skips pages with frontmatter embed_skip and large
 -- pages held by page_embedding_budget, so those are counted apart here. Aggregates only.
 \pset footer off

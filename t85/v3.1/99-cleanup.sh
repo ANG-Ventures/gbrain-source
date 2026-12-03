@@ -1,5 +1,5 @@
 #!/bin/bash
-# t85/v3/99-cleanup.sh: remove everything this rehearsal made on ace-media; leave the pre-upgrade dump untouched.
+# t85/v3.1/99-cleanup.sh: remove everything this rehearsal made on ace-media; leave the pre-upgrade dump untouched.
 . "$(dirname "$0")/lib.sh"
 for c in $(DK ps -a --filter "name=$CARD" --format '{{.Names}}'); do DK rm -f "$c" >/dev/null; done
 echo "containers_left $(DK ps -a --filter "name=$CARD" --format '{{.Names}}' | wc -l)"
