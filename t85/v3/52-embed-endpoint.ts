@@ -6,8 +6,13 @@
 //   MODE=proxy  forwards each request to https://api.openai.com/v1 with the real key (OPENAI_KEY_FILE), and records the
 //               same counts plus OpenAI's own usage.prompt_tokens and the x-ratelimit-* response headers. Used ONLY by
 //               55-embed-sample-real.sh (<= 200 chunks). Every forwarded request is one metered call; they are counted.
-//   FAIL_AFTER=N (mock) answers 429 to every request after the Nth: the resume drill (stop mid-run, re-run).
-// Log: one JSON line per request to $LOG. Never logs input text. Listens on 127.0.0.1:$PORT.
+//   MODE=relay  (no counting) forwards 127.0.0.1:$PORT to the proxy's unix socket $UPSTREAM_UNIX. The rehearsal postgres
+//               runs with --network none and the app shares its network namespace, so the proxy (which needs the
+//               internet) runs in its own container on a bridge network, listening on a unix socket in a shared dir,
+//               and this relay is the app's OPENAI_BASE_URL inside the namespace.
+//   DELAY_MS=N (mock) holds each answer N ms (provider latency), so the log's `inflight` shows the client's concurrency.
+//   FAIL_AFTER=N (mock) answers 429 to every request after the Nth: the rate-limit/failure drill.
+// Log: one JSON line per request to $LOG. Never logs input text. Listens on 127.0.0.1:$PORT, or on $LISTEN_UNIX.
 import { get_encoding } from "/app/node_modules/@dqbd/tiktoken";
 import { appendFileSync, readFileSync } from "fs";
 import { createHash } from "crypto";
@@ -16,9 +21,13 @@ const MODE = process.env.MODE ?? "mock";
 const PORT = Number(process.env.PORT ?? 8090);
 const LOG = process.env.LOG ?? "/out/embed-requests.jsonl";
 const FAIL_AFTER = Number(process.env.FAIL_AFTER ?? 0);
+const DELAY_MS = Number(process.env.DELAY_MS ?? 0);   // mock: simulated provider latency per request
+let inflight = 0;
 const enc = get_encoding("cl100k_base");
 let n = 0;
 const key = MODE === "proxy" ? readFileSync(process.env.OPENAI_KEY_FILE!, "utf8").trim() : "";
+const LISTEN_UNIX = process.env.LISTEN_UNIX;
+const UPSTREAM_UNIX = process.env.UPSTREAM_UNIX;
 
 function vec(text: string, dims: number): number[] {
   // deterministic pseudo-random unit vector seeded by the text hash (no meaning; exercises the write path only)
@@ -32,20 +41,27 @@ function vec(text: string, dims: number): number[] {
 }
 
 Bun.serve({
-  port: PORT, hostname: "127.0.0.1", idleTimeout: 255,
+  ...(LISTEN_UNIX ? { unix: LISTEN_UNIX } : { port: PORT, hostname: "127.0.0.1" }), idleTimeout: 255,
   async fetch(req) {
     const url = new URL(req.url);
+    if (MODE === "relay") {
+      const r = await fetch("http://proxy" + url.pathname, { method: req.method, unix: UPSTREAM_UNIX,
+        headers: { "content-type": "application/json" }, body: await req.text() } as any);
+      return new Response(await r.text(), { status: r.status, headers: { "content-type": "application/json" } });
+    }
     if (!url.pathname.endsWith("/embeddings")) return new Response("not found", { status: 404 });
     const raw = await req.text();
     const body = JSON.parse(raw);
     const inputs: string[] = Array.isArray(body.input) ? body.input : [body.input];
     const seq = ++n;
+    inflight++;
+    try {
     const toks = inputs.map(t => enc.encode(t).length);
     const rec: Record<string, unknown> = {
       seq, ts: new Date().toISOString(), mode: MODE, model: body.model, dims: body.dimensions ?? null,
       encoding_format: body.encoding_format ?? null, n: inputs.length,
       chars: inputs.reduce((a, t) => a + t.length, 0), tokens: toks.reduce((a, b) => a + b, 0),
-      max_input_tokens: Math.max(...toks), body_bytes: raw.length,
+      max_input_tokens: Math.max(...toks), body_bytes: raw.length, inflight,
     };
     if (MODE === "mock") {
       if (FAIL_AFTER && seq > FAIL_AFTER) {
@@ -53,6 +69,7 @@ Bun.serve({
         return Response.json({ error: { message: "Rate limit reached (rehearsal mock, FAIL_AFTER)", type: "requests", code: "rate_limit_exceeded" } },
           { status: 429, headers: { "retry-after": "1" } });
       }
+      if (DELAY_MS) await Bun.sleep(DELAY_MS);
       const dims = body.dimensions ?? 3072;
       rec.status = 200; appendFileSync(LOG, JSON.stringify(rec) + "\n");
       return Response.json({ object: "list", model: body.model,
@@ -74,6 +91,7 @@ Bun.serve({
           if (j.error) rec.error = String(j.error.message).slice(0, 200); } catch { rec.parse_error = true; }
     appendFileSync(LOG, JSON.stringify(rec) + "\n");
     return new Response(text, { status: up.status, headers: { "content-type": "application/json" } });
+    } finally { inflight--; }
   },
 });
-console.log(`embed endpoint ${MODE} on 127.0.0.1:${PORT}, log ${LOG}`);
+console.log(`embed endpoint ${MODE} on ${LISTEN_UNIX ?? "127.0.0.1:" + PORT}, log ${LOG}`);

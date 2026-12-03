@@ -13,11 +13,14 @@ umask 077
 : "${APP:=$D/app}"                                   # gbrain-source at the v0.60 build (PR #20 head 1e104270), deps installed
 : "${APP048:=$D/app048}"                             # gbrain-source at OLD 7969d968 (v0.48.2), deps installed
 : "${MAINT:=gbrain_maint}"                           # the window's maintenance superuser (RUNBOOK v3 step 3)
-: "${APPROLE:=gbrain}"                               # the application role (demoted to NOSUPERUSER for the window)
+: "${APPROLE:=gbrain}"                               # the application role name (OID 10 outside the window, the restricted window role inside it)
+export D PG APP APP048 BUNIMG CARD
 DK() { sudo -n docker "$@"; }
-# psql as the APPLICATION role (gbrain), unaligned, stop on error. Usage: q <db> -c "..."  |  q <db> -f file
+# psql as the APPLICATION role name (gbrain), unaligned, stop on error. Usage: q <db> -c "..."  |  q <db> -f file
 q() { local db=$1; shift; DK exec -i "$PG" psql -X -At -v ON_ERROR_STOP=1 -U "$APPROLE" -d "$db" "$@"; }
-# psql as the MAINTENANCE role (operator steps during the window)
+# psql as the OWNER (OID 10: named gbrain outside the window, gbrain_owner inside it): every operator step in the window
+qo() { local db=$1; shift; DK exec -i "$PG" psql -X -At -v ON_ERROR_STOP=1 -U "${OWNER:-gbrain_owner}" -d "$db" "$@"; }
+# psql as gbrain_maint: only the role renames (Postgres refuses to rename the session user)
 qm() { local db=$1; shift; DK exec -i "$PG" psql -X -At -v ON_ERROR_STOP=1 -U "$MAINT" -d "$db" "$@"; }
 # run a gbrain build (bun) against a rehearsal DB as role ${AS:-gbrain}. No key env; HOME/GBRAIN_HOME are scratch dirs.
 # Extra docker args via XARGS (array name not supported in sh; space-separated string).

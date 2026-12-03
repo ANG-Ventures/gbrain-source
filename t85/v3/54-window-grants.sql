@@ -28,4 +28,5 @@ select 'window_role_privs', current_database(),
        (select count(distinct table_name) from information_schema.role_table_grants where grantee = 'gbrain_window'
           and privilege_type in ('INSERT','UPDATE','DELETE')) write_tables,
        (select count(*) from information_schema.role_table_grants where grantee = 'gbrain_window' and privilege_type = 'TRUNCATE') trunc,
-       (select count(*) from pg_class c where c.relkind = 'S' and has_sequence_privilege('gbrain_window', c.oid, 'USAGE')) seq_usage;
+       (select count(*) filter (where case when c.relkind = 'S' then has_sequence_privilege('gbrain_window', c.oid, 'USAGE') else false end)
+          from pg_class c) seq_usage;
