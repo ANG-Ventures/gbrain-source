@@ -400,7 +400,7 @@ def test_ingest_never_completes_on_readback_alone(tmp_path):
 
 
 # ---- Prism 5c4347a17373: a git failure fails the night and leaves the stamp where it was -----------------------
-def _night(tmp_path, lock_index):
+def _night(tmp_path, lock_index, extract_rc=0):
     gb, st, lib, bindir = tmp_path / "gb", tmp_path / "state", tmp_path / "lib", tmp_path / "bin"
     for d in (gb / "brain" / "vault", st, lib, bindir):
         d.mkdir(parents=True)
@@ -415,9 +415,12 @@ def _night(tmp_path, lock_index):
     stamp = st / "last-nightly-sync"
     stamp.write_text("")
     os.utime(stamp, (1_000_000, 1_000_000))
-    # /usr/local/bin/gbrain extract-links is absent off-image: the script treats it as non-fatal
+    # a stand-in gbrain CLI: records its argv and time budget, exits extract_rc
+    gbrain = bindir / "gbrain"
+    gbrain.write_text(f'#!/bin/sh\necho "$* budget_ms=$GBRAIN_EXTRACT_TIME_BUDGET_MS" >> "{bindir}/calls"\nexit {extract_rc}\n')
+    gbrain.chmod(0o755)
     env = {**os.environ, "GBRAIN_HOME": str(gb), "GBRAIN_STATE_DIR": str(st), "GBRAIN_CRON_LIB": str(lib),
-           "GBRAIN_NIGHTLY_ROOTS": "vault"}
+           "GBRAIN_NIGHTLY_ROOTS": "vault", "GBRAIN_BIN": str(gbrain)}
     r = subprocess.run(["bash", str(STACK / "cron" / "jobs" / "nightly-sync.sh")], env=env, capture_output=True,
                        text=True)
     return r, stamp.stat().st_mtime
@@ -433,6 +436,29 @@ def test_nightly_commit_advances_stamp(tmp_path):
     r, mtime = _night(tmp_path, lock_index=False)
     assert r.returncode == 0 and '"brain_committed": 1' in r.stdout, r.stdout + r.stderr
     assert mtime > 1_000_000
+
+
+# ---- t_85d4af12: the link step is `gbrain extract --stale` (gbrain has no extract-links verb at v0.48 or v0.60) ----
+def _effect(stdout):
+    line = [l for l in stdout.splitlines() if l.startswith("EFFECT ")][-1]
+    return json.loads(line[len("EFFECT "):])
+
+
+def test_nightly_runs_extract_stale_within_the_job_timeout(tmp_path):
+    r, _ = _night(tmp_path, lock_index=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _effect(r.stdout) == {"roots_imported": 1, "brain_committed": 1, "extract": "ok", "extract_rc": 0}
+    assert (tmp_path / "bin" / "calls").read_text().splitlines() == ["extract --stale budget_ms=1800000"]
+    code = [l for l in (STACK / "cron" / "jobs" / "nightly-sync.sh").read_text().splitlines() if not l.lstrip().startswith("#")]
+    assert not [l for l in code if "extract-links" in l]
+
+
+def test_nightly_extract_failure_shows_in_effect_and_keeps_the_import(tmp_path):
+    r, mtime = _night(tmp_path, lock_index=False, extract_rc=3)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _effect(r.stdout) == {"roots_imported": 1, "brain_committed": 1, "extract": "fail", "extract_rc": 3}
+    assert mtime > 1_000_000
+    assert "extract --stale rc=3" in (tmp_path / "state" / "nightly-sync.log").read_text()
 
 
 # ---- t_d3252f19 fix 1: a .env rendered for another host is refused (compose/up/down/status, and render over it) --

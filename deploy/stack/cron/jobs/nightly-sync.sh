@@ -86,10 +86,28 @@ for R in $ROOTS; do
 done
 
 if [ "$DRY_RUN" = 1 ]; then
-  echo "DRY-RUN: would extract links, touch $STAMP, and commit the brain snapshot if changed"
+  echo "DRY-RUN: would run gbrain extract --stale, touch $STAMP, and commit the brain snapshot if changed"
   exit 0
 fi
-/usr/local/bin/gbrain extract-links >>"$LOG" 2>&1 || echo "gbrain-nightly-sync: extract-links failed (non-fatal)" >>"$LOG"
+# Link + timeline extraction for the pages the import just wrote (import itself writes no wikilink/markdown edges).
+# gbrain has no `extract-links` verb at v0.48 or v0.60 (the old line failed every night as "Unknown command"; card
+# t_85d4af12). `extract --stale` is the cron-safe incremental sweep: DB source, only pages whose links_extracted_at
+# lags updated_at, and a time budget after which the next night resumes. The budget is what is left of gbrainjob's
+# 3600 s job timeout minus 600 s for the git snapshot, capped at gbrain's own 30 min default. A failure here does not
+# fail the import: it shows as "extract": "fail" in the EFFECT line the receipt carries.
+GBRAIN_BIN="${GBRAIN_BIN:-/usr/local/bin/gbrain}"
+budget=$(( 3600 - SECONDS - 600 )); [ "$budget" -gt 1800 ] && budget=1800
+extract=ok; erc=0
+if [ "$budget" -lt 60 ]; then
+  extract=skipped_no_time
+  echo "gbrain-nightly-sync: extract --stale skipped (${SECONDS}s used of the 3600 s job timeout)" >>"$LOG"
+else
+  GBRAIN_EXTRACT_TIME_BUDGET_MS=$(( budget * 1000 )) "$GBRAIN_BIN" extract --stale >>"$LOG" 2>&1 || erc=$?
+  if [ "$erc" != 0 ]; then
+    extract=fail
+    echo "gbrain-nightly-sync: extract --stale rc=$erc (import kept; next night retries the stale pages)" >>"$LOG"
+  fi
+fi
 # The brain repo's index is shared with host-side git (exporters, the GitHub mirror). Through the bind mount the
 # container sees other inode/dev/uid/ctime values than the host, so default stat checks would rehash every file
 # (18 GB) on each side after the other wrote the index. Compare mtime + size only (measured in the proof: the first
@@ -109,4 +127,4 @@ case "$drc" in
   *) fail "git diff --cached in $BRAIN rc=$drc (see $LOG)" ;;
 esac
 touch "$STAMP"
-echo "EFFECT {\"roots_imported\": $n_roots, \"brain_committed\": $committed}"
+echo "EFFECT {\"roots_imported\": $n_roots, \"brain_committed\": $committed, \"extract\": \"$extract\", \"extract_rc\": $erc}"
