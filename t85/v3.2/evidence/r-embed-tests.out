@@ -1,0 +1,92 @@
+
+2026-12-03T01:13:37-08:00 ===== fixture: blue oid 16384, green oid 2780557; 300 chunks, 300 with vector
+would_embed 0 failures 0
+
+2026-12-03T01:13:37-08:00 ===== T0 LIVE expectation, clean config: preflight only (no key, no call)
+database current_database=gbrain_v060 oid=2780557 version=344
+database_url source=env:GBRAIN_DATABASE_URL (config.json names none)
+endpoint model=openai:text-embedding-3-large openai_base_url=https://api.openai.com/v1 (env OPENAI_BASE_URL=unset, file provider_base_urls.openai=unset)
+PREFLIGHT=ok
+PREFLIGHT_DONE
+
+2026-12-03T01:13:38-08:00 ===== T1 wrong database by OID (receipt GREEN_OID = blue's 16384)
+PREFLIGHT=refused database gbrain_v060 has oid 2780557, expected 16384
+2026-12-03T01:13:39-08:00 REFUSED: embed preflight refused (nothing started)
+container: none started
+mock calls 0
+
+2026-12-03T01:13:39-08:00 ===== T2 wrong database by name (EMBED_DB=gbrain, blue)
+PREFLIGHT=refused database gbrain has oid 16384, expected 2780557
+2026-12-03T01:13:40-08:00 REFUSED: embed preflight refused (nothing started)
+container: none started
+mock calls 0
+
+2026-12-03T01:13:40-08:00 ===== T3 wrong endpoint: OPENAI_BASE_URL=http://127.0.0.1:8091/v1 (expected: the mock)
+2026-12-03T01:13:41-08:00 embed: preflight (keyless) db=gbrain_v060 oid=2780557 endpoint=http://127.0.0.1:8090/v1
+endpoint model=openai:text-embedding-3-large openai_base_url=http://127.0.0.1:8091/v1 (env OPENAI_BASE_URL=set, file provider_base_urls.openai=unset)
+PREFLIGHT=refused the OpenAI endpoint resolves to http://127.0.0.1:8091/v1, expected http://127.0.0.1:8090/v1
+2026-12-03T01:13:41-08:00 REFUSED: embed preflight refused (nothing started)
+container: none started
+mock calls 0
+
+2026-12-03T01:13:41-08:00 ===== T3b no base URL (gbrain's default, api.openai.com) while the mock is expected
+2026-12-03T01:13:41-08:00 embed: preflight (keyless) db=gbrain_v060 oid=2780557 endpoint=http://127.0.0.1:8090/v1
+endpoint model=openai:text-embedding-3-large openai_base_url=https://api.openai.com/v1 (env OPENAI_BASE_URL=unset, file provider_base_urls.openai=unset)
+PREFLIGHT=refused the OpenAI endpoint resolves to https://api.openai.com/v1, expected http://127.0.0.1:8090/v1
+2026-12-03T01:13:41-08:00 REFUSED: embed preflight refused (nothing started)
+container: none started
+
+2026-12-03T01:13:41-08:00 ===== T3c LIVE expectation, config.json provider_base_urls.openai planted
+endpoint model=openai:text-embedding-3-large openai_base_url=http://198.51.100.7/v1 (env OPENAI_BASE_URL=unset, file provider_base_urls.openai=set)
+PREFLIGHT=refused the OpenAI endpoint resolves to http://198.51.100.7/v1, expected https://api.openai.com/v1
+2026-12-03T01:13:42-08:00 REFUSED: embed preflight refused
+
+2026-12-03T01:13:42-08:00 ===== T3d the start refuses T85_EXPECT_LIVE (a rehearsal never calls the provider)
+2026-12-03T01:13:42-08:00 REFUSED: T85_EXPECT_LIVE is for the preflight only (a rehearsal never calls the provider)
+container: none started
+mock calls after T1..T3 0
+
+2026-12-03T01:13:42-08:00 ===== T4 stop and resume (CAP 0.06; mock latency 4000 ms so the stop lands with requests in flight)
+reset: 300 chunks, 0 with vector
+PREFLIGHT=ok
+EMBED=started run=20261203T091344Z container=c80458df8666 max_usd=0.060000  (watch: docker logs -f gbrain-t155-embed; stop: docker stop gbrain-t155-embed; then: /srv/ci/scratch/t_d6ce2b68/v3/embed-launch.sh wait)
+stopped run 1 after 12 s; 300 chunks, 100 with vector
+SETTLED {"charged_usd": 0.0237705, "container_id": "c80458df8666", "exit": "143", "input_tokens": 64083, "max_usd_given": 0.06, "outstanding_reservations": 10, "outstanding_usd": 0.01543971, "record_usd": 0.00833079, "records": 20, "releases": 0, "reported_spent_usd": null, "run_id": "20261203T091344Z", "settled_at": "2026-12-03T01:13:56-0800"}
+LEDGER file=/srv/ci/scratch/t_d6ce2b68/w-embed-t4/embed/ledger.jsonl runs=1 charged_usd=0.023770 cap_usd=0.06 left_usd=0.036230
+PREFLIGHT=ok
+2026-12-03T01:13:57-08:00 embed: removed the previous stopped gbrain-t155-embed
+EMBED=started run=20261203T091356Z container=086eec3595d2 max_usd=0.036230  (watch: docker logs -f gbrain-t155-embed; stop: docker stop gbrain-t155-embed; then: /srv/ci/scratch/t_d6ce2b68/v3/embed-launch.sh wait)
+SETTLED {"charged_usd": 0.01667406, "container_id": "086eec3595d2", "exit": "0", "input_tokens": 128262, "max_usd_given": 0.03623, "outstanding_reservations": 0, "outstanding_usd": 0, "record_usd": 0.01667406, "records": 40, "releases": 0, "reported_spent_usd": null, "run_id": "20261203T091356Z", "settled_at": "2026-12-03T01:16:09-0800"}
+LEDGER file=/srv/ci/scratch/t_d6ce2b68/w-embed-t4/embed/ledger.jsonl runs=2 charged_usd=0.040445 cap_usd=0.06 left_usd=0.019555
+run dirs: 20261203T091344Z 20261203T091356Z   logs kept: 2
+300 chunks, 300 with vector
+would_embed 0 failures 0
+mock billed tokens=224368 usd=0.02916784
+result 20261203T091344Z: {   "error": "interrupted",   "code": "interrupted",   "message": "The command was interrupted by a signal (exit 143) before it wrote its JSON result. Nothing was read, so this is not an empty result.",   "suggestion": "Re-run the same command with a longer timeout; large brains can take minutes.", 
+result 20261203T091356Z: {   "embedded": 200,   "skipped": 0,   "would_embed": 0,   "total_chunks": 200,   "pages_processed": 40,   "failures": 0,   "failure_samples": [],   "dryRun": false,   "chunkless_pages_healed": 0,   "content_drift": {     "scope": "all",     "column": "embedding",     "state": "complete",     "check
+
+2026-12-03T01:16:10-08:00 ===== T5 cap reached mid-run (CAP 0.027: above gbrain's up-front estimate, below what the run really costs), then resume
+300 chunks, 0 with vector
+would_embed 300 failures 0
+EMBED=started run=20261203T091612Z container=4f317be7d60a max_usd=0.027000  (watch: docker logs -f gbrain-t155-embed; stop: docker stop gbrain-t155-embed; then: /srv/ci/scratch/t_d6ce2b68/v3/embed-launch.sh wait)
+SETTLED {"charged_usd": 0.02671591, "container_id": "4f317be7d60a", "exit": "11", "input_tokens": 205507, "max_usd_given": 0.027, "outstanding_reservations": 0, "outstanding_usd": 0, "record_usd": 0.02671591, "records": 56, "releases": 0, "reported_spent_usd": 0.0220857, "run_id": "20261203T091612Z", "settled_at": "2026-12-03T01:16:14-0800"}
+LEDGER file=/srv/ci/scratch/t_d6ce2b68/w-embed-t5/embed/ledger.jsonl runs=1 charged_usd=0.026716 cap_usd=0.027 left_usd=0.000284
+reason: cost_cap): the run reached its approved $0.03 cost cap after spending $0.0221
+EMBED=started run=20261203T091614Z container=9938d14bc094 max_usd=0.000284  (watch: docker logs -f gbrain-t155-embed; stop: docker stop gbrain-t155-embed; then: /srv/ci/scratch/t_d6ce2b68/v3/embed-launch.sh wait)
+SETTLED {"charged_usd": 0.0, "container_id": "9938d14bc094", "exit": "1", "input_tokens": 0, "max_usd_given": 0.000284, "outstanding_reservations": 0, "outstanding_usd": 0, "record_usd": 0.0, "records": 0, "releases": 0, "reported_spent_usd": null, "run_id": "20261203T091614Z", "settled_at": "2026-12-03T01:16:15-0800"}
+LEDGER file=/srv/ci/scratch/t_d6ce2b68/w-embed-t5/embed/ledger.jsonl runs=2 charged_usd=0.026716 cap_usd=0.027 left_usd=0.000284
+cost_cap_exceeded]: The embedding backfill is estimated at $0
+2026-12-03T01:16:15-08:00 REFUSED: authorization exhausted: charged $0.026716 of $0.027, $0.000284 left (< $0.002): ask the owner
+300 chunks, 265 with vector
+mock billed tokens=179473 usd=0.02333149
+result 20261203T091612Z: {'embedded': 265, 'reason': 'cost_cap', 'cap_usd': 0.027, 'spent_usd': 0.0220857, 'remaining_stale': None}
+result 20261203T091614Z: {'embedded': None, 'reason': None, 'cap_usd': None, 'spent_usd': None, 'remaining_stale': None}
+
+2026-12-03T01:16:15-08:00 ===== T5c control: v3.1's recipe, the bare CLI with the SAME --max-usd 0.027 twice
+bare run 1 rc=11
+bare run 2 rc=0
+300 chunks, 300 with vector
+mock billed tokens=201890 usd=0.02624570 (cap 0.027)
+bare run 1: /srv/ci/scratch/t_d6ce2b68/logs/embed32/t5c-1.out:stopped (reason: cost_cap): the run reached its approved $0.03 cost cap after spending $0.0221 
+bare run 2:  
+rc=0

@@ -1,0 +1,15 @@
+2026-12-03T01:13:43-08:00 embed: preflight (keyless) db=gbrain_v060 oid=2780557 endpoint=http://127.0.0.1:8090/v1
+database current_database=gbrain_v060 oid=2780557 version=344
+database_url source=env:GBRAIN_DATABASE_URL (config.json names none)
+endpoint model=openai:text-embedding-3-large openai_base_url=http://127.0.0.1:8090/v1 (env OPENAI_BASE_URL=set, file provider_base_urls.openai=unset)
+PREFLIGHT=ok
+PREFLIGHT_DONE
+2026-12-03T01:13:44-08:00 embed: start run 20261203T091344Z with --max-usd 0.060000 (cap 0.06, charged so far 0.000000)
+2026-12-03T01:13:56-08:00 embed: preflight (keyless) db=gbrain_v060 oid=2780557 endpoint=http://127.0.0.1:8090/v1
+database current_database=gbrain_v060 oid=2780557 version=344
+database_url source=env:GBRAIN_DATABASE_URL (config.json names none)
+endpoint model=openai:text-embedding-3-large openai_base_url=http://127.0.0.1:8090/v1 (env OPENAI_BASE_URL=set, file provider_base_urls.openai=unset)
+PREFLIGHT=ok
+PREFLIGHT_DONE
+2026-12-03T01:13:57-08:00 embed: removed the previous stopped gbrain-t155-embed
+2026-12-03T01:13:57-08:00 embed: start run 20261203T091356Z with --max-usd 0.036230 (cap 0.06, charged so far 0.023770)

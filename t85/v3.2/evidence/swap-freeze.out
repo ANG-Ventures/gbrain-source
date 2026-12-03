@@ -1,0 +1,14 @@
+# swap-freeze.py vs the live tooling's own swap lock (gbrain_swap.py lock(), deploy/stack @ d5ff3551 = both canonical checkouts today), ci-box 2026-12-03T01:28:02-08:00
+FREEZE=free lock=/tmp/t85fz-ev/.lock
+check rc=1
+FREEZE=free lock=/tmp/t85fz-ev/.lock
+FREEZE=held pid=3392333 lock=/tmp/t85fz-ev/.lock
+hold rc=0
+FREEZE=held pid=3392333 since=2026-12-03T01:28:02-0800 reason='t_d6ce2b68-evidence' lock=/tmp/t85fz-ev/.lock
+check rc=0
+gbrain_swap lock() while frozen: Refused - another gbrainctl swap command holds /tmp/t85fz-ev/.lock
+FREEZE=held pid=3392333 since=2026-12-03T01:28:02-0800 reason='t_d6ce2b68-evidence' lock=/tmp/t85fz-ev/.lock
+second hold rc=0 (idempotent)
+FREEZE=released lock=/tmp/t85fz-ev/.lock
+release rc=0
+gbrain_swap lock() after release: taken (ok)

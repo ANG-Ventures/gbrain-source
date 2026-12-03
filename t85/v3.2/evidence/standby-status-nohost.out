@@ -1,0 +1,3 @@
+# gbrainctl @ d5ff3551 (live canonical tooling), ci-box: standby status WITHOUT --host
+gbrainctl: --host <name> (or --host-file) is required
+rc=64

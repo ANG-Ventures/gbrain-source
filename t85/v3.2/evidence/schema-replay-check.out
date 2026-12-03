@@ -1,0 +1,23 @@
+== schema-replay-check.sh t85/schema-145-to-344.log 0
+6c: accepted: pages_live_origin_key deferred: source default has 29 duplicate-origin group(s)
+6c=ok
+rc=0
+== schema-replay-check.sh t85/v3.1/evidence/migrate-summary.log 0
+6c: accepted: pages_live_origin_key deferred: source default has 29 duplicate-origin group(s)
+6c=ok
+rc=0
+== schema-replay-check.sh t85/v3/evidence/migrate-summary.log 0
+6c=STOP schema replay reported:
+8:[shared-skills] action_required. 1 source(s) need host action; no grants or bundle consent changed. Inspect each source's next step: gbrain apply-migrations --migration 0.53.0 --dry-run --json
+rc=1
+== schema-replay-check.sh t85/v3.1/evidence/item4/migrate-exclude-hnsw.log 0
+6c=STOP schema replay reported:
+4:Schema migration failed: canceling statement due to statement timeout
+rc=1
+== ACCEPT_6C='\[shared-skills\] action_required' schema-replay-check.sh t85/v3/evidence/migrate-summary.log 0
+6c: accepted: pages_live_origin_key deferred: source default has 29 duplicate-origin group(s)
+6c=ok
+rc=0
+== rc 1 from apply-migrations
+6c=STOP apply-migrations rc=1
+rc=1

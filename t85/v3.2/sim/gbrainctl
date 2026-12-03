@@ -1,0 +1,51 @@
+#!/bin/bash
+# t85/v3.2/sim/gbrainctl: the REHEARSAL stand-in for deploy/stack/gbrainctl (card t_d6ce2b68). It keeps the Studio's and
+# nas-fleet's compose containers as files under $SIM ("<state> <revision>"), reads the pins from the hosts/*.toml of
+# the checkout it runs in (cwd = a stack dir, exactly like the real one), and mirrors the real tool's refusals the
+# window scripts rely on: `standby status` without --host exits 64; `standby repin` refuses while server/cron run there
+# or when this host's revision != the primary pin. Postgres is never touched here (the rehearsal's postgres is real).
+set -euo pipefail
+: "${SIM:?}"
+host=""; args=("$@"); rest=()
+for ((i=0; i<${#args[@]}; i++)); do
+  [ "${args[$i]}" = --host ] && host=${args[$((i+1))]}
+  if [ "${args[$i]}" = -- ]; then rest=("${args[@]:$((i+1))}"); break; fi
+done
+toml_rev() { sed -n 's/^revision *= *"\(.*\)".*/\1/p' "hosts/$1.toml" | head -1; }
+dir() { [ "$1" = studio ] && echo "$SIM/studio" || echo "$SIM/nas"; }
+st() { cat "$(dir "$1")/$2" 2>/dev/null || echo "absent -"; }
+put() { echo "$3" >"$(dir "$1")/$2"; echo "SIMLOG $(date +%T) $1 $2 -> $3" >>"$SIM/actions.log"; }
+case ${1:-} in
+render) echo "RENDER=ok host=$host" ;;
+compose)
+  [ -n "$host" ] || { echo "--host required"; exit 2; }
+  case ${rest[0]:-} in
+    config) echo postgres; echo server; echo rerank-proxy; echo cron ;;
+    stop) for s in "${rest[@]:1}"; do read -r a r < <(st "$host" "$s"); [ "$a" = absent ] || put "$host" "$s" "exited $r"; done ;;
+    *) echo "sim: compose ${rest[*]} not modelled"; exit 2 ;;
+  esac ;;
+up)
+  rev=$(toml_rev "$host")
+  for s in server cron; do put "$host" "$s" "running $rev"; done
+  echo "UP=ok project=gbrain rc=0" ;;
+status)
+  rev=$(toml_rev "$host"); bad=0
+  for s in server cron; do read -r a r < <(st "$host" "$s"); echo "gbrain-$s-1 $s $a revision=$r"; { [ "$a" = running ] && [ "$r" = "$rev" ]; } || bad=1; done
+  [ $bad = 0 ] && echo "STATUS=ok project=gbrain" || { echo "STATUS=drift project=gbrain"; exit 1; } ;;
+standby)
+  [ -n "$host" ] || { echo "usage: gbrainctl standby {init,seed,status,repin} --host H" >&2; exit 64; }
+  case ${2:-} in
+    repin)
+      for s in server cron; do read -r a r < <(st "$host" "$s"); [ "$a" != running ] || { echo "REPIN=refused host=$host reason=$s running here"; exit 3; }; done
+      [ "$(toml_rev studio)" = "$(toml_rev "$host")" ] || { echo "REPIN=refused host=$host reason=revision != primary pin"; exit 3; }
+      rev=$(toml_rev "$host"); for s in server cron; do put "$host" "$s" "created $rev"; done
+      echo "REPIN=ok host=$host revision=${rev:0:12}" ;;
+    status)
+      c=$(cat "$SIM/standby-container"); p=$(cat "$SIM/standby-port")
+      r=$(sudo -n docker exec "$c" psql -X -At -U gbrain -p "$p" -d postgres -c "select left(pg_is_in_recovery()::text,1)||' 0 '||left((pg_last_wal_receive_lsn()=pg_last_wal_replay_lsn())::text,1)")
+      set -- $r
+      if [ "$1" = t ] && [ "$3" = t ]; then echo "STANDBY=FRESH lag_s=0.0 ELIGIBLE=yes"; else echo "STANDBY=STALE ELIGIBLE=no ($r)"; exit 1; fi ;;
+    *) echo "sim: standby ${2:-} not modelled"; exit 2 ;;
+  esac ;;
+*) echo "sim: ${1:-} not modelled"; exit 2 ;;
+esac

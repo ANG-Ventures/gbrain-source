@@ -1,0 +1,16 @@
+NOTICE:  database "recon" does not exist, skipping
+brain: 8 files, queued after the stamp (excl. dot files): 5 + the old 2 not queued
+import vault rc=0
+import entities rc=0
+root vault: queued 4 paged 4 paged_unchanged 0 missing 0
+root entities: queued 1 paged 1 paged_unchanged 0 missing 0
+root media/books: queued 0 paged 0 paged_unchanged 0 missing 0
+RECONCILE=ok roots=3 queued=5 missing=0
+reconcile rc=0
+--- a file the nightly missed (written after the import)
+root vault: queued 5 paged 4 paged_unchanged 0 missing 1  e.g. notes/late.md
+root entities: queued 1 paged 1 paged_unchanged 0 missing 0
+root media/books: queued 0 paged 0 paged_unchanged 0 missing 0
+RECONCILE=MISSING roots=3 queued=6 missing=1
+reconcile rc=1
+pages|7|e1.md notes/w1.md notes/w2.md notes/w3.md old-e.md old.md W-Upper.md

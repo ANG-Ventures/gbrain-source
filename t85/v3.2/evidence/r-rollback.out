@@ -1,0 +1,350 @@
+
+2026-12-03T01:24:19-08:00 ===== setup: sim dirs, git checkouts (STACK, nas canonical, nas build), standby
+Note: switching to '1421c5e12e17b58c95580cfed028ef82a9c4c259'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+Note: switching to '1421c5e12e17b58c95580cfed028ef82a9c4c259'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+2026-12-03T01:24:42-08:00 TIMING standby_basebackup 19s
+standby in_recovery=t
+primary sees: walreceiver streaming async
+
+2026-12-03T01:24:42-08:00 ===== receipts: preflight check0b (and its block), record, freeze, bluefp, green
+0b /srv/ci/scratch/t_d6ce2b68/sim/rail_render.py.bad fused_score_lines=0
+0b /srv/ci/scratch/t_d6ce2b68/sim/grounding.sh fused_score_lines=1
+2026-12-03T01:24:42-08:00 BLOCKED: step 0b is not satisfied (a score printer does not read fused_score): the window does not start
+check0b with a printer missing fused_score: rc=2
+0b /srv/ci/scratch/t_d6ce2b68/sim/rail_render.py fused_score_lines=1
+0b /srv/ci/scratch/t_d6ce2b68/sim/grounding.sh fused_score_lines=1
+2026-12-03T01:24:42-08:00 receipt STEP0B=ok
+check0b rc=0
+2026-12-03T01:24:42-08:00 receipt OLD_SHA=1421c5e12e17b58c95580cfed028ef82a9c4c259
+2026-12-03T01:24:42-08:00 receipt OLD_REV=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+2026-12-03T01:24:42-08:00 receipt M=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+2026-12-03T01:24:42-08:00 receipt P=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996
+2026-12-03T01:24:42-08:00 receipt NAS_OLD_SHA=1421c5e12e17b58c95580cfed028ef82a9c4c259
+2026-12-03T01:24:42-08:00 receipt BLUE_OID=16384
+2026-12-03T01:24:42-08:00 receipt ARMED_PRE=armed
+2026-12-03T01:24:42-08:00 receipt VCRON_70c54de14efe=scheduled
+2026-12-03T01:24:42-08:00 receipt VCRON_dd1e1edb0001=paused
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=held pid=288215 lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+FREEZE=held pid=288219 lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:24:44-08:00 freeze held on both hosts
+prep: blue fence 48|0|22|t green fence 170|0|27|t dbs 16384:gbrain:true 2780557:gbrain_v060:true
+2026-12-03T01:24:44-08:00 receipt BLUE_FP=50960 bedb58c865de4fe02f29ebc368edb3eb
+2026-12-03T01:24:44-08:00 receipt GREEN_OID=2780557
+
+2026-12-03T01:24:44-08:00 ===== ROLLBACK POINT: after step 11
+FREEZE=held pid=288215 since=2026-12-03T01:24:43-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=held pid=288219 since=2026-12-03T01:24:43-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:24:45-08:00 freeze held on both hosts
+prep: blue fence 48|0|22|t green fence 170|0|27|t dbs 16384:gbrain:true 2780557:gbrain_v060:true
+2026-12-03T01:24:47-08:00 11: stop blue's server
+2026-12-03T01:24:47-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:24:48-08:00 cutover: through step 11
+state at the rollback point: dbs 16384:gbrain:true 2780557:gbrain_v060:true studio exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 nas_sha 1421c5e nas created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 stack 1421c5e
+  freeze studio=FREEZE=held pid=288215 since=2026-12-03T01:24:43-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=288219 since=2026-12-03T01:24:43-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  2026-12-03T01:24:50-08:00 R1.1: server not running (exited)
+  2026-12-03T01:24:50-08:00 R1.1: cron not running (exited)
+  2026-12-03T01:24:51-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain/true green=gbrain_v060/false (6 statements, one transaction)
+  2026-12-03T01:24:51-08:00 rename: done
+  2026-12-03T01:24:51-08:00 R1.4: blue fingerprint = BLUE_FP
+  R1.4: fence_triggers_left|0
+  R1.4: fence_event_trigger_left|0
+  R1.4: DROP EVENT TRIGGER
+  R1.4: DROP FUNCTION
+  R1.4: fence_functions_left|0
+  2026-12-03T01:24:52-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+  2026-12-03T01:24:52-08:00 R1.6: ARMED armed (pre-window armed)
+  2026-12-03T01:24:52-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+  2026-12-03T01:24:52-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+  2026-12-03T01:24:53-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/3721DC98; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+  FREEZE=released lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+  FREEZE=released lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  2026-12-03T01:24:54-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+VERIFY rolled_back=PASS dbs 16384:gbrain:true 2780557:gbrain_v060:false armed=armed vcrons=scheduled,paused standby_past_rollback_lsn=t t
+
+2026-12-03T01:24:55-08:00 ===== the rename interrupted at EVERY statement (forward, inside cutover step 12), then finished by a re-run
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=held pid=300551 lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+FREEZE=held pid=300554 lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:24:56-08:00 freeze held on both hosts
+prep: blue fence 48|0|22|t green fence 170|0|27|t dbs 16384:gbrain:true 2780557:gbrain_v060:true
+interrupt after statement 1: rc=3 dbs 16384:gbrain:true 2780557:gbrain_v060:true (9 statements; REFUSED: 12: rename did not complete (state above); re-run cutover.sh)
+interrupt after statement 2: rc=3 dbs 16384:gbrain:true 2780557:gbrain_v060:true (9 statements; REFUSED: 12: rename did not complete (state above); re-run cutover.sh)
+interrupt after statement 3: rc=3 dbs 16384:gbrain:true 2780557:gbrain_v060:true (9 statements; REFUSED: 12: rename did not complete (state above); re-run cutover.sh)
+interrupt after statement 4: rc=3 dbs 16384:gbrain:true 2780557:gbrain_v060:true (9 statements; REFUSED: 12: rename did not complete (state above); re-run cutover.sh)
+interrupt after statement 5: rc=3 dbs 16384:gbrain:true 2780557:gbrain_v060:true (9 statements; REFUSED: 12: rename did not complete (state above); re-run cutover.sh)
+interrupt after statement 6: rc=3 dbs 16384:gbrain:true 2780557:gbrain_v060:true (9 statements; REFUSED: 12: rename did not complete (state above); re-run cutover.sh)
+interrupt after statement 7: rc=3 dbs 16384:gbrain:true 2780557:gbrain_v060:true (9 statements; REFUSED: 12: rename did not complete (state above); re-run cutover.sh)
+interrupt after statement 8: rc=0 dbs 16384:gbrain_v048:false 2780557:gbrain:true (9 statements; cutover: through step 12)
+--- the rollback's own rename interrupted at every statement, then finished by a re-run
+rollback interrupt after statement 1: rc=3 dbs 16384:gbrain_v048:false 2780557:gbrain:true
+rollback interrupt after statement 2: rc=3 dbs 16384:gbrain_v048:false 2780557:gbrain:true
+rollback interrupt after statement 3: rc=3 dbs 16384:gbrain_v048:false 2780557:gbrain:true
+rollback interrupt after statement 4: rc=3 dbs 16384:gbrain_v048:false 2780557:gbrain:true
+rollback interrupt after statement 5: rc=3 dbs 16384:gbrain_v048:false 2780557:gbrain:true
+rollback interrupt after statement 6: rc=3 dbs 16384:gbrain_v048:false 2780557:gbrain:true
+rollback interrupt after statement 7: rc=3 dbs 16384:gbrain_v048:false 2780557:gbrain:true
+rollback interrupt after statement 8: rc=0 dbs 16384:gbrain:true 2780557:gbrain_v060:false
+2026-12-03T01:26:02-08:00 REFUSED: the swap freeze is not held on this host (step 1: swap-freeze.py hold)
+VERIFY rolled_back=PASS dbs 16384:gbrain:true 2780557:gbrain_v060:false armed=armed vcrons=scheduled,paused standby_past_rollback_lsn=t t
+--- half-done state an OLDER recipe leaves (v3.1 80-rename.sh, separate commits): stopped after the closes
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=held pid=361539 lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+FREEZE=held pid=361543 lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:04-08:00 freeze held on both hosts
+prep: blue fence 48|0|22|t green fence 170|0|27|t dbs 16384:gbrain:true 2780557:gbrain_v060:true
+ALTER DATABASE
+ALTER DATABASE
+both closed: dbs 16384:gbrain:false 2780557:gbrain_v060:false
+2026-12-03T01:26:10-08:00 rename: from blue=gbrain/false green=gbrain_v060/false to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:26:10-08:00 rename: done
+re-run: dbs 16384:gbrain_v048:false 2780557:gbrain:true stack f65fddf
+VERIFY rolled_back=PASS dbs 16384:gbrain:true 2780557:gbrain_v060:false armed=armed vcrons=scheduled,paused standby_past_rollback_lsn=t t
+--- half-done: renamed but both still closed (stopped before the reopen)
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=held pid=376038 lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+FREEZE=held pid=376041 lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:19-08:00 freeze held on both hosts
+prep: blue fence 48|0|22|t green fence 170|0|27|t dbs 16384:gbrain:true 2780557:gbrain_v060:true
+ALTER DATABASE
+ALTER DATABASE
+BEGIN
+ALTER DATABASE
+ALTER DATABASE
+COMMIT
+renamed, both closed: dbs 16384:gbrain_v048:false 2780557:gbrain:false
+2026-12-03T01:26:25-08:00 rename: from blue=gbrain_v048/false green=gbrain/false to blue=gbrain_v048/false green=gbrain/true (6 statements, one transaction)
+2026-12-03T01:26:25-08:00 rename: done
+re-run: dbs 16384:gbrain_v048:false 2780557:gbrain:true
+VERIFY rolled_back=PASS dbs 16384:gbrain:true 2780557:gbrain_v060:false armed=armed vcrons=scheduled,paused standby_past_rollback_lsn=t t
+
+2026-12-03T01:26:33-08:00 ===== ROLLBACK POINT: after step 12
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=held pid=389174 lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+FREEZE=held pid=389181 lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:34-08:00 freeze held on both hosts
+prep: blue fence 48|0|22|t green fence 170|0|27|t dbs 16384:gbrain:true 2780557:gbrain_v060:true
+2026-12-03T01:26:36-08:00 11: stop blue's server
+2026-12-03T01:26:36-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:26:38-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:26:38-08:00 rename: done
+2026-12-03T01:26:38-08:00 12: STACK 1421c5e12e17 -> P f65fddfc0ee6
+2026-12-03T01:26:39-08:00 cutover: through step 12
+state at the rollback point: dbs 16384:gbrain_v048:false 2780557:gbrain:true studio exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 nas_sha 1421c5e nas created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 stack f65fddf
+  freeze studio=FREEZE=held pid=389174 since=2026-12-03T01:26:34-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=389181 since=2026-12-03T01:26:34-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  2026-12-03T01:26:41-08:00 R1.1: server not running (exited)
+  2026-12-03T01:26:41-08:00 R1.1: cron not running (exited)
+  2026-12-03T01:26:42-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+  2026-12-03T01:26:42-08:00 rename: done
+  2026-12-03T01:26:42-08:00 R1.3: STACK -> OLD 1421c5e12e17
+  2026-12-03T01:26:43-08:00 R1.4: blue fingerprint = BLUE_FP
+  R1.4: fence_triggers_left|0
+  R1.4: fence_event_trigger_left|0
+  R1.4: DROP EVENT TRIGGER
+  R1.4: DROP FUNCTION
+  R1.4: fence_functions_left|0
+  2026-12-03T01:26:43-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+  2026-12-03T01:26:43-08:00 R1.6: ARMED armed (pre-window armed)
+  2026-12-03T01:26:43-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+  2026-12-03T01:26:44-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+  2026-12-03T01:26:44-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/37459460; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+  FREEZE=released lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+  FREEZE=released lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  2026-12-03T01:26:45-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+VERIFY rolled_back=PASS dbs 16384:gbrain:true 2780557:gbrain_v060:false armed=armed vcrons=scheduled,paused standby_past_rollback_lsn=t t
+
+2026-12-03T01:26:46-08:00 ===== ROLLBACK POINT: after step 13
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=held pid=401649 lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+FREEZE=held pid=401653 lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:47-08:00 freeze held on both hosts
+prep: blue fence 48|0|22|t green fence 170|0|27|t dbs 16384:gbrain:true 2780557:gbrain_v060:true
+2026-12-03T01:26:49-08:00 11: stop blue's server
+2026-12-03T01:26:49-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:26:50-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:26:51-08:00 rename: done
+2026-12-03T01:26:51-08:00 12: STACK 1421c5e12e17 -> P f65fddfc0ee6
+2026-12-03T01:26:51-08:00 up: revision 1e104270aaaa, gbrain oid 2780557 schema 344; services: server rerank-proxy cron 
+2026-12-03T01:26:53-08:00 cutover: through step 13
+state at the rollback point: dbs 16384:gbrain_v048:false 2780557:gbrain:true studio running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa nas_sha 1421c5e nas created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 stack f65fddf
+  freeze studio=FREEZE=held pid=401649 since=2026-12-03T01:26:47-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=401653 since=2026-12-03T01:26:47-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  2026-12-03T01:26:55-08:00 R1.1: stop server (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+  2026-12-03T01:26:55-08:00 R1.1: stop cron (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+  2026-12-03T01:26:55-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+  2026-12-03T01:26:55-08:00 rename: done
+  2026-12-03T01:26:55-08:00 R1.3: STACK -> OLD 1421c5e12e17
+  2026-12-03T01:26:56-08:00 R1.4: blue fingerprint = BLUE_FP
+  R1.4: fence_triggers_left|0
+  R1.4: fence_event_trigger_left|0
+  R1.4: DROP EVENT TRIGGER
+  R1.4: DROP FUNCTION
+  R1.4: fence_functions_left|0
+  2026-12-03T01:26:57-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+  2026-12-03T01:26:57-08:00 R1.6: ARMED armed (pre-window armed)
+  2026-12-03T01:26:57-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+  2026-12-03T01:26:57-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+  2026-12-03T01:26:57-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/37F463E8; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+  FREEZE=released lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+  FREEZE=released lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  2026-12-03T01:26:59-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+VERIFY rolled_back=PASS dbs 16384:gbrain:true 2780557:gbrain_v060:false armed=armed vcrons=scheduled,paused standby_past_rollback_lsn=t t
+
+2026-12-03T01:26:59-08:00 ===== the up gate: STACK at P (M) while gbrain is blue (147) -> refused; STACK at OLD while gbrain is green -> refused
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=held pid=414359 lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+FREEZE=held pid=414362 lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:00-08:00 freeze held on both hosts
+prep: blue fence 48|0|22|t green fence 170|0|27|t dbs 16384:gbrain:true 2780557:gbrain_v060:true
+2026-12-03T01:27:00-08:00 REFUSED: up: revision 1e104270aaaa expects gbrain = oid/schema 2780557 344, found 16384 147
+2026-12-03T01:27:06-08:00 REFUSED: up: revision 7969d9685cfb expects gbrain = oid/schema 16384 147, found 2780557 344
+studio containers unchanged by the refusals: exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 / exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+VERIFY rolled_back=PASS dbs 16384:gbrain:true 2780557:gbrain_v060:false armed=armed vcrons=scheduled,paused standby_past_rollback_lsn=t t
+
+2026-12-03T01:27:12-08:00 ===== ROLLBACK POINT: after step 14
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=held pid=425964 lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+FREEZE=held pid=425967 lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:13-08:00 freeze held on both hosts
+prep: blue fence 48|0|22|t green fence 170|0|27|t dbs 16384:gbrain:true 2780557:gbrain_v060:true
+2026-12-03T01:27:17-08:00 up: revision 1e104270aaaa, gbrain oid 2780557 schema 344; services: server rerank-proxy cron 
+2026-12-03T01:27:19-08:00 cutover: through step 13
+(step 14 acceptance: the operator's; recorded)
+2026-12-03T01:27:19-08:00 receipt STEP14=ok
+state at the rollback point: dbs 16384:gbrain_v048:false 2780557:gbrain:true studio running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa nas_sha 1421c5e nas created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 stack f65fddf
+  freeze studio=FREEZE=held pid=425964 since=2026-12-03T01:27:13-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=425967 since=2026-12-03T01:27:13-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  2026-12-03T01:27:21-08:00 R1.1: stop server (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+  2026-12-03T01:27:21-08:00 R1.1: stop cron (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+  2026-12-03T01:27:21-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+  2026-12-03T01:27:21-08:00 rename: done
+  2026-12-03T01:27:21-08:00 R1.3: STACK -> OLD 1421c5e12e17
+  2026-12-03T01:27:22-08:00 R1.4: blue fingerprint = BLUE_FP
+  R1.4: fence_triggers_left|0
+  R1.4: fence_event_trigger_left|0
+  R1.4: DROP EVENT TRIGGER
+  R1.4: DROP FUNCTION
+  R1.4: fence_functions_left|0
+  2026-12-03T01:27:23-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+  2026-12-03T01:27:23-08:00 R1.6: ARMED armed (pre-window armed)
+  2026-12-03T01:27:23-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+  2026-12-03T01:27:23-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+  2026-12-03T01:27:23-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/38EA36C0; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+  FREEZE=released lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+  FREEZE=released lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  2026-12-03T01:27:25-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+VERIFY rolled_back=PASS dbs 16384:gbrain:true 2780557:gbrain_v060:false armed=armed vcrons=scheduled,paused standby_past_rollback_lsn=t t
+
+2026-12-03T01:27:25-08:00 ===== step 15 catches a paused standby (replay paused before the rename; REPLAY_TIMEOUT=20)
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=held pid=439208 lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+FREEZE=held pid=439211 lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:26-08:00 freeze held on both hosts
+prep: blue fence 48|0|22|t green fence 170|0|27|t dbs 16384:gbrain:true 2780557:gbrain_v060:true
+2026-12-03T01:27:54-08:00 REFUSED: standby: replay has not reached 5/38F8DA00 after 20 s (t f): paused or broken replay
+replay resumed
+VERIFY rolled_back=PASS dbs 16384:gbrain:true 2780557:gbrain_v060:false armed=armed vcrons=scheduled,paused standby_past_rollback_lsn=t t
+
+2026-12-03T01:28:01-08:00 ===== ROLLBACK POINT: after step 15
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=held pid=461150 lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+FREEZE=held pid=461153 lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:01-08:00 freeze held on both hosts
+prep: blue fence 48|0|22|t green fence 170|0|27|t dbs 16384:gbrain:true 2780557:gbrain_v060:true
+2026-12-03T01:28:07-08:00 cutover: through step 13
+2026-12-03T01:28:09-08:00 REFUSED: step 14 (acceptance) is not recorded: run /srv/ci/scratch/t_d6ce2b68/v3/cutover.sh --accepted once it passes
+(--through 15 without --accepted: refused above)
+databases (oid|name|allowconn):
+2026-12-03T01:28:11-08:00 15: nas-fleet canonical 1421c5e12e17 -> P f65fddfc0ee6 (from its build checkout's t85-pin)
+REPIN=ok host=nas-fleet revision=1e104270aaaa
+2026-12-03T01:28:11-08:00 standby: in recovery, replayed past 5/390E96E8
+2026-12-03T01:28:11-08:00 databases studio: gbrain=2780557:true,gbrain_v048=16384:false
+2026-12-03T01:28:11-08:00 databases nas:    gbrain=2780557:true,gbrain_v048=16384:false
+2026-12-03T01:28:11-08:00 15: nas server created revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+2026-12-03T01:28:11-08:00 15: nas cron created revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+databases (oid|name|allowconn):
+2026-12-03T01:28:12-08:00 cutover: through step 15
+state at the rollback point: dbs 16384:gbrain_v048:false 2780557:gbrain:true studio running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa nas_sha f65fddf nas created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa stack f65fddf
+  freeze studio=FREEZE=held pid=461150 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=461153 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  2026-12-03T01:28:14-08:00 R1.1: stop server (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+  2026-12-03T01:28:14-08:00 R1.1: stop cron (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+  2026-12-03T01:28:15-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+  2026-12-03T01:28:15-08:00 rename: done
+  2026-12-03T01:28:15-08:00 R1.3: STACK -> OLD 1421c5e12e17
+  2026-12-03T01:28:16-08:00 R1.4: blue fingerprint = BLUE_FP
+  R1.4: fence_triggers_left|0
+  R1.4: fence_event_trigger_left|0
+  R1.4: DROP EVENT TRIGGER
+  R1.4: DROP FUNCTION
+  R1.4: fence_functions_left|0
+  2026-12-03T01:28:16-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+  2026-12-03T01:28:16-08:00 R1.6: ARMED armed (pre-window armed)
+  2026-12-03T01:28:16-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+  2026-12-03T01:28:16-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+  2026-12-03T01:28:17-08:00 R1.7: nas-fleet canonical f65fddfc0ee6 -> NAS_OLD 1421c5e12e17
+  2026-12-03T01:28:17-08:00 R1.7: nas server at 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: repin to OLD
+  2026-12-03T01:28:17-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/390EF8E0; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+  FREEZE=released lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+  FREEZE=released lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+  2026-12-03T01:28:18-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+VERIFY rolled_back=PASS dbs 16384:gbrain:true 2780557:gbrain_v060:false armed=armed vcrons=scheduled,paused standby_past_rollback_lsn=t t
+
+2026-12-03T01:28:19-08:00 ===== after the lift: rollback refuses (cut over to 15, lift green's fence, run rollback)
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=held pid=478147 lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock
+FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+FREEZE=held pid=478154 lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:20-08:00 freeze held on both hosts
+prep: blue fence 48|0|22|t green fence 170|0|27|t dbs 16384:gbrain:true 2780557:gbrain_v060:true
+lift|170
+2026-12-03T01:28:31-08:00 REFUSED: green serves as gbrain UNFENCED (0|170|27|f): past the lift, fix forward
+2026-12-03T01:28:33-08:00 REFUSED: LIFT is recorded (2026-12-03T01:28:31-08:00): after the point of no return there is no rollback; fix forward
+2026-12-03T01:28:33-08:00 REFUSED: LIFT is recorded (2026-12-03T01:28:31-08:00): past the point of no return, nothing to cut over
+(rehearsal only, to leave the cluster as found: re-fence green, drop the LIFT line, roll back)
+VERIFY rolled_back=PASS dbs 16384:gbrain:true 2780557:gbrain_v060:false armed=armed vcrons=scheduled,paused standby_past_rollback_lsn=t t
+rc=0

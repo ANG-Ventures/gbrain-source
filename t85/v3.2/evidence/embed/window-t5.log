@@ -1,0 +1,17 @@
+2026-12-03T01:16:12-08:00 embed: preflight (keyless) db=gbrain_v060 oid=2780557 endpoint=http://127.0.0.1:8090/v1
+database current_database=gbrain_v060 oid=2780557 version=344
+database_url source=env:GBRAIN_DATABASE_URL (config.json names none)
+endpoint model=openai:text-embedding-3-large openai_base_url=http://127.0.0.1:8090/v1 (env OPENAI_BASE_URL=set, file provider_base_urls.openai=unset)
+PREFLIGHT=ok
+PREFLIGHT_DONE
+2026-12-03T01:16:13-08:00 embed: removed the previous stopped gbrain-t155-embed
+2026-12-03T01:16:13-08:00 embed: start run 20261203T091612Z with --max-usd 0.027000 (cap 0.027, charged so far 0.000000)
+2026-12-03T01:16:14-08:00 embed: preflight (keyless) db=gbrain_v060 oid=2780557 endpoint=http://127.0.0.1:8090/v1
+database current_database=gbrain_v060 oid=2780557 version=344
+database_url source=env:GBRAIN_DATABASE_URL (config.json names none)
+endpoint model=openai:text-embedding-3-large openai_base_url=http://127.0.0.1:8090/v1 (env OPENAI_BASE_URL=set, file provider_base_urls.openai=unset)
+PREFLIGHT=ok
+PREFLIGHT_DONE
+2026-12-03T01:16:14-08:00 embed: removed the previous stopped gbrain-t155-embed
+2026-12-03T01:16:14-08:00 embed: start run 20261203T091614Z with --max-usd 0.000284 (cap 0.027, charged so far 0.026716)
+2026-12-03T01:16:15-08:00 REFUSED: authorization exhausted: charged $0.026716 of $0.027, $0.000284 left (< $0.002): ask the owner

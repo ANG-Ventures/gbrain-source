@@ -1,0 +1,29 @@
+== 20261203T091612Z
+{
+ "run_id": "20261203T091612Z",
+ "container_id": "4f317be7d60a6bfdac67a70d4737aa603051a2ea7aff90ac6eb8211c59f3b1e0",
+ "max_usd": 0.027,
+ "cap_usd": 0.027,
+ "charged_before": 0.0,
+ "db": "gbrain_v060",
+ "oid": "2780557",
+ "endpoint": "http://127.0.0.1:8090/v1",
+ "image": "oven/bun:1.4.4-debian"
+}[embed.pages] 300/300 (100%)
+Embedded 265 chunks across 53 pages
+[embed.pages] 300/300 (100%) done
+[embed] stopped (reason: cost_cap): the run reached its approved $0.03 cost cap after spending $0.0221; embeddings already written are kept. Resume, after the user approves more spend: gbrain embed --stale --catch-up --max-usd <usd>
+== 20261203T091614Z
+{
+ "run_id": "20261203T091614Z",
+ "container_id": "9938d14bc094a88e8fcfba797b75434f41f71118914f4f8653218351d9342bc5",
+ "max_usd": 0.000284,
+ "cap_usd": 0.027,
+ "charged_before": 0.026716,
+ "db": "gbrain_v060",
+ "oid": "2780557",
+ "endpoint": "http://127.0.0.1:8090/v1",
+ "image": "oven/bun:1.4.4-debian"
+}Error [cost_cap_exceeded]: The embedding backfill is estimated at $0.0031, above the $0.00 cap; nothing ran.
+Fix: gbrain doctor --json --brain host
+Why: A run whose estimate exceeds its cap would stop part-way.

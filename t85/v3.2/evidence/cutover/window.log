@@ -1,0 +1,1523 @@
+2026-12-03T01:24:42-08:00 BLOCKED: step 0b is not satisfied (a score printer does not read fused_score): the window does not start
+2026-12-03T01:24:42-08:00 receipt STEP0B=ok
+2026-12-03T01:24:42-08:00 receipt OLD_SHA=1421c5e12e17b58c95580cfed028ef82a9c4c259
+2026-12-03T01:24:42-08:00 receipt OLD_REV=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+2026-12-03T01:24:42-08:00 receipt M=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+2026-12-03T01:24:42-08:00 receipt P=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996
+2026-12-03T01:24:42-08:00 receipt NAS_OLD_SHA=1421c5e12e17b58c95580cfed028ef82a9c4c259
+2026-12-03T01:24:42-08:00 receipt BLUE_OID=16384
+2026-12-03T01:24:42-08:00 receipt ARMED_PRE=armed
+2026-12-03T01:24:42-08:00 receipt VCRON_70c54de14efe=scheduled
+2026-12-03T01:24:42-08:00 receipt VCRON_dd1e1edb0001=paused
+2026-12-03T01:24:44-08:00 freeze held on both hosts
+2026-12-03T01:24:44-08:00 receipt BLUE_FP=50960 bedb58c865de4fe02f29ebc368edb3eb
+2026-12-03T01:24:44-08:00 receipt GREEN_OID=2780557
+2026-12-03T01:24:45-08:00 freeze held on both hosts
+== state 2026-12-03T01:24:45-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=288215 since=2026-12-03T01:24:43-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=288219 since=2026-12-03T01:24:43-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:24:47-08:00 11: stop blue's server
+2026-12-03T01:24:47-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:24:47-08:00 receipt STEP=11
+== state 2026-12-03T01:24:47-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=288215 since=2026-12-03T01:24:43-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=288219 since=2026-12-03T01:24:43-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:24:48-08:00 cutover: through step 11
+== state 2026-12-03T01:24:48-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=288215 since=2026-12-03T01:24:43-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=288219 since=2026-12-03T01:24:43-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:24:50-08:00 R1.1: server not running (exited)
+2026-12-03T01:24:50-08:00 R1.1: cron not running (exited)
+2026-12-03T01:24:51-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain/true green=gbrain_v060/false (6 statements, one transaction)
+2026-12-03T01:24:51-08:00 rename: done
+2026-12-03T01:24:51-08:00 R1.4: blue fingerprint = BLUE_FP
+2026-12-03T01:24:52-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+2026-12-03T01:24:52-08:00 R1.6: ARMED armed (pre-window armed)
+2026-12-03T01:24:52-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+2026-12-03T01:24:52-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+2026-12-03T01:24:53-08:00 receipt ROLLBACK_LSN=5/3721DC98
+2026-12-03T01:24:53-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/3721DC98; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+2026-12-03T01:24:53-08:00 receipt ROLLED_BACK=2026-12-03T01:24:53-08:00
+== state 2026-12-03T01:24:53-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|false
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=false
+version[gbrain]=147 fence[gbrain]=none
+version[gbrain_v060]=closed fence[gbrain_v060]=closed
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=armed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=scheduled
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:24:54-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+2026-12-03T01:24:56-08:00 freeze held on both hosts
+== state 2026-12-03T01:24:56-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:24:58-08:00 11: stop blue's server
+2026-12-03T01:24:58-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:24:58-08:00 receipt STEP=11
+== state 2026-12-03T01:24:58-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:00-08:00 cutover: through step 11
+== state 2026-12-03T01:25:00-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:01-08:00 11: server already stopped
+2026-12-03T01:25:01-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:25:01-08:00 receipt STEP=11
+2026-12-03T01:25:03-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:25:04-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain/true green=gbrain_v060/true; re-run to finish
+2026-12-03T01:25:04-08:00 REFUSED: 12: rename did not complete (state above); re-run cutover.sh
+== state 2026-12-03T01:25:04-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:05-08:00 11: server already stopped
+2026-12-03T01:25:05-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:25:05-08:00 receipt STEP=11
+2026-12-03T01:25:07-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:25:08-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain/true green=gbrain_v060/true; re-run to finish
+2026-12-03T01:25:08-08:00 REFUSED: 12: rename did not complete (state above); re-run cutover.sh
+== state 2026-12-03T01:25:08-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:09-08:00 11: server already stopped
+2026-12-03T01:25:09-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:25:09-08:00 receipt STEP=11
+2026-12-03T01:25:11-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:25:12-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain/true green=gbrain_v060/true; re-run to finish
+2026-12-03T01:25:12-08:00 REFUSED: 12: rename did not complete (state above); re-run cutover.sh
+== state 2026-12-03T01:25:12-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:13-08:00 11: server already stopped
+2026-12-03T01:25:13-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:25:13-08:00 receipt STEP=11
+2026-12-03T01:25:15-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:25:16-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain/true green=gbrain_v060/true; re-run to finish
+2026-12-03T01:25:16-08:00 REFUSED: 12: rename did not complete (state above); re-run cutover.sh
+== state 2026-12-03T01:25:16-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:17-08:00 11: server already stopped
+2026-12-03T01:25:17-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:25:17-08:00 receipt STEP=11
+2026-12-03T01:25:19-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:25:20-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain/true green=gbrain_v060/true; re-run to finish
+2026-12-03T01:25:20-08:00 REFUSED: 12: rename did not complete (state above); re-run cutover.sh
+== state 2026-12-03T01:25:20-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:21-08:00 11: server already stopped
+2026-12-03T01:25:21-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:25:21-08:00 receipt STEP=11
+2026-12-03T01:25:23-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:25:24-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain/true green=gbrain_v060/true; re-run to finish
+2026-12-03T01:25:24-08:00 REFUSED: 12: rename did not complete (state above); re-run cutover.sh
+== state 2026-12-03T01:25:24-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:26-08:00 11: server already stopped
+2026-12-03T01:25:26-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:25:26-08:00 receipt STEP=11
+2026-12-03T01:25:27-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:25:28-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain/true green=gbrain_v060/true; re-run to finish
+2026-12-03T01:25:28-08:00 REFUSED: 12: rename did not complete (state above); re-run cutover.sh
+== state 2026-12-03T01:25:28-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:30-08:00 11: server already stopped
+2026-12-03T01:25:30-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:25:30-08:00 receipt STEP=11
+2026-12-03T01:25:31-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:25:32-08:00 rename: the session ended after COMMIT: done
+2026-12-03T01:25:32-08:00 receipt RENAME_LSN=5/3729B4B8
+2026-12-03T01:25:32-08:00 12: STACK 1421c5e12e17 -> P f65fddfc0ee6
+2026-12-03T01:25:32-08:00 receipt STEP=12
+== state 2026-12-03T01:25:32-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:33-08:00 cutover: through step 12
+== state 2026-12-03T01:25:33-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:35-08:00 R1.1: server not running (exited)
+2026-12-03T01:25:35-08:00 R1.1: cron not running (exited)
+2026-12-03T01:25:35-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:25:36-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain_v048/false green=gbrain/true; re-run to finish
+2026-12-03T01:25:36-08:00 REFUSED: R1.2: rename back did not complete (state above); re-run rollback.sh
+== state 2026-12-03T01:25:36-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:38-08:00 R1.1: server not running (exited)
+2026-12-03T01:25:38-08:00 R1.1: cron not running (exited)
+2026-12-03T01:25:38-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:25:39-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain_v048/false green=gbrain/true; re-run to finish
+2026-12-03T01:25:39-08:00 REFUSED: R1.2: rename back did not complete (state above); re-run rollback.sh
+== state 2026-12-03T01:25:39-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:41-08:00 R1.1: server not running (exited)
+2026-12-03T01:25:41-08:00 R1.1: cron not running (exited)
+2026-12-03T01:25:41-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:25:42-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain_v048/false green=gbrain/true; re-run to finish
+2026-12-03T01:25:42-08:00 REFUSED: R1.2: rename back did not complete (state above); re-run rollback.sh
+== state 2026-12-03T01:25:42-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:44-08:00 R1.1: server not running (exited)
+2026-12-03T01:25:44-08:00 R1.1: cron not running (exited)
+2026-12-03T01:25:44-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:25:45-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain_v048/false green=gbrain/true; re-run to finish
+2026-12-03T01:25:45-08:00 REFUSED: R1.2: rename back did not complete (state above); re-run rollback.sh
+== state 2026-12-03T01:25:45-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:47-08:00 R1.1: server not running (exited)
+2026-12-03T01:25:47-08:00 R1.1: cron not running (exited)
+2026-12-03T01:25:48-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:25:48-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain_v048/false green=gbrain/true; re-run to finish
+2026-12-03T01:25:48-08:00 REFUSED: R1.2: rename back did not complete (state above); re-run rollback.sh
+== state 2026-12-03T01:25:48-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:50-08:00 R1.1: server not running (exited)
+2026-12-03T01:25:50-08:00 R1.1: cron not running (exited)
+2026-12-03T01:25:51-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:25:51-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain_v048/false green=gbrain/true; re-run to finish
+2026-12-03T01:25:51-08:00 REFUSED: R1.2: rename back did not complete (state above); re-run rollback.sh
+== state 2026-12-03T01:25:51-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:53-08:00 R1.1: server not running (exited)
+2026-12-03T01:25:53-08:00 R1.1: cron not running (exited)
+2026-12-03T01:25:54-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:25:55-08:00 rename: transaction did not commit (rolled back); state now: blue=gbrain_v048/false green=gbrain/true; re-run to finish
+2026-12-03T01:25:55-08:00 REFUSED: R1.2: rename back did not complete (state above); re-run rollback.sh
+== state 2026-12-03T01:25:55-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=300551 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=300554 since=2026-12-03T01:24:56-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:25:57-08:00 R1.1: server not running (exited)
+2026-12-03T01:25:57-08:00 R1.1: cron not running (exited)
+2026-12-03T01:25:57-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:25:57-08:00 rename: the session ended after COMMIT: done
+2026-12-03T01:25:57-08:00 R1.3: STACK -> OLD 1421c5e12e17
+2026-12-03T01:25:58-08:00 R1.4: blue fingerprint = BLUE_FP
+2026-12-03T01:25:59-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+2026-12-03T01:25:59-08:00 R1.6: ARMED armed (pre-window armed)
+2026-12-03T01:25:59-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+2026-12-03T01:25:59-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+2026-12-03T01:25:59-08:00 receipt ROLLBACK_LSN=5/372C3008
+2026-12-03T01:25:59-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/372C3008; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+2026-12-03T01:25:59-08:00 receipt ROLLED_BACK=2026-12-03T01:25:59-08:00
+== state 2026-12-03T01:25:59-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|false
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=false
+version[gbrain]=147 fence[gbrain]=none
+version[gbrain_v060]=closed fence[gbrain_v060]=closed
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=armed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=scheduled
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:01-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+== state 2026-12-03T01:26:01-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|false
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=false
+version[gbrain]=147 fence[gbrain]=none
+version[gbrain_v060]=closed fence[gbrain_v060]=closed
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=armed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=scheduled
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:02-08:00 REFUSED: the swap freeze is not held on this host (step 1: swap-freeze.py hold)
+2026-12-03T01:26:04-08:00 freeze held on both hosts
+== state 2026-12-03T01:26:04-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=361539 since=2026-12-03T01:26:04-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=361543 since=2026-12-03T01:26:04-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:06-08:00 11: stop blue's server
+2026-12-03T01:26:06-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:26:06-08:00 receipt STEP=11
+== state 2026-12-03T01:26:06-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=361539 since=2026-12-03T01:26:04-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=361543 since=2026-12-03T01:26:04-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:08-08:00 cutover: through step 11
+== state 2026-12-03T01:26:08-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|false
+  2780557|gbrain_v060|false
+blue  oid=16384 name=gbrain open=false
+green oid=2780557 name=gbrain_v060 open=false
+version[gbrain]=closed fence[gbrain]=closed
+version[gbrain_v060]=closed fence[gbrain_v060]=closed
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=361539 since=2026-12-03T01:26:04-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=361543 since=2026-12-03T01:26:04-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:09-08:00 11: server already stopped
+2026-12-03T01:26:09-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:26:09-08:00 receipt STEP=11
+2026-12-03T01:26:10-08:00 rename: from blue=gbrain/false green=gbrain_v060/false to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:26:10-08:00 rename: done
+2026-12-03T01:26:10-08:00 receipt RENAME_LSN=5/37340060
+2026-12-03T01:26:10-08:00 12: STACK 1421c5e12e17 -> P f65fddfc0ee6
+2026-12-03T01:26:10-08:00 receipt STEP=12
+== state 2026-12-03T01:26:10-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=361539 since=2026-12-03T01:26:04-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=361543 since=2026-12-03T01:26:04-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:12-08:00 cutover: through step 12
+== state 2026-12-03T01:26:12-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=361539 since=2026-12-03T01:26:04-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=361543 since=2026-12-03T01:26:04-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:14-08:00 R1.1: server not running (exited)
+2026-12-03T01:26:14-08:00 R1.1: cron not running (exited)
+2026-12-03T01:26:14-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:26:15-08:00 rename: done
+2026-12-03T01:26:15-08:00 R1.3: STACK -> OLD 1421c5e12e17
+2026-12-03T01:26:15-08:00 R1.4: blue fingerprint = BLUE_FP
+2026-12-03T01:26:16-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+2026-12-03T01:26:16-08:00 R1.6: ARMED armed (pre-window armed)
+2026-12-03T01:26:16-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+2026-12-03T01:26:16-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+2026-12-03T01:26:16-08:00 receipt ROLLBACK_LSN=5/373462A8
+2026-12-03T01:26:16-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/373462A8; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+2026-12-03T01:26:17-08:00 receipt ROLLED_BACK=2026-12-03T01:26:17-08:00
+== state 2026-12-03T01:26:17-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|false
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=false
+version[gbrain]=147 fence[gbrain]=none
+version[gbrain_v060]=closed fence[gbrain_v060]=closed
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=armed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=scheduled
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:18-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+2026-12-03T01:26:19-08:00 freeze held on both hosts
+== state 2026-12-03T01:26:19-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=376038 since=2026-12-03T01:26:19-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=376041 since=2026-12-03T01:26:19-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:21-08:00 11: stop blue's server
+2026-12-03T01:26:21-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:26:21-08:00 receipt STEP=11
+== state 2026-12-03T01:26:21-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=376038 since=2026-12-03T01:26:19-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=376041 since=2026-12-03T01:26:19-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:23-08:00 cutover: through step 11
+== state 2026-12-03T01:26:23-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|false
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=false
+version[gbrain]=closed fence[gbrain]=closed
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=376038 since=2026-12-03T01:26:19-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=376041 since=2026-12-03T01:26:19-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:24-08:00 11: green already serves as gbrain (past 12)
+2026-12-03T01:26:24-08:00 receipt STEP=11
+2026-12-03T01:26:25-08:00 rename: from blue=gbrain_v048/false green=gbrain/false to blue=gbrain_v048/false green=gbrain/true (6 statements, one transaction)
+2026-12-03T01:26:25-08:00 rename: done
+2026-12-03T01:26:25-08:00 receipt RENAME_LSN=5/373CD328
+2026-12-03T01:26:25-08:00 12: STACK 1421c5e12e17 -> P f65fddfc0ee6
+2026-12-03T01:26:25-08:00 receipt STEP=12
+== state 2026-12-03T01:26:25-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=376038 since=2026-12-03T01:26:19-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=376041 since=2026-12-03T01:26:19-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:27-08:00 cutover: through step 12
+== state 2026-12-03T01:26:27-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=376038 since=2026-12-03T01:26:19-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=376041 since=2026-12-03T01:26:19-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:29-08:00 R1.1: server not running (exited)
+2026-12-03T01:26:29-08:00 R1.1: cron not running (exited)
+2026-12-03T01:26:29-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:26:29-08:00 rename: done
+2026-12-03T01:26:29-08:00 R1.3: STACK -> OLD 1421c5e12e17
+2026-12-03T01:26:30-08:00 R1.4: blue fingerprint = BLUE_FP
+2026-12-03T01:26:31-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+2026-12-03T01:26:31-08:00 R1.6: ARMED armed (pre-window armed)
+2026-12-03T01:26:31-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+2026-12-03T01:26:31-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+2026-12-03T01:26:31-08:00 receipt ROLLBACK_LSN=5/373D3380
+2026-12-03T01:26:31-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/373D3380; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+2026-12-03T01:26:31-08:00 receipt ROLLED_BACK=2026-12-03T01:26:31-08:00
+== state 2026-12-03T01:26:31-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|false
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=false
+version[gbrain]=147 fence[gbrain]=none
+version[gbrain_v060]=closed fence[gbrain_v060]=closed
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=armed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=scheduled
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:33-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+2026-12-03T01:26:34-08:00 freeze held on both hosts
+== state 2026-12-03T01:26:34-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=389174 since=2026-12-03T01:26:34-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=389181 since=2026-12-03T01:26:34-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:36-08:00 11: stop blue's server
+2026-12-03T01:26:36-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:26:36-08:00 receipt STEP=11
+2026-12-03T01:26:38-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:26:38-08:00 rename: done
+2026-12-03T01:26:38-08:00 receipt RENAME_LSN=5/37453238
+2026-12-03T01:26:38-08:00 12: STACK 1421c5e12e17 -> P f65fddfc0ee6
+2026-12-03T01:26:38-08:00 receipt STEP=12
+== state 2026-12-03T01:26:38-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=389174 since=2026-12-03T01:26:34-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=389181 since=2026-12-03T01:26:34-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:39-08:00 cutover: through step 12
+== state 2026-12-03T01:26:39-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=389174 since=2026-12-03T01:26:34-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=389181 since=2026-12-03T01:26:34-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:41-08:00 R1.1: server not running (exited)
+2026-12-03T01:26:41-08:00 R1.1: cron not running (exited)
+2026-12-03T01:26:42-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:26:42-08:00 rename: done
+2026-12-03T01:26:42-08:00 R1.3: STACK -> OLD 1421c5e12e17
+2026-12-03T01:26:43-08:00 R1.4: blue fingerprint = BLUE_FP
+2026-12-03T01:26:43-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+2026-12-03T01:26:43-08:00 R1.6: ARMED armed (pre-window armed)
+2026-12-03T01:26:43-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+2026-12-03T01:26:44-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+2026-12-03T01:26:44-08:00 receipt ROLLBACK_LSN=5/37459460
+2026-12-03T01:26:44-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/37459460; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+2026-12-03T01:26:44-08:00 receipt ROLLED_BACK=2026-12-03T01:26:44-08:00
+== state 2026-12-03T01:26:44-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|false
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=false
+version[gbrain]=147 fence[gbrain]=none
+version[gbrain_v060]=closed fence[gbrain_v060]=closed
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=armed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=scheduled
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:45-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+2026-12-03T01:26:47-08:00 freeze held on both hosts
+== state 2026-12-03T01:26:47-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=401649 since=2026-12-03T01:26:47-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=401653 since=2026-12-03T01:26:47-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:49-08:00 11: stop blue's server
+2026-12-03T01:26:49-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:26:49-08:00 receipt STEP=11
+2026-12-03T01:26:50-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:26:51-08:00 rename: done
+2026-12-03T01:26:51-08:00 receipt RENAME_LSN=5/374D6790
+2026-12-03T01:26:51-08:00 12: STACK 1421c5e12e17 -> P f65fddfc0ee6
+2026-12-03T01:26:51-08:00 receipt STEP=12
+2026-12-03T01:26:51-08:00 up: revision 1e104270aaaa, gbrain oid 2780557 schema 344; services: server rerank-proxy cron 
+2026-12-03T01:26:51-08:00 receipt STEP=13
+== state 2026-12-03T01:26:51-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=401649 since=2026-12-03T01:26:47-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=401653 since=2026-12-03T01:26:47-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:53-08:00 cutover: through step 13
+== state 2026-12-03T01:26:53-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=401649 since=2026-12-03T01:26:47-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=401653 since=2026-12-03T01:26:47-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:55-08:00 R1.1: stop server (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+2026-12-03T01:26:55-08:00 R1.1: stop cron (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+2026-12-03T01:26:55-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:26:55-08:00 rename: done
+2026-12-03T01:26:55-08:00 R1.3: STACK -> OLD 1421c5e12e17
+2026-12-03T01:26:56-08:00 R1.4: blue fingerprint = BLUE_FP
+2026-12-03T01:26:57-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+2026-12-03T01:26:57-08:00 R1.6: ARMED armed (pre-window armed)
+2026-12-03T01:26:57-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+2026-12-03T01:26:57-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+2026-12-03T01:26:57-08:00 receipt ROLLBACK_LSN=5/37F463E8
+2026-12-03T01:26:57-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/37F463E8; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+2026-12-03T01:26:57-08:00 receipt ROLLED_BACK=2026-12-03T01:26:57-08:00
+== state 2026-12-03T01:26:57-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|false
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=false
+version[gbrain]=147 fence[gbrain]=none
+version[gbrain_v060]=closed fence[gbrain_v060]=closed
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=armed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=scheduled
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:26:59-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+2026-12-03T01:27:00-08:00 freeze held on both hosts
+2026-12-03T01:27:00-08:00 REFUSED: up: revision 1e104270aaaa expects gbrain = oid/schema 2780557 344, found 16384 147
+== state 2026-12-03T01:27:00-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=414359 since=2026-12-03T01:27:00-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=414362 since=2026-12-03T01:27:00-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:02-08:00 11: stop blue's server
+2026-12-03T01:27:02-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:27:02-08:00 receipt STEP=11
+2026-12-03T01:27:04-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:27:04-08:00 rename: done
+2026-12-03T01:27:04-08:00 receipt RENAME_LSN=5/38202840
+2026-12-03T01:27:04-08:00 12: STACK 1421c5e12e17 -> P f65fddfc0ee6
+2026-12-03T01:27:04-08:00 receipt STEP=12
+== state 2026-12-03T01:27:04-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=414359 since=2026-12-03T01:27:00-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=414362 since=2026-12-03T01:27:00-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:06-08:00 cutover: through step 12
+2026-12-03T01:27:06-08:00 REFUSED: up: revision 7969d9685cfb expects gbrain = oid/schema 16384 147, found 2780557 344
+== state 2026-12-03T01:27:06-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=414359 since=2026-12-03T01:27:00-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=414362 since=2026-12-03T01:27:00-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:08-08:00 R1.1: server not running (exited)
+2026-12-03T01:27:08-08:00 R1.1: cron not running (exited)
+2026-12-03T01:27:08-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:27:08-08:00 rename: done
+2026-12-03T01:27:09-08:00 R1.4: blue fingerprint = BLUE_FP
+2026-12-03T01:27:09-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+2026-12-03T01:27:10-08:00 R1.6: ARMED armed (pre-window armed)
+2026-12-03T01:27:10-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+2026-12-03T01:27:10-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+2026-12-03T01:27:10-08:00 receipt ROLLBACK_LSN=5/38208A68
+2026-12-03T01:27:10-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/38208A68; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+2026-12-03T01:27:10-08:00 receipt ROLLED_BACK=2026-12-03T01:27:10-08:00
+== state 2026-12-03T01:27:10-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|false
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=false
+version[gbrain]=147 fence[gbrain]=none
+version[gbrain_v060]=closed fence[gbrain_v060]=closed
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=armed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=scheduled
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:11-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+2026-12-03T01:27:13-08:00 freeze held on both hosts
+== state 2026-12-03T01:27:13-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=425964 since=2026-12-03T01:27:13-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=425967 since=2026-12-03T01:27:13-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:15-08:00 11: stop blue's server
+2026-12-03T01:27:15-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:27:15-08:00 receipt STEP=11
+2026-12-03T01:27:17-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:27:17-08:00 rename: done
+2026-12-03T01:27:17-08:00 receipt RENAME_LSN=5/38E8AC50
+2026-12-03T01:27:17-08:00 12: STACK 1421c5e12e17 -> P f65fddfc0ee6
+2026-12-03T01:27:17-08:00 receipt STEP=12
+2026-12-03T01:27:17-08:00 up: revision 1e104270aaaa, gbrain oid 2780557 schema 344; services: server rerank-proxy cron 
+2026-12-03T01:27:17-08:00 receipt STEP=13
+== state 2026-12-03T01:27:17-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=425964 since=2026-12-03T01:27:13-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=425967 since=2026-12-03T01:27:13-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:19-08:00 cutover: through step 13
+2026-12-03T01:27:19-08:00 receipt STEP14=ok
+== state 2026-12-03T01:27:19-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=425964 since=2026-12-03T01:27:13-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=425967 since=2026-12-03T01:27:13-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:21-08:00 R1.1: stop server (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+2026-12-03T01:27:21-08:00 R1.1: stop cron (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+2026-12-03T01:27:21-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:27:21-08:00 rename: done
+2026-12-03T01:27:21-08:00 R1.3: STACK -> OLD 1421c5e12e17
+2026-12-03T01:27:22-08:00 R1.4: blue fingerprint = BLUE_FP
+2026-12-03T01:27:23-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+2026-12-03T01:27:23-08:00 R1.6: ARMED armed (pre-window armed)
+2026-12-03T01:27:23-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+2026-12-03T01:27:23-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+2026-12-03T01:27:23-08:00 receipt ROLLBACK_LSN=5/38EA36C0
+2026-12-03T01:27:23-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/38EA36C0; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+2026-12-03T01:27:23-08:00 receipt ROLLED_BACK=2026-12-03T01:27:23-08:00
+== state 2026-12-03T01:27:23-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|false
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=false
+version[gbrain]=147 fence[gbrain]=none
+version[gbrain_v060]=closed fence[gbrain_v060]=closed
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=armed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=scheduled
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:25-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+2026-12-03T01:27:26-08:00 freeze held on both hosts
+== state 2026-12-03T01:27:26-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=439208 since=2026-12-03T01:27:26-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=439211 since=2026-12-03T01:27:26-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:28-08:00 11: stop blue's server
+2026-12-03T01:27:28-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:27:28-08:00 receipt STEP=11
+2026-12-03T01:27:30-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:27:30-08:00 rename: done
+2026-12-03T01:27:30-08:00 receipt RENAME_LSN=5/38F8DA00
+2026-12-03T01:27:30-08:00 12: STACK 1421c5e12e17 -> P f65fddfc0ee6
+2026-12-03T01:27:30-08:00 receipt STEP=12
+2026-12-03T01:27:30-08:00 up: revision 1e104270aaaa, gbrain oid 2780557 schema 344; services: server rerank-proxy cron 
+2026-12-03T01:27:31-08:00 receipt STEP=13
+== state 2026-12-03T01:27:31-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=439208 since=2026-12-03T01:27:26-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=439211 since=2026-12-03T01:27:26-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:32-08:00 cutover: through step 13
+2026-12-03T01:27:32-08:00 receipt STEP14=ok
+== state 2026-12-03T01:27:32-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=439208 since=2026-12-03T01:27:26-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=439211 since=2026-12-03T01:27:26-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:33-08:00 11: green already serves as gbrain (past 12)
+2026-12-03T01:27:33-08:00 receipt STEP=11
+2026-12-03T01:27:34-08:00 12: rename already done (green oid 2780557 is gbrain, open)
+2026-12-03T01:27:34-08:00 receipt STEP=12
+2026-12-03T01:27:34-08:00 13: server already runs M
+2026-12-03T01:27:34-08:00 receipt STEP=13
+2026-12-03T01:27:34-08:00 15: nas-fleet canonical 1421c5e12e17 -> P f65fddfc0ee6 (from its build checkout's t85-pin)
+2026-12-03T01:27:54-08:00 REFUSED: standby: replay has not reached 5/38F8DA00 after 20 s (t f): paused or broken replay
+== state 2026-12-03T01:27:54-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 server=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+freeze studio=FREEZE=held pid=439208 since=2026-12-03T01:27:26-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=439211 since=2026-12-03T01:27:26-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:27:56-08:00 R1.1: stop server (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+2026-12-03T01:27:56-08:00 R1.1: stop cron (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+2026-12-03T01:27:56-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:27:57-08:00 rename: done
+2026-12-03T01:27:57-08:00 R1.3: STACK -> OLD 1421c5e12e17
+2026-12-03T01:27:57-08:00 R1.4: blue fingerprint = BLUE_FP
+2026-12-03T01:27:58-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+2026-12-03T01:27:58-08:00 R1.6: ARMED armed (pre-window armed)
+2026-12-03T01:27:58-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+2026-12-03T01:27:58-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+2026-12-03T01:27:58-08:00 receipt ROLLBACK_LSN=5/3906CAE8
+2026-12-03T01:27:58-08:00 R1.7: nas-fleet canonical f65fddfc0ee6 -> NAS_OLD 1421c5e12e17
+2026-12-03T01:27:58-08:00 R1.7: nas server at 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: repin to OLD
+2026-12-03T01:27:58-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/3906CAE8; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+2026-12-03T01:27:59-08:00 receipt ROLLED_BACK=2026-12-03T01:27:59-08:00
+== state 2026-12-03T01:27:59-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|false
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=false
+version[gbrain]=147 fence[gbrain]=none
+version[gbrain_v060]=closed fence[gbrain_v060]=closed
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=armed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=scheduled
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:00-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+2026-12-03T01:28:01-08:00 freeze held on both hosts
+== state 2026-12-03T01:28:02-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=461150 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=461153 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:03-08:00 11: stop blue's server
+2026-12-03T01:28:03-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:28:04-08:00 receipt STEP=11
+2026-12-03T01:28:05-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:28:05-08:00 rename: done
+2026-12-03T01:28:05-08:00 receipt RENAME_LSN=5/390E96E8
+2026-12-03T01:28:06-08:00 12: STACK 1421c5e12e17 -> P f65fddfc0ee6
+2026-12-03T01:28:06-08:00 receipt STEP=12
+2026-12-03T01:28:06-08:00 up: revision 1e104270aaaa, gbrain oid 2780557 schema 344; services: server rerank-proxy cron 
+2026-12-03T01:28:06-08:00 receipt STEP=13
+== state 2026-12-03T01:28:06-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=461150 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=461153 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:07-08:00 cutover: through step 13
+== state 2026-12-03T01:28:07-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=461150 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=461153 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:09-08:00 11: green already serves as gbrain (past 12)
+2026-12-03T01:28:09-08:00 receipt STEP=11
+2026-12-03T01:28:09-08:00 12: rename already done (green oid 2780557 is gbrain, open)
+2026-12-03T01:28:09-08:00 receipt STEP=12
+2026-12-03T01:28:09-08:00 13: server already runs M
+2026-12-03T01:28:09-08:00 receipt STEP=13
+2026-12-03T01:28:09-08:00 REFUSED: step 14 (acceptance) is not recorded: run /srv/ci/scratch/t_d6ce2b68/v3/cutover.sh --accepted once it passes
+2026-12-03T01:28:09-08:00 receipt STEP14=ok
+== state 2026-12-03T01:28:09-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=461150 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=461153 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:10-08:00 11: green already serves as gbrain (past 12)
+2026-12-03T01:28:10-08:00 receipt STEP=11
+2026-12-03T01:28:11-08:00 12: rename already done (green oid 2780557 is gbrain, open)
+2026-12-03T01:28:11-08:00 receipt STEP=12
+2026-12-03T01:28:11-08:00 13: server already runs M
+2026-12-03T01:28:11-08:00 receipt STEP=13
+2026-12-03T01:28:11-08:00 15: nas-fleet canonical 1421c5e12e17 -> P f65fddfc0ee6 (from its build checkout's t85-pin)
+2026-12-03T01:28:11-08:00 standby: in recovery, replayed past 5/390E96E8
+2026-12-03T01:28:11-08:00 databases studio: gbrain=2780557:true,gbrain_v048=16384:false
+2026-12-03T01:28:11-08:00 databases nas:    gbrain=2780557:true,gbrain_v048=16384:false
+2026-12-03T01:28:11-08:00 15: nas server created revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+2026-12-03T01:28:11-08:00 15: nas cron created revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+2026-12-03T01:28:11-08:00 receipt STEP=cron
+== state 2026-12-03T01:28:11-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 server=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+freeze studio=FREEZE=held pid=461150 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=461153 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:12-08:00 cutover: through step 15
+== state 2026-12-03T01:28:12-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 server=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+freeze studio=FREEZE=held pid=461150 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=461153 since=2026-12-03T01:28:01-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:14-08:00 R1.1: stop server (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+2026-12-03T01:28:14-08:00 R1.1: stop cron (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+2026-12-03T01:28:15-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:28:15-08:00 rename: done
+2026-12-03T01:28:15-08:00 R1.3: STACK -> OLD 1421c5e12e17
+2026-12-03T01:28:16-08:00 R1.4: blue fingerprint = BLUE_FP
+2026-12-03T01:28:16-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+2026-12-03T01:28:16-08:00 R1.6: ARMED armed (pre-window armed)
+2026-12-03T01:28:16-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+2026-12-03T01:28:16-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+2026-12-03T01:28:17-08:00 receipt ROLLBACK_LSN=5/390EF8E0
+2026-12-03T01:28:17-08:00 R1.7: nas-fleet canonical f65fddfc0ee6 -> NAS_OLD 1421c5e12e17
+2026-12-03T01:28:17-08:00 R1.7: nas server at 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: repin to OLD
+2026-12-03T01:28:17-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/390EF8E0; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+2026-12-03T01:28:17-08:00 receipt ROLLED_BACK=2026-12-03T01:28:17-08:00
+== state 2026-12-03T01:28:17-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|false
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=false
+version[gbrain]=147 fence[gbrain]=none
+version[gbrain_v060]=closed fence[gbrain_v060]=closed
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=armed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=scheduled
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:18-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.
+2026-12-03T01:28:20-08:00 freeze held on both hosts
+== state 2026-12-03T01:28:20-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|true
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=true
+version[gbrain]=147 fence[gbrain]=48|0|22|t
+version[gbrain_v060]=344 fence[gbrain_v060]=170|0|27|t
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=exited 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=478147 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=478154 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:22-08:00 11: stop blue's server
+2026-12-03T01:28:22-08:00 11: client sessions on blue+green: 0 (the rename ends any that remain)
+2026-12-03T01:28:22-08:00 receipt STEP=11
+2026-12-03T01:28:23-08:00 rename: from blue=gbrain/true green=gbrain_v060/true to blue=gbrain_v048/false green=gbrain/true (8 statements, one transaction)
+2026-12-03T01:28:24-08:00 rename: done
+2026-12-03T01:28:24-08:00 receipt RENAME_LSN=5/3916BE00
+2026-12-03T01:28:24-08:00 12: STACK 1421c5e12e17 -> P f65fddfc0ee6
+2026-12-03T01:28:24-08:00 receipt STEP=12
+2026-12-03T01:28:24-08:00 up: revision 1e104270aaaa, gbrain oid 2780557 schema 344; services: server rerank-proxy cron 
+2026-12-03T01:28:24-08:00 receipt STEP=13
+== state 2026-12-03T01:28:24-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=478147 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=478154 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:25-08:00 cutover: through step 13
+2026-12-03T01:28:25-08:00 receipt STEP14=ok
+== state 2026-12-03T01:28:25-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=held pid=478147 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=478154 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:27-08:00 11: green already serves as gbrain (past 12)
+2026-12-03T01:28:27-08:00 receipt STEP=11
+2026-12-03T01:28:27-08:00 12: rename already done (green oid 2780557 is gbrain, open)
+2026-12-03T01:28:27-08:00 receipt STEP=12
+2026-12-03T01:28:27-08:00 13: server already runs M
+2026-12-03T01:28:27-08:00 receipt STEP=13
+2026-12-03T01:28:27-08:00 15: nas-fleet canonical 1421c5e12e17 -> P f65fddfc0ee6 (from its build checkout's t85-pin)
+2026-12-03T01:28:27-08:00 standby: in recovery, replayed past 5/3916BE00
+2026-12-03T01:28:28-08:00 databases studio: gbrain=2780557:true,gbrain_v048=16384:false
+2026-12-03T01:28:28-08:00 databases nas:    gbrain=2780557:true,gbrain_v048=16384:false
+2026-12-03T01:28:28-08:00 15: nas server created revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+2026-12-03T01:28:28-08:00 15: nas cron created revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+2026-12-03T01:28:28-08:00 receipt STEP=cron
+== state 2026-12-03T01:28:28-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 server=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+freeze studio=FREEZE=held pid=478147 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=478154 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:29-08:00 cutover: through step 15
+== state 2026-12-03T01:28:29-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=0|170|27|f
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 server=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+freeze studio=FREEZE=held pid=478147 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=478154 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:31-08:00 REFUSED: green serves as gbrain UNFENCED (0|170|27|f): past the lift, fix forward
+== state 2026-12-03T01:28:31-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=0|170|27|f
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 server=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+freeze studio=FREEZE=held pid=478147 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=478154 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:33-08:00 REFUSED: LIFT is recorded (2026-12-03T01:28:31-08:00): after the point of no return there is no rollback; fix forward
+2026-12-03T01:28:33-08:00 REFUSED: LIFT is recorded (2026-12-03T01:28:31-08:00): past the point of no return, nothing to cut over
+== state 2026-12-03T01:28:33-08:00
+databases (oid|name|allowconn):
+  16384|gbrain_v048|false
+  2780557|gbrain|true
+blue  oid=16384 name=gbrain_v048 open=false
+green oid=2780557 name=gbrain open=true
+version[gbrain]=344 fence[gbrain]=170|0|27|t
+version[gbrain_v060]=absent fence[gbrain_v060]=
+version[gbrain_v048]=closed fence[gbrain_v048]=closed
+studio server=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=running 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa armed=disarmed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 studio.toml revision=1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+vcron 70c54de14efe=paused
+vcron dd1e1edb0001=paused
+nas canonical_sha=f65fddfc0ee683f0178c9ce2abe3c5f4f3527996 server=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cron=created 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+freeze studio=FREEZE=held pid=478147 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=held pid=478154 since=2026-12-03T01:28:20-0800 reason='t_d6ce2b68 window' lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:34-08:00 R1.1: stop server (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+2026-12-03T01:28:35-08:00 R1.1: stop cron (1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+2026-12-03T01:28:35-08:00 rename: from blue=gbrain_v048/false green=gbrain/true to blue=gbrain/true green=gbrain_v060/false (8 statements, one transaction)
+2026-12-03T01:28:35-08:00 rename: done
+2026-12-03T01:28:35-08:00 R1.3: STACK -> OLD 1421c5e12e17
+2026-12-03T01:28:36-08:00 R1.4: blue fingerprint = BLUE_FP
+2026-12-03T01:28:37-08:00 up: revision 7969d9685cfb, gbrain oid 16384 schema 147; services: server rerank-proxy cron 
+2026-12-03T01:28:37-08:00 R1.6: ARMED armed (pre-window armed)
+2026-12-03T01:28:37-08:00 R1.6: hermes cron 70c54de14efe scheduled (pre-window scheduled)
+2026-12-03T01:28:37-08:00 R1.6: hermes cron dd1e1edb0001 paused (pre-window paused)
+2026-12-03T01:28:37-08:00 receipt ROLLBACK_LSN=5/391F94B0
+2026-12-03T01:28:37-08:00 R1.7: nas-fleet canonical f65fddfc0ee6 -> NAS_OLD 1421c5e12e17
+2026-12-03T01:28:37-08:00 R1.7: nas server at 1e104270aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: repin to OLD
+2026-12-03T01:28:37-08:00 R1.7: standby replayed past ROLLBACK_LSN 5/391F94B0; studio gbrain=16384:true,gbrain_v060=2780557:false; nas gbrain=16384:true,gbrain_v060=2780557:false
+2026-12-03T01:28:37-08:00 receipt ROLLED_BACK=2026-12-03T01:28:37-08:00
+== state 2026-12-03T01:28:37-08:00
+databases (oid|name|allowconn):
+  16384|gbrain|true
+  2780557|gbrain_v060|false
+blue  oid=16384 name=gbrain open=true
+green oid=2780557 name=gbrain_v060 open=false
+version[gbrain]=147 fence[gbrain]=none
+version[gbrain_v060]=closed fence[gbrain_v060]=closed
+version[gbrain_v048]=absent fence[gbrain_v048]=
+studio server=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=running 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 armed=armed pg_started=2026-12-03T08:58:00.878782709Z
+studio stack_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 studio.toml revision=7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+vcron 70c54de14efe=scheduled
+vcron dd1e1edb0001=paused
+nas canonical_sha=1421c5e12e17b58c95580cfed028ef82a9c4c259 server=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7 cron=created 7969d9685cfb37a2d7c695a6a94d4d4aaa4f4ae7
+freeze studio=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/studio/swap-state/.lock nas=FREEZE=free lock=/srv/ci/scratch/t_d6ce2b68/sim/nas/swap-state/.lock
+2026-12-03T01:28:39-08:00 R1: done. Readbacks next (RUNBOOK R1): v0.48 search rows, a v0.48 put + delete rc 0.

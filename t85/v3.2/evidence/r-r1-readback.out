@@ -1,0 +1,5 @@
+blue: version|147 fence_objects 0
+v048 search rows 5
+v048 put rc=0
+v048 delete rc=0
+probe pages live: 0

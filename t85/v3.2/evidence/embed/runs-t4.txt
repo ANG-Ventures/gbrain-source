@@ -1,0 +1,32 @@
+== 20261203T091344Z
+{
+ "run_id": "20261203T091344Z",
+ "container_id": "c80458df866647187f4584fed631cd7af276c4e2e05cf5565c0048f81b62170b",
+ "max_usd": 0.06,
+ "cap_usd": 0.06,
+ "charged_before": 0.0,
+ "db": "gbrain_v060",
+ "oid": "2780557",
+ "endpoint": "http://127.0.0.1:8090/v1",
+ "image": "oven/bun:1.4.4-debian"
+}[embed.pages] 65/300 (21%)
+[embed.pages] 75/300 (25%)
+[embed.pages] 85/300 (28%)
+[embed.pages] 95/300 (31%)
+[embed.pages] 100/300 (33%) aborted (SIGTERM)
+== 20261203T091356Z
+{
+ "run_id": "20261203T091356Z",
+ "container_id": "086eec3595d2b7cc7bff44f2c887a9ac982eca058a8300b4a72abb552ff0543b",
+ "max_usd": 0.03623,
+ "cap_usd": 0.06,
+ "charged_before": 0.02377,
+ "db": "gbrain_v060",
+ "oid": "2780557",
+ "endpoint": "http://127.0.0.1:8090/v1",
+ "image": "oven/bun:1.4.4-debian"
+}[embed.pages] 185/200 (92%)
+[embed.pages] 195/200 (97%)
+[embed.pages] 200/200 (100%)
+Embedded 200 chunks across 40 pages
+[embed.pages] 200/200 (100%) done
