@@ -4,7 +4,8 @@
 #   r-6c-optout.sh long    6b 147->145; apply-migrations (log 1); shared-skills-off.sh off; apply-migrations (log 2);
 #                          schema-replay-check.sh on log 2 with NO ACCEPT_6C; the two step-14 readbacks
 #   r-6c-optout.sh short   6b 147->145; shared-skills-off.sh off on the 145 schema; apply-migrations (one log); check
-# Every gbrain CLI call gets a NEW empty GBRAIN_HOME, as G060 does on live (-e GBRAIN_HOME=/tmp/gh in a --rm container).
+# Step 6c's gbrain calls (both apply-migrations, the opt-out, and step 14's readbacks) share ONE GBRAIN_HOME, $W/gh060,
+# as RUNBOOK 6c/14 mount it into G060 (gbrain keeps its upgrade-migration ledger there); a fresh empty home is read too.
 # No key, --network none postgres, no live host. Output: counts, statuses and codes only (no corpus text).
 . "$(dirname "$0")/lib.sh"
 set +e +o pipefail
@@ -21,8 +22,9 @@ ver() { q "$DB" -c "select value from config where key='version'"; }
 pwf=$D/pw; printf 'x\n' >"$pwf"   # trust auth on the --network none cluster; the script needs a password file
 OPT() { T85_REHEARSAL=1 OPT_IMAGE=$BUNIMG OPT_NET="container:$PG" OPT_DBHOST=127.0.0.1 PW_FILE=$pwf \
   OPT_XARGS="--pull=never -u $(id -u):$(id -g) -e HOME=/tmp -v $APP:/app:ro" bash "$V/shared-skills-off.sh" "$@"; }
-migrate() {  # migrate <log>: RUNBOOK 6c's apply-migrations, then its rc
-  fresh; local rc=0; app "$DB" src/cli.ts apply-migrations --yes --mode off --no-autopilot-install >"$1" 2>&1 || rc=$?
+H6C=$W/gh060; mkdir -p "$H6C"; chmod 777 "$H6C"
+migrate() {  # migrate <log>: RUNBOOK 6c's apply-migrations (home $W/gh060), then its rc
+  export GH=$H6C; local rc=0; app "$DB" src/cli.ts apply-migrations --yes --mode off --no-autopilot-install >"$1" 2>&1 || rc=$?
   echo "apply-migrations rc=$rc log=$(basename "$1") lines=$(wc -l <"$1") version_after=$(ver)"
   echo "  shared-skills / action_required lines:"; grep -n 'shared-skills\|action_required' "$1" | cut -c1-260 | sed 's/^/    /'
   RC=$rc
@@ -61,19 +63,17 @@ else
   ( unset ACCEPT_6C; bash "$V/schema-replay-check.sh" "$L/6c-1.log" $RC ); echo "check rc=$?"
 fi
 
-step "step-14 readbacks on green (a fresh GBRAIN_HOME each, as G060)"
-fresh; app "$DB" src/cli.ts apply-migrations --list --json >"$L/list.json" 2>/dev/null; echo "--list rc=$?"
-J "$L/list.json" 'print("0.53.0:", [m.get("status") for m in d["migrations"] if m.get("version")=="0.53.0"], "| not applied:", sorted({m.get("status") for m in d["migrations"]} - {"applied"}) or "none")'
-fresh; app "$DB" src/cli.ts doctor --json >"$L/doctor.json" 2>/dev/null; echo "doctor rc=$?"
-J "$L/doctor.json" '
-hw=[c.get("name")+":"+c.get("status") for c in d.get("checks") or [] if "migration_host_work_pending" in json.dumps(c)]
-print("checks carrying migration_host_work_pending:", hw or "none"); print("overall", d.get("status"))'
-grep -c migration_host_work_pending "$L/doctor.json" | sed 's/^/migration_host_work_pending occurrences in doctor.json: /'
-step "the same two readbacks with the HOME that ran the last apply-migrations (a persistent home, as gbrain-server-1's)"
-app "$DB" src/cli.ts apply-migrations --list --json >"$L/list-samehome.json" 2>/dev/null
-J "$L/list-samehome.json" 'print("0.53.0:", [m.get("status") for m in d["migrations"] if m.get("version")=="0.53.0"])'
-app "$DB" src/cli.ts doctor --json >"$L/doctor-samehome.json" 2>/dev/null
-echo "migration_host_work_pending occurrences: $(grep -c migration_host_work_pending "$L/doctor-samehome.json")"
+DOC='
+hw=[c.get("name")+":"+c.get("status") for c in d.get("checks") or [] if (c.get("details") or {}).get("code")=="migration_host_work_pending"]
+print("checks with code migration_host_work_pending:", hw or "none", "| overall", d.get("status"))'
+LST='print("0.53.0:", [m.get("status") for m in d["migrations"] if m.get("version")=="0.53.0"], "| not applied:", sorted({m.get("status") for m in d["migrations"]} - {"applied"}) or "none")'
+step "step-14 readbacks on green, G060 form with the 6c home ($W/gh060)"
+export GH=$H6C
+app "$DB" src/cli.ts apply-migrations --list --json >"$L/list.json" 2>/dev/null; echo "--list rc=$?"; J "$L/list.json" "$LST"
+app "$DB" src/cli.ts doctor --json >"$L/doctor.json" 2>/dev/null; echo "doctor rc=$?"; J "$L/doctor.json" "$DOC"
+step "contrast: the same two readbacks with a FRESH empty home (no ledger: what a home that never ran 6c says)"
+fresh; app "$DB" src/cli.ts apply-migrations --list --json >"$L/list-fresh.json" 2>/dev/null; echo "--list rc=$?"; J "$L/list-fresh.json" "$LST"
+app "$DB" src/cli.ts doctor --json >"$L/doctor-fresh.json" 2>/dev/null; echo "doctor rc=$?"; J "$L/doctor-fresh.json" "$DOC"
 
 if [ "$ORDER" = long ]; then
   step "undo, then back: shared-skills-off.sh on -> status -> off"

@@ -24,6 +24,10 @@ else
   : "${PW_FILE:=$STACK/secrets/pg-password}"
 fi
 : "${OPT_XARGS:=}"
+# the GBRAIN_HOME step 6c runs in (both apply-migrations AND this script): gbrain keeps its upgrade-migration ledger
+# there (migrations/completed.jsonl), and step 14's `apply-migrations --list` reads it. G060 mounts the same dir.
+: "${OPT_HOME:=$W/gh060}"
+mkdir -p "$OPT_HOME"; chmod 777 "$OPT_HOME"
 case ${1:-} in
 off|on) ACT=$1 ;;
 status) ACT=status ;;
@@ -41,7 +45,7 @@ say "shared-skills: $ACT source=$OPT_SOURCE db=$OPT_DB oid=$GREEN"
 # shellcheck disable=SC2086
 out=$(docker run --rm --network "$OPT_NET" --entrypoint sh $OPT_XARGS -e GBRAIN_HOME=/tmp/gh -e GBRAIN_TELEMETRY=off \
   -e EXPECT_DB="$OPT_DB" -e EXPECT_OID="$GREEN" -e ACT="$ACT" -e SRC="$OPT_SOURCE" \
-  -v "$PW_FILE:/run/secrets/pg-password:ro" -v "$V32:/v32:ro" "$OPT_IMAGE" -c "$INNER" 2>&1) || true
+  -v "$OPT_HOME:/tmp/gh" -v "$PW_FILE:/run/secrets/pg-password:ro" -v "$V32:/v32:ro" "$OPT_IMAGE" -c "$INNER" 2>&1) || true
 printf '%s\n' "$out" | tee -a "$W/window.log"
 printf '%s\n' "$out" | grep -qx 'DBASSERT=ok' || die "shared-skills: database assertion refused (nothing written)"
 printf '%s\n' "$out" | grep -qx OPTOUT_DONE || die "shared-skills: $ACT failed (see above)"
