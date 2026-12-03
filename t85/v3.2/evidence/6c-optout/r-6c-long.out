@@ -1,0 +1,94 @@
+
+2026-12-03T02:46:55-08:00 ===== clone: gbrain_v060 = template copy of gbrain_base (the dump restored at 147)
+CREATE DATABASE
+version=147 pages=50960
+2026-12-03T02:47:49-08:00 receipt GREEN_OID=2785859
+sources: default shared_skills=unset
+
+2026-12-03T02:47:50-08:00 ===== 6b 147 -> 145
+version_reset|145
+UPDATE 1
+
+2026-12-03T02:47:50-08:00 ===== 6c.1 apply-migrations on green (log 1)
+apply-migrations rc=0 log=6c-1.log lines=588 version_after=344
+  shared-skills / action_required lines:
+    582:[shared-skills] action_required. 1 source(s) need host action; no grants or bundle consent changed. Inspect each source's next step: gbrain apply-migrations --migration 0.53.0 --dry-run --json
+    583:[shared-skills] default: db_only_export_required: preview gbrain apply-migrations --migration 0.53.0 --export-db-only --content-root <new-root> --export-source default --dry-run --json; approve quiescence and backup choice before exporting. Memory stays av
+check on log 1 (no ACCEPT_6C): 6c=STOP schema replay reported: 184:[shared-skills] action_required. 1 source(s) need host action; no grants or bundle consent changed. Inspect each source's next step: gbrain apply-migrations --migration 0.53.0 --dry-run --json 
+
+2026-12-03T02:53:15-08:00 ===== 6c.2 refusal check first: a wrong GREEN_OID in the receipt
+DBASSERT=refused database gbrain_v060 has oid 2785859, expected 1
+2026-12-03T02:53:15-08:00 REFUSED: shared-skills: database assertion refused (nothing written)
+rc=3
+default shared_skills after the refused run: unset
+
+2026-12-03T02:53:15-08:00 ===== 6c.2 shared-skills-off.sh off (G060 form, DB=gbrain_v060)
+2026-12-03T02:53:15-08:00 shared-skills: off source=default db=gbrain_v060 oid=2785859
+database current_database=gbrain_v060 oid=2785859 version=344
+DBASSERT=ok
+[AGENT]
+why: [behavior_changes] gbrain v0.60.68.0 through v0.60.785.0 (399 releases) changed 1432 behaviors on this brain. All stay on; this is a one-time disclosure, not a request for consent. v0.60.68.0: (1) On a managed brain, autopilot's lint phase now writes its 
+actor: user
+next: tell_user_to_run: gbrain trust claim-sources --brain host
+[SHOW USER]
+Your older notes were saved before gbrain tracked where memory comes from, so they read as "unverified origin" and agents connected over MCP see them quoted as source material. Claiming a source tells gbrain those files are your own notes: they become "your no
+[/SHOW USER]
+[/AGENT]
+Shared skills off for source default.
+default: config.shared_skills = false; effective policy preserve_files (source_shared_skills_disabled)
+  default opted out with config.shared_skills=false, so the migration preserves its files. Turn adoption back on with gbrain sources shared-skills default on.
+STATUS_JSON_BEGIN
+{
+  "schema_version": 1,
+  "action": "status",
+  "source_id": "default",
+  "configured": false,
+  "mode": "preserve_files",
+  "reason_code": "source_shared_skills_disabled",
+  "reason": "source_shared_skills_disabled: this source opted out of shared-skills catalog adoption (config.shared_skills=false). Its existing skill-delivery path (e.g. list_brain_skillpack/get_skill, or an external plugin install) is unaffected; no files or g
+  "explanation": "default opted out with config.shared_skills=false, so the migration preserves its files. Turn adoption back on with gbrain sources shared-skills default on.",
+  "parked": null
+}
+OPTOUT_DONE
+2026-12-03T02:53:16-08:00 receipt SHARED_SKILLS_DEFAULT=off
+2026-12-03T02:53:16-08:00 SHARED_SKILLS=off source=default configured=false
+rc=0
+default shared_skills now: false
+
+2026-12-03T02:53:16-08:00 ===== 6c.3 apply-migrations again (log 2)
+apply-migrations rc=0 log=6c-2.log lines=7 version_after=344
+  shared-skills / action_required lines:
+    4:[shared-skills] No source needs host action; no grants or bundle consent changed. Not verified here: client enrollment and native activation, and sources whose own policy keeps shared skills out. Inspect each source's next step: gbrain apply-migrations --mig
+    5:[shared-skills] default (no host action owed): source_shared_skills_disabled: this source opted out of shared-skills catalog adoption (config.shared_skills=false). Its existing skill-delivery path (e.g. list_brain_skillpack/get_skill, or an external plugin i
+
+2026-12-03T02:53:17-08:00 ===== 6c.4 schema-replay-check.sh on log 2, NO ACCEPT_6C
+6c=ok
+check rc=0
+
+2026-12-03T02:53:17-08:00 ===== step-14 readbacks on green, G060 form with the 6c home (/srv/ci/scratch/t_6c89c371/window-long/gh060)
+--list rc=0
+0.53.0: ['applied'] | not applied: none
+doctor rc=0
+checks with code migration_host_work_pending: none | overall warnings
+
+2026-12-03T02:53:53-08:00 ===== contrast: the same two readbacks with a FRESH empty home (no ledger: what a home that never ran 6c says)
+--list rc=0
+0.53.0: ['pending'] | not applied: ['pending']
+doctor rc=0
+checks with code migration_host_work_pending: none | overall warnings
+
+2026-12-03T02:54:21-08:00 ===== undo, then back: shared-skills-off.sh on -> status -> off
+DBASSERT=ok
+2026-12-03T02:54:22-08:00 receipt SHARED_SKILLS_DEFAULT=on
+2026-12-03T02:54:22-08:00 SHARED_SKILLS=on source=default configured=null
+default shared_skills after on: unset
+DBASSERT=ok
+2026-12-03T02:54:23-08:00 receipt SHARED_SKILLS_DEFAULT=off
+2026-12-03T02:54:23-08:00 SHARED_SKILLS=off source=default configured=false
+receipt:
+  GREEN_OID=2785859
+  SHARED_SKILLS_DEFAULT=off
+  SHARED_SKILLS_DEFAULT=on
+  SHARED_SKILLS_DEFAULT=off
+DONE
+EXIT=0

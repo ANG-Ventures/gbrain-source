@@ -1,0 +1,7 @@
+All migrations up to date. This covers orchestrator checkpoints only; host publication and client activation are being rechecked.
+
+=== Applying migration v0.53.0: Knowledge and shared skills belong to the same source-scoped content repository. ===
+[shared-skills] No source needs host action; no grants or bundle consent changed. Not verified here: client enrollment and native activation, and sources whose own policy keeps shared skills out. Inspect each source's next step: gbrain apply-migrations --migration 0.53.0 --dry-run --json
+[shared-skills] default (no host action owed): source_shared_skills_disabled: this source opted out of shared-skills catalog adoption (config.shared_skills=false). Its existing skill-delivery path (e.g. list_brain_skillpack/get_skill, or an external plugin install) is unaffected; no files or grants were touched. Turn adoption back on with gbrain sources shared-skills default on (docs/guides/shared-brain-skills.md#choose-which-sources-adopt-shared-skills).
+  content-checkpoints — next step: gbrain apply-migrations --migration 0.53.0 --dry-run --json
+Migration v0.53.0 mechanical checks complete; host publication or client actions remain pending.

@@ -244,3 +244,50 @@ ITEM 1  Spend-ledger hole in embed-launch.sh
   -> applied; doctor no longer warns on it; search still finds the probe. Reversible with `... default on`.
   Whether to accept the line, opt the source out (on green, before 6c), or split the source is the operator's
   ruling; nothing here sets a default.
+
+----------------------------------------------------------------------------------------------------------------------
+v3.2 delta, card t_6c89c371: the 0h ruling as step 6c. Operator ruling (on t_c36de475's 0h report): opt the default
+source OUT of shared skills on green; no ACCEPT_6C for that line, no source split. ace-media scratch
+/srv/ci/scratch/t_6c89c371, 2026-12-03 02:13 to 02:54 PT. No key, no metered call, no live write; --network none
+postgres. Evidence: evidence/6c-optout/ (r-6c-long.out, r-6c-short.out, both runs' apply-migrations logs, restore.out).
+
+6c-optout  Rehearsal: r-6c-optout.sh on a clone at schema 147 of the dump
+  Bed: the dump restored once as gbrain_base (0 pg_restore errors; 147, 50,960 pages, 1,029,117 vectors, 24 GB; 1385 s),
+  then each order on gbrain_v060 = a fresh `create database ... template gbrain_base`; GREEN_OID by preflight.sh green.
+  Every gbrain call of 6c and 14 runs with one GBRAIN_HOME (window/gh060), as G060 now mounts it.
+
+  long (the RUNBOOK order), GREEN_OID 2785859:
+    6b 147 -> 145
+    log 1  apply-migrations rc=0, 588 lines, version 344; line 245 "pages_live_origin_key deferred: ... 29
+           duplicate-origin group(s)"; lines 582/583 "[shared-skills] action_required. 1 source(s) need host action"
+           and "default: db_only_export_required ..."
+           schema-replay-check (no ACCEPT_6C) -> "6c=STOP schema replay reported:" + ONE line, the action_required one
+    refusal  receipt GREEN_OID=1 -> "DBASSERT=refused database gbrain_v060 has oid 2785859, expected 1", REFUSED,
+           rc 3; default shared_skills still unset (nothing written)
+    opt-out  shared-skills-off.sh off -> "database current_database=gbrain_v060 oid=2785859 version=344", DBASSERT=ok,
+           "Shared skills off for source default.", status configured false / preserve_files /
+           source_shared_skills_disabled, receipt SHARED_SKILLS_DEFAULT=off, "SHARED_SKILLS=off source=default
+           configured=false"
+    log 2  apply-migrations rc=0, 7 lines, version 344: "[shared-skills] No source needs host action ..." and
+           "default (no host action owed): source_shared_skills_disabled ..."
+           schema-replay-check (no ACCEPT_6C) -> 6c=ok, check rc 0
+    step 14 readbacks (G060 form, the 6c home):
+           apply-migrations --list -> "applied  0.53.0" (every migration applied; "All migrations up to date.")
+           doctor --json -> checks with code migration_host_work_pending: none
+    undo   shared-skills-off.sh on -> SHARED_SKILLS=on configured=null (key deleted); off again -> configured=false
+  Contrast, a FRESH empty home on the same green: --list shows 0.53.0 (and every host migration) "pending": the
+  ledger --list reads is GBRAIN_HOME/migrations/completed.jsonl, not the database. v3.1's G060 used a throwaway
+  /tmp/gh, so step 14's --list readback could only pass with the home 6c ran in. G060 and shared-skills-off.sh now
+  mount $W/gh060 (made at 0f). A bare `grep -c migration_host_work_pending` on doctor --json is 1 even when clean (the
+  behavior_changes disclosure names it), so the step-14 readback filters by check code; t_c36de475 A2 shows the same
+  filter catching the warning before the opt-out (minions_migration warn migration_host_work_pending).
+
+  short (the opt-out before the first apply-migrations), GREEN_OID 2780583: NOT taken.
+    shared-skills-off.sh off on the restored 145 schema: DBASSERT=ok at version 145, then the gbrain CLI itself ran
+    "Schema version 145 -> 344 (199 migration(s) pending)" at connect, inside the opt-out's output, including
+    "pages_live_origin_key deferred ..."; then the opt-out wrote (configured false), version_after 344.
+    The one apply-migrations after it: rc 0, "[shared-skills] No source needs host action", check -> 6c=ok, but
+    without the "6c: accepted: pages_live_origin_key" line: the schema replay's lines were never in 6c.log, so the
+    fail-closed check could not have seen a replay error. The order stays long.
+
+  Cleanup: see the handback (containers and scratch removed after evidence was copied).

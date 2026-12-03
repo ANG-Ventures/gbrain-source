@@ -5,8 +5,9 @@
 #   schema-replay-check.sh <log> <rc>
 # Accepted:
 #   pages_live_origin_key deferred ... duplicate-origin group(s)   v2 ruling: the origin-twins repair is step 19
-# ACCEPT_6C='<regex>' accepts more lines, ONLY by an operator decision written in the receipt before step 6 (RUNBOOK
-# 0h names the one candidate seen on a clone: "[shared-skills] action_required", v3 migrate log line 8).
+# ACCEPT_6C='<regex>' accepts more lines, ONLY by an operator decision written in the receipt before step 6. The
+# "[shared-skills] action_required" line is NOT accepted: the 0h ruling opts the default source out instead (RUNBOOK 6c,
+# shared-skills-off.sh), and the check runs on the apply-migrations log after the opt-out.
 set -euo pipefail
 log=${1:?log}; rc=${2:?rc}
 [ "$rc" = 0 ] || { echo "6c=STOP apply-migrations rc=$rc"; exit 1; }

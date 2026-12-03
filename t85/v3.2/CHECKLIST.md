@@ -9,10 +9,10 @@ PRE  0a hermes-agent #660/#661 live, gateways restarted         -> merge-base 1a
                                                                     at today; OLD amd64 images still on nas               [ ]
      0d disk / shm                                               -> >= 90 GB free; ShmSize 8407482368                      [ ]
      0e CAP=100 is embed-launch.sh's default; nobody types a cap  -> (nothing to run)                                      [ ]
-     0f cp -r t85/v3.2 $V32                                      -> ls $V32/cutover.sh                                     [ ]
+     0f cp -r t85/v3.2 $V32; mkdir+chmod 777 $W/gh060 (G060 home) -> ls $V32/cutover.sh $W/gh060                         [ ]
      0g preflight.sh record <M> <P>                              -> OLD_SHA OLD_REV M P NAS_OLD_SHA BLUE_OID ARMED_PRE
                                                                     VCRON_x2 QUEUE_SINCE in W/state.env                   [ ]
-     0h decide 6c's extra accepted lines ([shared-skills] action_required): accept or not -> written down                  [ ]
+     0h ruled: default source opted OUT of shared skills on green at 6c (undo: shared-skills-off.sh on) -> nothing to run  [ ]
 WIN  1  preflight.sh freeze; hermes cron pause 70c54de14efe dd1e1edb0001
                                                                  -> FREEZE=held Studio AND nas; swap status open=- both;
                                                                     preflight.sh state: both crons paused                  [ ]
@@ -22,7 +22,8 @@ WIN  1  preflight.sh freeze; hermes cron pause 70c54de14efe dd1e1edb0001
      5  createdb gbrain_v060; pg_restore -O -x; preflight.sh green -> 0 errors; 147|blue count|gbrain; fp = BLUE_FP; GREEN_OID
         NOTHING ELSE LARGE ON gbrain-pg UNTIL 8 ENDS (docker stats between steps)                                        [ ]
      6a fence_off green  6b 147->145  6c apply-migrations | tee 6c.log; schema-replay-check.sh 6c.log <rc>
-                                                                 -> 0|48|22|f; 145; 6c=ok (+ accepted origin line); 344    [ ]
+        -> 0|48|22|f; 145; STOP with ONLY the [shared-skills] action_required line; then shared-skills-off.sh off
+        -> DBASSERT=ok, SHARED_SKILLS=off configured=false; apply-migrations | tee 6c-2.log; check 6c-2.log -> 6c=ok; 344  [ ]
      6d drop HNSW 6e drain 6f census 6g stale dry-run              -> index 0; 0 failed 0 remaining; vectors 0; would_embed  [ ]
      7  embed-launch.sh start; docker logs -f gbrain-t155-embed; embed-launch.sh wait (resume = start again)
                                                                  -> PREFLIGHT=ok (gbrain_v060 + GREEN_OID + 344 +
@@ -36,7 +37,8 @@ CUT  11 cutover.sh --through 11                                  -> server stopp
                                                                     closed; 344; STACK at P                                 [ ]
      13 cutover.sh --through 13                                  -> up: M, green OID, 344; pg StartedAt same; STATUS=ok;
                                                                     ARMED absent                                            [ ]
-     14 acceptance (rail, prefetch, grounding, digest dry, probes); then cutover.sh --accepted. FAIL -> rollback.sh        [ ]
+     14 acceptance (rail, prefetch, grounding, digest dry, probes) + G060 DB=gbrain: apply-migrations --list -> applied
+        0.53.0; doctor --json -> host_work_checks [] (by code); then cutover.sh --accepted. FAIL -> rollback.sh        [ ]
      15 cutover.sh --through 15                                  -> nas canonical at P; REPIN=ok; replayed past RENAME_LSN;
                                                                     same db OIDs both; nas images M; FRESH ELIGIBLE=yes;
                                                                     slot active reserved                                    [ ]

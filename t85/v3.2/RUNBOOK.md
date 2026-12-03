@@ -46,8 +46,10 @@ Names used below
   NAS   = nas-fleet. Canonical checkout ~/gbrain-standby (stack dir ~/gbrain-standby/deploy/stack). Build checkout
           ~/gbrain-standby-next at P, with a branch t85-pin = P (the canonical fetches P from it at step 15).
   PG()  { docker exec -i gbrain-pg psql -X -At -v ON_ERROR_STOP=1 -U gbrain "$@"; }      (local socket: trust on live)
-  G060()  # NEW build, one-off, on the stack network, as gbrain, NO embedding key (unchanged from v3.1):
-    docker run --rm -i --network gbrain_default --entrypoint sh -e GBRAIN_HOME=/tmp/gh -e DB="${DB:?}" \
+  G060()  # NEW build, one-off, on the stack network, as gbrain, NO embedding key. GBRAIN_HOME is $W/gh060 (made at 0f),
+          # the same dir every G060 call and shared-skills-off.sh mount: gbrain keeps its upgrade-migration ledger there,
+          # which step 14's `apply-migrations --list` reads (a fresh home lists 0.53.0 pending: RESULT 6c-optout).
+    docker run --rm -i --network gbrain_default --entrypoint sh -e GBRAIN_HOME=/tmp/gh -v "$W/gh060:/tmp/gh" -e DB="${DB:?}" \
       -v "$STACK/secrets/pg-password:/run/secrets/pg-password:ro" -v "$V32:/v32:ro" "gbrain-server:${M:0:12}-arm64" -c \
       'P=$(bun -e "process.stdout.write(encodeURIComponent(require(\"fs\").readFileSync(\"/run/secrets/pg-password\",\"utf8\").trim()))\");
        unset DATABASE_URL; export GBRAIN_DATABASE_URL="postgresql://gbrain:$P@postgres:5432/$DB?sslmode=disable"; exec bun "$@"' _ "$@"
@@ -76,16 +78,15 @@ PRE-WINDOW (nothing user-visible)
     d. Disk and shm (as v3.1).
     e. The authorization: CAP=100, the owner's single $100 (Discord 1577959777290555423) for ALL embed runs together.
        It lives in embed-launch.sh (CAP default 100). Nobody passes --max-usd by hand.
-    f. cp -r <this branch>/t85/v3.2 $V32.
+    f. cp -r <this branch>/t85/v3.2 $V32; mkdir -p $W/gh060 && chmod 777 $W/gh060   (G060's GBRAIN_HOME)
     g. Receipts: bash $V32/preflight.sh record <M> <P>
        READBACK (printed and in W/state.env): OLD_SHA, OLD_REV = OLD, M, P (refused unless P's two tomls pin M),
        NAS_OLD_SHA, nas-fleet t85-pin = P (refused otherwise), BLUE_OID, ARMED_PRE (armed today), VCRON_70c54de14efe
        and VCRON_dd1e1edb0001 (scheduled or paused: rollback restores exactly these), QUEUE_SINCE (the cron's
        last-nightly stamp: step 18 reconciles every file newer than it).
     h. Step 6c's accepted lines (schema-replay-check.sh): only "pages_live_origin_key deferred ... duplicate-origin
-       group(s)". The v3 clone's log also had "[shared-skills] action_required ... no grants or bundle consent
-       changed": decide BEFORE booking whether it is accepted; if yes, write ACCEPT_6C='\[shared-skills\]
-       action_required' in the receipt line of 6c. Undecided = 6c stops on it.
+       group(s)". Shared skills, ruled (operator, card t_6c89c371): the default source is opted OUT on green at 6c
+       (shared-skills-off.sh off; we do not use shared skills); undo: bash $V32/shared-skills-off.sh on.
 
 THE WINDOW (booked 6.5 h)
  1. No swap, on either host, for the whole window: bash $V32/preflight.sh freeze
@@ -104,12 +105,24 @@ THE WINDOW (booked 6.5 h)
     FROM HERE TO THE END OF STEP 8 NOTHING ELSE LARGE RUNS ON gbrain-pg: no probe, no ad-hoc dump or restore, no index
     build or scan of another database, no `gbrain` CLI against blue. The read's concurrent probe OOM-killed the scratch
     postgres (2 CPU, 14 GiB). Watch `docker stats --no-stream gbrain-pg` between steps; memory near the limit: wait.
- 6. Build green (as v3.1), with 6c fail-closed:
+ 6. Build green (as v3.1), with 6c fail-closed and the 0h ruling (the default source opted OUT of shared skills):
     6c. DB=gbrain_v060 G060 /app/src/cli.ts apply-migrations --yes --mode off --no-autopilot-install 2>&1 | tee $W/6c.log;
-        echo "rc=${PIPESTATUS[0]}"
-        bash $V32/schema-replay-check.sh $W/6c.log <rc>   (with ACCEPT_6C=... only if 0h decided so)
-        READBACK: "6c=ok" (and "6c: accepted: pages_live_origin_key deferred ... 29 duplicate-origin group(s)");
-        version 344. 6c=STOP: the window stops before any embed; R1 is trivial here (green is a copy nobody serves:
+        echo "rc=${PIPESTATUS[0]}"      (log 1: the schema replay 145 -> 344)
+        bash $V32/schema-replay-check.sh $W/6c.log <rc of log 1>     (no ACCEPT_6C)
+          -> "6c=STOP schema replay reported:" with exactly ONE line, "[shared-skills] action_required. 1 source(s)
+             need host action ..." (the line the opt-out answers). Any other line, or rc != 0: STOP for real.
+        bash $V32/shared-skills-off.sh off
+          asserts current_database() = gbrain_v060 AND its OID = GREEN_OID first (as embed-preflight), then
+          `gbrain sources shared-skills default off` (one write: sources.config.shared_skills=false on green), reads back
+          -> "DBASSERT=ok", "SHARED_SKILLS=off source=default configured=false", receipt SHARED_SKILLS_DEFAULT=off
+        DB=gbrain_v060 G060 /app/src/cli.ts apply-migrations --yes --mode off --no-autopilot-install 2>&1 | tee $W/6c-2.log;
+        echo "rc=${PIPESTATUS[0]}"      (log 2: "[shared-skills] No source needs host action")
+        bash $V32/schema-replay-check.sh $W/6c-2.log <rc of log 2>   (no ACCEPT_6C)
+        READBACK: log 2 -> "6c=ok"; version 344.
+        Not shorter: the opt-out cannot go before the first apply-migrations. On the 145 schema the gbrain CLI replays
+        145 -> 344 itself at connect, so the replay's lines land in the opt-out's output, not in 6c.log, and the
+        check never reads them (rehearsed: RESULT 6c-optout).
+        6c=STOP: the window stops before any embed; R1 is trivial here (green is a copy nobody serves:
         drop it, unfence blue as R1 step 4, re-arm, resume crons, release the freeze).
     6a, 6b, 6d-6g: as v3.1.
  7. Full re-embed (METERED; the owner's single $100):
@@ -157,7 +170,14 @@ CUTOVER (state-aware; every command can be re-run after an interruption, it read
     up_guarded: refuses unless gbrain is green's OID at 344 and STACK pins M; starts every service but postgres with
     --no-deps; refuses if gbrain-pg's StartedAt moved; gbrainctl status STATUS=ok (server and cron revision = M);
     ARMED still absent.
-14. Acceptance on live green, still fenced (as v3.1: rail, prefetch, grounding, digest dry, probes). Any failure: R1.
+14. Acceptance on live green, still fenced (as v3.1: rail, prefetch, grounding, digest dry, probes), plus two readbacks
+    (G060, home $W/gh060, DB=gbrain):
+      DB=gbrain G060 /app/src/cli.ts apply-migrations --list         -> "applied  0.53.0" (not applied_pending_host_work)
+      DB=gbrain G060 /app/src/cli.ts doctor --json | python3 -c 'import json,sys; t=sys.stdin.read(); d=json.loads(t[t.find("{"):]);
+        print("host_work_checks", [c["name"] for c in d["checks"] if (c.get("details") or {}).get("code")=="migration_host_work_pending"])'
+                                                                 -> host_work_checks []   (by check code: a bare grep also
+                                                                    hits the behavior_changes disclosure text)
+    Any failure: R1.
     All pass: bash $V32/cutover.sh --accepted   (receipt STEP14=ok; --through 15 refuses without it)
 15. bash $V32/cutover.sh --through 15
     On nas-fleet, in the CANONICAL checkout: fetch t85-pin from the build checkout, assert it is P, checkout --detach P;
@@ -204,7 +224,8 @@ ROLLBACK (any time before step 16; from any of the points after 11, 12, 13, 14, 
   After step 16: no rollback. Fix forward on green. Blue is reference only.
 
 Files in t85/v3.2
-  Operator scripts: preflight.sh, embed-launch.sh (+ embed-preflight.ts), cutover.sh, rollback.sh, nightly-first.sh
+  Operator scripts: preflight.sh, embed-launch.sh (+ embed-preflight.ts), shared-skills-off.sh (+ db-assert.ts),
+  cutover.sh, rollback.sh, nightly-first.sh
   (+ nightly-reconcile.py), schema-replay-check.sh, swap-freeze.py, w-lib.sh (sourced by all), 50-fence.sql,
   74-fence-drop.sql, 73-schema-cleanup.sql and the v3.1 step-6/8/9 forms (30-green.sh, 31-green-index.sh, 41-, 70-72).
   Rehearsal only (ace-media): r-*.sh, sim/gbrainctl, lib.sh, 00-02, 51/59/61-64, 52-embed-endpoint.ts (the mock).

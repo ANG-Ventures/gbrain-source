@@ -1,0 +1,154 @@
+[gbrain notice release_channel] This install now follows the stable channel: weekly releases promoted after testing. To get every release instead, run: gbrain config set self_upgrade.channel alpha
+
+=== Applying migration v0.11.0: GBrain Minions — durable background agents ===
+[AGENT]
+why: [behavior_changes] gbrain v0.60.68.0 through v0.60.785.0 (399 releases) changed 1432 behaviors on this brain. All stay on; this is a one-time disclosure, not a request for consent. v0.60.68.0: (1) On a managed brain, autopilot's lint phase now writes its repairs instead of only reporting them; `gbrain config set cycle.lint_fix false` turns that off. (2) Transcript re-ingest now splits transcripts into smaller parts (45,000-byte target, previously 300,000 bytes): about 6.75x as many part pages and about 9% more embedding tokens (measured on a 1 MB session), and each re-ingested transcript re-embeds once. (3) The mention linker rebuilds its gazetteer resume state once, so the first mention-extraction run after upgrading rescans pages. v0.60.74.0: (4) A shell job's leftover processes (`cmd &` with no `wait`) are now terminated when the job ends; start long-lived processes under a service manager or detach them with `setsid`. (5) On Postgres autopilot, a brain whose schema pack declares e…
+actor: user
+next: tell_user_to_run: gbrain trust claim-sources --brain host
+[SHOW USER]
+Your older notes were saved before gbrain tracked where memory comes from, so they read as "unverified origin" and agents connected over MCP see them quoted as source material. Claiming a source tells gbrain those files are your own notes: they become "your notes", except pages that say they were captured, clipped, imported or written by an agent, which keep their lower trust. Connector sources (Gmail, Calendar, GitHub) cannot be claimed. To claim, run `gbrain trust claim-sources` in a terminal on the brain host; it shows each source and asks you to type its id.
+[/SHOW USER]
+[/AGENT]
+Minion worker stopped.
+SMOKE PASS — Minions healthy in 0.12s (engine: postgres)
+Migration v0.11.0 complete.
+
+=== Applying migration v0.12.0: Knowledge Graph wires itself — every page write extracts typed links automatically ===
+
+=== v0.12.0 — Knowledge Graph auto-wire ===
+
+[AGENT]
+why: [migrations_pending] 18 upgrade migration(s) have not finished on this brain yet (0.12.0, 0.12.2, 0.13.0, 0.13.1, 0.14.0, 0.16.0, 0.18.0, 0.18.1, 0.21.0, 0.22.4, 0.28.0, 0.29.1, 0.31.0, 0.32.2, 0.43.0, 0.46.3, 0.53.0, 0.60.31); the command ran, and gbrain apply-migrations --yes --no-autopilot-install finishes the upgrade.
+actor: agent
+next: run: gbrain apply-migrations --yes --no-autopilot-install
+[/AGENT]
+
+  Brain wire-up:
+    Pages:    50960
+    Links:    13389
+    Timeline: 21
+  Graph layer wired up.
+Migration v0.12.0 complete.
+
+=== Applying migration v0.12.2: Postgres frontmatter queries now work — JSONB double-encode bug fixed and existing rows auto-repaired ===
+
+=== v0.12.2 — JSONB double-encode repair ===
+
+[repair_jsonb.run] start
+[repair_jsonb.run] repair_jsonb.pages.frontmatter
+[repair_jsonb.run] repair_jsonb.raw_data.data
+[repair_jsonb.run] repair_jsonb.ingest_log.pages_updated
+[repair_jsonb.run] repair_jsonb.files.metadata
+[repair_jsonb.run] repair_jsonb.page_versions.frontmatter
+[repair_jsonb.run] repair_jsonb.subagent_messages.content_blocks
+[repair_jsonb.run] repair_jsonb.subagent_tool_executions.input
+[repair_jsonb.run] repair_jsonb.subagent_tool_executions.output
+[repair_jsonb.run] 8/8 (100%) subagent_tool_executions.output=0
+[repair_jsonb.run] 8/8 (100%) done
+Migration v0.12.2 complete.
+
+=== Applying migration v0.13.0: Frontmatter becomes a graph — company, investors, attendees now create typed edges automatically ===
+
+=== v0.13.0 — Frontmatter relationship indexing ===
+
+[AGENT]
+why: [migrations_pending] 16 upgrade migration(s) have not finished on this brain yet (0.13.0, 0.13.1, 0.14.0, 0.16.0, 0.18.0, 0.18.1, 0.21.0, 0.22.4, 0.28.0, 0.29.1, 0.31.0, 0.32.2, 0.43.0, 0.46.3, 0.53.0, 0.60.31); the command ran, and gbrain apply-migrations --yes --no-autopilot-install finishes the upgrade.
+actor: agent
+next: run: gbrain apply-migrations --yes --no-autopilot-install
+[/AGENT]
+Migration v0.13.0 complete.
+
+=== Applying migration v0.13.1: BrainWriter integrity validators (no page is rewritten on upgrade). ===
+Migration v0.13.1 complete.
+
+=== Applying migration v0.14.0: Shell jobs + autopilot cooperative handler + max_stalled default bump. ===
+Migration v0.14.0 complete.
+
+=== Applying migration v0.16.0: Durable LLM agents land in the brain — survive crashes, sleeps, and worker restarts. ===
+
+=== v0.16.0 — Subagent runtime schema ===
+
+Migration v0.16.0 complete.
+
+=== Applying migration v0.18.0: Multi-source brains: one database, many knowledge repos. Federation flag keeps them from polluting each other. ===
+
+=== v0.18.0 — Multi-source brains ===
+
+Migration v0.18.0 complete.
+
+=== Applying migration v0.18.1: Row Level Security hardened on all public tables + escape hatch. ===
+Migration v0.18.1 complete.
+
+=== Applying migration v0.21.0: Code Cathedral II — chunk-grain FTS, qualified symbols, structural edges, 165-language lazy-load ===
+
+=== v0.21.0 — Code Cathedral II ===
+
+
+=== v0.21.0 Cathedral II — code reindex options ===
+
+Schema migrated. CHUNKER_VERSION bumped 3 → 4 (folds into content_hash).
+
+Two ways to roll the new chunker over existing code pages:
+
+  1. AUTOMATIC (recommended): next `gbrain sync` detects the version
+     mismatch via sources.chunker_version and forces a full re-walk.
+     No action needed.
+
+  2. IMMEDIATE: `gbrain reindex-code --dry-run` to preview cost, then
+     `gbrain reindex-code --yes` to reindex every code page now.
+
+Either way, the new chunker ships: qualified symbol identity, chunk-grain
+FTS with doc_comment Weight A, parent scope capture (Layer 6 pending),
+and structural edge resolution (Layer 5 pending).
+
+Migration v0.21.0 complete.
+
+=== Applying migration v0.22.4: Frontmatter-guard ships — broken brain pages can't hide ===
+
+=== v0.22.4 — frontmatter-guard adoption ===
+
+Migration v0.22.4 complete.
+
+=== Applying migration v0.28.0: Takes ship — your brain finally captures what you BELIEVE, not just what's true ===
+
+=== v0.28.0 — Takes + Think + Unified Model Config ===
+
+Migration v0.28.0 complete.
+
+=== Applying migration v0.29.1: Recency + salience as two opt-in axes — agent in charge of when to use each ===
+
+=== v0.29.1 — backfill effective_date for existing pages ===
+
+  [backfill] batch 10 | last_id=10016 | examined=10000 | updated_so_far=28
+  [backfill] batch 20 | last_id=20056 | examined=20000 | updated_so_far=28
+  [backfill] batch 30 | last_id=30754 | examined=30000 | updated_so_far=2175
+  [backfill] batch 40 | last_id=49179 | examined=40000 | updated_so_far=5925
+  [backfill] batch 50 | last_id=84030 | examined=50000 | updated_so_far=5930
+Migration v0.29.1 complete.
+
+=== Applying migration v0.31.0: Hot memory ships — your brain remembers what you said today, across sessions ===
+
+=== v0.31.0 — Hot Memory: Cross-Session Facts ===
+
+Migration v0.31.0 complete.
+
+=== Applying migration v0.32.2: Facts join the system-of-record — your hot memory now lives in markdown, indexed by the DB ===
+
+=== v0.32.2 — facts join the system-of-record invariant ===
+
+Migration v0.32.2 complete.
+
+=== Applying migration v0.43.0: Five memory verbs — recall, remember, entity, synthesize, forget — are now the agent-facing memory protocol (MEMORY_VERBS v1). ===
+Migration v0.43.0 complete.
+
+=== Applying migration v0.46.3: Embedding provider migration is available with an explicit cost preview. ===
+Migration v0.46.3 complete.
+
+=== Applying migration v0.53.0: Knowledge and shared skills belong to the same source-scoped content repository. ===
+[shared-skills] No source needs host action; no grants or bundle consent changed. Not verified here: client enrollment and native activation, and sources whose own policy keeps shared skills out. Inspect each source's next step: gbrain apply-migrations --migration 0.53.0 --dry-run --json
+[shared-skills] default (no host action owed): source_shared_skills_disabled: this source opted out of shared-skills catalog adoption (config.shared_skills=false). Its existing skill-delivery path (e.g. list_brain_skillpack/get_skill, or an external plugin install) is unaffected; no files or grants were touched. Turn adoption back on with gbrain sources shared-skills default on (docs/guides/shared-brain-skills.md#choose-which-sources-adopt-shared-skills).
+  content-checkpoints — next step: gbrain apply-migrations --migration 0.53.0 --dry-run --json
+Migration v0.53.0 mechanical checks complete; host publication or client actions remain pending.
+
+=== Applying migration v0.60.31: Stored private keys no longer reach search chunks or delivered evidence, and Google connector files are written private. ===
+Migration v0.60.31 complete.
