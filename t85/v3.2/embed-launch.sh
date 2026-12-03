@@ -169,6 +169,8 @@ start)
     -v "$PW_FILE:/run/secrets/pg-password:ro" -v "$CFG_FILE:/run/secrets/config.json:ro" -v "$V32:/v32:ro" \
     -v "$RD/audit:/audit" -v "$RD/out:/out" "$EMBED_IMAGE" \
     -c "$INNER_PRE >/out/preflight.out; $KEYSH; exec bun /app/src/cli.ts embed --stale --catch-up --max-usd $LEFT --json >/out/result.json")
+  # rehearsal only: the launcher dies right after the container started (r-embed-ledger-hole.sh)
+  if [ "${T85_REHEARSAL:-0}" = 1 ] && [ "${T85_DIE_AFTER_RUN:-0}" = 1 ]; then kill -KILL $$; fi
   python3 -c 'import json,sys; json.dump({"run_id":sys.argv[1],"container_id":sys.argv[2],"max_usd":float(sys.argv[3]),"cap_usd":float(sys.argv[4]),"charged_before":float(sys.argv[5]),"db":sys.argv[6],"oid":sys.argv[7],"endpoint":sys.argv[8],"image":sys.argv[9]}, open(sys.argv[10],"w"), indent=1)' \
     "$RUN" "$CID" "$LEFT" "$CAP" "$T" "$EMBED_DB" "$GREEN" "$EXPECT_ENDPOINT" "$EMBED_IMAGE" "$RD/meta.json"
   echo "EMBED=started run=$RUN container=${CID:0:12} max_usd=$LEFT  (watch: docker logs -f $NAME; stop: docker stop $NAME; then: $0 wait)"
