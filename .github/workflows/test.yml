@@ -777,6 +777,10 @@ jobs:
           SHARD: ${{ matrix.shard }}/4
           COVERAGE_DIR: ${{ runner.temp }}/coverage
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          # Fork: the runner has no per-file budget, so the whole lane gets 450 s
+          # (default 300): access-member-personal-sources takes 159-267 s and was
+          # killed at 300 s on ubuntu-latest; upstream runs this job on 4 cores.
+          GBRAIN_SERIAL_FILE_TIMEOUT: '450'
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
