@@ -11,9 +11,11 @@
 #
 # bun is pinned to 1.4.4 (gbrain v0.60 needs >= 1.4.4: package.json engines; upstream CI runs 1.4.4; was 1.3.10, the
 # version the launchd serve ran, until the t_85e7b5f0 parity merge), by
-# multi-arch index digest. Dependencies come from bun.lock with --frozen-lockfile. --ignore-scripts skips
-# scripts/postinstall.ts, which would try `gbrain apply-migrations` against whatever DB it could find at build
-# time; migrations are an operator step, not an image build side effect.
+# multi-arch index digest. Dependencies come from bun.lock with --frozen-lockfile. v0.60 ships no postinstall
+# (behavior-changes.d/install_no_postinstall_gst2732.md: the v0.48 one ran `gbrain apply-migrations`), so the install
+# needs only the three manifest files; --ignore-scripts still keeps dependency lifecycle scripts out of the build.
+# Migrations stay an operator step. The writer-lock addon (native/locks/prebuilds/linux-{x64,arm64}-glibc.node) and
+# the patched Postgres driver (vendor/postgres, the `#postgres` import) are checked in and arrive with `COPY . .`.
 ARG BUN_IMAGE=oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e
 FROM ${BUN_IMAGE}
 ARG GBRAIN_REVISION=unknown
@@ -40,7 +42,6 @@ RUN if u="$(getent passwd "${GBRAIN_UID}" | cut -d: -f1)" && [ -n "$u" ]; then u
 
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
-COPY scripts/postinstall.ts scripts/postinstall.ts
 RUN bun install --frozen-lockfile --ignore-scripts
 COPY . .
 COPY deploy/stack/server/entrypoint.sh /usr/local/bin/gbrain-entrypoint
