@@ -133,8 +133,114 @@ sizing study; moving the origin-twins repair. The window is booked at 6.5 h.
 Open before booking
   - Step 0b lines absent on the Studio (read above): blocks the window.
   - M and P do not exist yet (PR #20 open); the rehearsal used a stand-in M and a synthetic P.
-  - 0h: rule on the "[shared-skills] action_required" line.
+  - 0h: rule on the "[shared-skills] action_required" line. The facts for the ruling are in section 0h below
+    (card t_c36de475). No ACCEPT_6C default was added.
 
 Cleanup (evidence/cleanup.out, r-cleanup.sh): ace-media containers_left 0, freeze_holders_left 0, scratch dir
 /srv/ci/scratch/t_d6ce2b68 absent; the pre-upgrade dump untouched: 9086039174 bytes, mtime 1796229116 (as the read
 left it). No live deviations.
+
+
+================================================================================================================
+v3.2 delta, card t_c36de475 (operator delta read at 9b4f131d). ace-media scratch /srv/ci/scratch/t_c36de475,
+2026-12-03 01:45 to 02:07 PT. Mock embedder only, 0 metered calls, no live write. Evidence: evidence/c36/.
+
+ITEM 1  Spend-ledger hole in embed-launch.sh
+  The hole: `start` ran `docker run -d` and wrote meta.json after it; settle_all skipped a run dir with no meta.json.
+  A launcher that died between those two lines left a run that spent but was never charged, and the next `start`
+  handed out the full remainder again.
+  Changed (embed-launch.sh):
+    - meta.json is written BEFORE the container starts (container_name = NAME, container_id ""), atomically
+      (tmp + rename); the id is filled in after `docker run`. The container carries the label t85.embed.run=<run>.
+    - settle_one charges any run dir with meta.json OR an audit directory. With no container id recorded it finds
+      the container by its run label; with no container at all (removed by hand, or never started) it charges from
+      the audit alone (exit "gone"). A run dir with neither meta.json nor an audit dir, or an unreadable meta.json,
+      returns 4.
+    - settle_all walks EVERY run dir (nothing is skipped). `start` refuses on rc 2 (a run still in progress) and on
+      any other settle failure ("settle could not account for every run dir: nothing started").
+    - Test hook, rehearsal only: T85_REHEARSAL=1 T85_DIE_AFTER_RUN=1 makes the launcher SIGKILL itself right after
+      `docker run` returns (before the id write; in the old code, before the meta write).
+  Test: r-embed-ledger-hole.sh (fixture green of 40 synthetic pages, loopback mock, CAP 0.06)
+    L1  launcher killed after the container start; the run finishes and bills the mock; then `start`
+    L2  run dir with an audit directory and no meta.json -> charged from the audit
+    L3  run dir with neither -> `start` refuses, nothing started
+  Failing first (evidence/c36/hole-before.out, the old launcher + the hook only, commit c6f5299a):
+    L1 "meta.json ABSENT"; the killed run billed $0.01666821 (40 mock calls); the next start got --max-usd 0.060000:
+       "FAIL L1 killed run charged $0.00000000 (mock billed $0.01666821); --max-usd 0.060000 (want ... 0.043332)"
+    L2 FAIL (charged 0, --max-usd 0.060000), L3 FAIL (start rc 0, a container started). RESULT FAIL.
+  With the fix (evidence/c36/hole-after.out):
+    L1 "SETTLED {"charged_usd": 0.01666821, "container_id": "85320db65687", "exit": "0", ...}" found by label;
+       "PASS L1 killed run charged $0.01666821 >= mock billed $0.01666821; --max-usd 0.043332 = CAP - charged"
+    L2 "PASS L2 audit-only run charged $0.005 (record 0.003 + open reservation 0.002); --max-usd 0.055000"
+    L3 "settle: cannot account for run dir 20990101T000001Z (no meta.json, no audit directory)" ->
+       "REFUSED: settle could not account for every run dir (see above): nothing started"; "PASS L3 start refused
+       (rc 3), nothing started". RESULT PASS.
+  revert-fails: yes -- r-embed-ledger-hole.sh L1/L2/L3 failed with the fix reverted (hole-before.out, c6f5299a).
+  Regression: r-embed-tests.sh re-run on the fixed launcher (evidence/c36/r-embed-tests.out, fresh 60-page fixture):
+    T0..T3d refusals unchanged, 0 mock calls; T4 stop/resume ledger $0.040445 <= 0.06 (mock billed $0.02917);
+    T5 cap mid-run: ledger $0.02559 <= 0.027, then "authorization exhausted ... ask the owner". T5c (the bare CLI
+    control, not the launcher) billed $0.02500 under 0.027 on this fixture, unlike the earlier run; it tests v3.1's
+    recipe, not this launcher.
+  bash 3.2: `/bin/bash -n` on the Studio (GNU bash 3.2.57) -> syntax ok. Ran under bash 5 on ace-media.
+
+0h  The fact for the shared-skills ruling ("[shared-skills] action_required" in 6c)
+  Bed: the pre-upgrade dump restored as gbrain_0h in an isolated pg16 (647 s, 0 errors, schema 147, 50,960 pages,
+  1,029,117 vectors), version 147 -> 145, v0.60 (1e104270, installed 0.60.785.0) apply-migrations --yes --mode off
+  --no-autopilot-install: rc 0 in 336 s, schema 344 (the v3 clone's state; no fence, no drain, no embed). The same
+  two lines as the v3 log (evidence/c36/r-0h-clone.out):
+    [shared-skills] action_required. 1 source(s) need host action; no grants or bundle consent changed. ...
+    [shared-skills] default: db_only_export_required: preview gbrain apply-migrations --migration 0.53.0
+      --export-db-only --content-root <new-root> --export-source default --dry-run --json; approve quiescence and
+      backup choice before exporting. Memory stays available.
+  `gbrain apply-migrations --migration 0.53.0 --dry-run --json`: rc 0 (evidence/c36/0530-dryrun.json).
+
+  Which source: `default`, the brain's only source (50,960 live pages). Its stage `inventory` is action_required with
+  root null: sources.local_path is NULL and there is no sync.repo_path config row, so the migration has no canonical
+  directory for it (migration.ts: no root and policy mode `content` -> db_only_export_required). This is the dump's
+  database state, not an ace-media path artefact: the check reads the DB, not the filesystem. publication:
+  consent_required. --list shows 0.53.0 as applied_pending_host_work; doctor warns minions_migration
+  (migration_host_work_pending).
+
+  What the action is: a database-only export. `--export-db-only --content-root <absent dir> --export-source default`
+  writes every active page of the source as Markdown into a NEW directory, then BINDS the source to it (a managed-
+  source claim: the directory becomes the source's canonical root), turns on shared-skill persistence if it is off
+  (persistence_brain.skill_bundles_enabled is false on this brain) and adds gbrain's packaged shared skills to it. It
+  needs --confirm-quiesced (all writers stopped, no cycle lock or open persistence request) and --backup-confirmed or
+  --acknowledge-no-backup. The database is retained ("database_retained": true).
+  It CANNOT run on this brain as it stands: the preview refuses (evidence/c36/export-preview2.json, rc 1):
+    "The v0.53.0 preview could not be computed: This migration is bounded to 5,000 active pages per source; split
+     or use a reviewed bulk export."  (migration-export.ts:84, `pages.length > 5000`; error code export_limit)
+  default has 50,960 active pages. So the named host action has no runnable form here short of splitting the source.
+
+  If it is never done (measured on the 344 clone with the host work open; evidence/c36/r-0h-effects*.out):
+    - search: works. A page imported after the migration was found (`search zzt85probe2` -> 1 row). The host-work
+      state is read only by apply-migrations, doctor and the opt-out command (migration-host-work.ts consumers:
+      apply-migrations.ts, doctor/checks/local-runtime.ts, migrations/opt-out.ts); no search, import or sync path reads
+      it. (Two common-word keyword searches returned 0 rows on this clone while their tsvector matches are 3,123 and
+      3,931 pages. gbrain labels that result "degraded: embed_unavailable, keyword_zero, projection_pending": no key in
+      the rehearsal, and the clone skipped 6e's projection drain. After the opt-out below it is the same, 0 rows with
+      the same three labels (evidence/c36/search-after-optout.out), so it is not 0.53.0.)
+    - import: works. `import <root> --no-embed` (what the nightly runs per root) into source default: rc 0, pages
+      50,960 -> 50,963, 3 chunks.
+    - nightly sync: it is that import per root, so it runs. Not run here: gbrainjob itself (no cron image on
+      ace-media), as in v3.2.
+    - what does change: doctor stays at "warnings" (minions_migration warn, code migration_host_work_pending) until
+      the work is done or the source opts out; `apply-migrations --list` shows applied_pending_host_work instead of
+      applied; every apply-migrations / post-upgrade run prints the two lines again, so 6c and every later upgrade's
+      schema-replay-check stops on them unless accepted; per the v0.60.754.0 notice, `gbrain serve` names it once at
+      startup (not run here), and ordinary commands print nothing about it (same notice; not measured here).
+  Does doing it write outside the database: yes. The export writes the Markdown of every page (private pages too)
+  into the new --content-root directory and a sibling staging directory (mode 0700), refuses a destination inside a
+  Git worktree, takes a lock file under GBRAIN_HOME/persistence/locks, binds the source to that directory (from then
+  on it is the source's canonical files) and adds the packaged shared skills there. Only its --dry-run writes
+  nothing (the shared_skills/sync config checksum was unchanged across the preview).
+
+  The other way the code itself names (doctor's message, migration-host-work.ts): opt the source out. Probed on the
+  CLONE only (r-0h-effects2.sh D): `gbrain sources shared-skills default off` -> "Shared skills off for source
+  default." It is ONE database write (UPDATE sources SET config = config || {"shared_skills": false}; the config
+  table checksum was unchanged, the sources row changed; source-opt-out.ts writes no file). Then `apply-migrations
+  --yes`: rc 0, "[shared-skills] No source needs host action ... default (no host action owed):
+  source_shared_skills_disabled ..."; schema-replay-check.sh on that log WITHOUT ACCEPT_6C -> 6c=ok; --list 0.53.0
+  -> applied; doctor no longer warns on it; search still finds the probe. Reversible with `... default on`.
+  Whether to accept the line, opt the source out (on green, before 6c), or split the source is the operator's
+  ruling; nothing here sets a default.

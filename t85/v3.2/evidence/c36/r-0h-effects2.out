@@ -1,0 +1,54 @@
+
+2026-12-03T02:05:22-08:00 ===== A1 --list --json (home /srv/ci/scratch/t_c36de475/gh)
+rc=0
+0.53.0: ['applied_pending_host_work'] | needs_action 0 | plan non-empty: {'applied': ['0.11.0', '0.12.0', '0.12.2', '0.13.0', '0.13.1', '0.14.0', '0.16.0', '0.18.0', '0.18.1', '0.21.0', '0.22.4', '0.28.0', '0.29.1', '0.31.0', '0.32.2', '0.43.0', '0.46.3', '0.53.0', '0.60.31'], 'applied_pending_host_work': ['0.53.0']}
+
+2026-12-03T02:05:23-08:00 ===== A2 doctor --json: checks that name 0.53.0 / host work / shared skills migration
+rc=0
+minions_migration warn migration_host_work_pending | Migration(s) 0.53.0 applied_pending_host_work: the checkpoint is recorded, but host publication or source setup is not done. Inspect each source's next step: gbrain apply-migrations --migration 0.53.0 --dry-run --json (a read-only preview: it records nothing, so it never clears this warning). An installation that has not enrolled is not host work. A source that should not take shared skills (for example on a headless
+behavior_changes ok None | gbrain v0.60.68.0 through v0.60.785.0 (399 releases) changed 1432 behaviors on this brain. All stay on; this is a one-time disclosure, not a request for consent. v0.60.68.0: (1) On a managed brain, autopilot's lint phase now writes its repairs instead of only reporting them; `gbrain config set cycle.lint_fix false` turns that off. (2) Transcript re-ingest now splits transcripts into smaller parts (45,000-byte target,
+overall warnings
+
+2026-12-03T02:05:50-08:00 ===== B keyword search: tsvector matches for the two words that returned 0 rows, and one control
+word 'project': pages matching search_vector 3123; chunks matching 51312; search rows 0
+word 'meeting': pages matching search_vector 3931; chunks matching 90502; search rows 0
+search 'project' rc=0 stderr lines: 17
+[gbrain] vector search unavailable (unknown_provider) — results are keyword-only. Run `gbrain doctor` to diagnose.
+Keyword matches: 0 pages (pages containing these words, not a count of these rows). List them all with: gbrain search <words> --match keyword
+[gbrain degraded: embed_unavailable, keyword_zero, projection_pending] This result is partial or degraded: never report "no notes" or "not found" from it.
+why: [search_filter_hint] The query names the page type "project"; types: ["project"] (CLI --types project) returns only project pages.
+
+2026-12-03T02:05:53-08:00 ===== C the host action's preview (export-db-only, dry-run) with this home
+rc=1
+{'status': 'preview_failed', 'code': 'migration_failed'}
+message: The v0.53.0 preview could not be computed: This migration is bounded to 5,000 active pages per source; split or use a reviewed bulk export.
+previews: [{"version": "0.53.0", "error": "This migration is bounded to 5,000 active pages per source; split or use a reviewed bulk export."}]
+
+2026-12-03T02:05:54-08:00 ===== D opt-out probe on the clone: sources shared-skills default off -> apply-migrations --yes -> dry-run, --list
+status before: {'configured': None, 'mode': 'content'}
+off rc=0 | Shared skills off for source default.
+config table changed: no; sources rows changed: yes
+  home entry: . Dec 3 02:05
+  home entry: .. Dec 3 01:55
+  home entry: .locks Dec 3 01:55
+  home entry: audit Dec 3 02:05
+  home entry: backup-status.json Dec 3 02:05
+  home entry: cache Dec 3 01:56
+  home entry: integrations Dec 3 02:05
+  home entry: migrations Dec 3 02:00
+  home entry: notices Dec 3 02:05
+  home entry: persistence Dec 3 02:05
+  home entry: preferences.json Dec 3 01:57
+  home entry: update-check.stable.json Dec 3 01:55
+apply-migrations --yes rc=0; shared-skills lines:
+4:[shared-skills] No source needs host action; no grants or bundle consent changed. Not verified here: client enrollment and native activation, and sources whose own policy keeps shared skills out. Inspect each source's next step: gbrain apply-migrations --migration 0.53.0 --dry-run --json
+5:[shared-skills] default (no host action owed): source_shared_skills_disabled: this source opted out of shared-skills catalog adoption (config.shared_skills=false). Its existing skill-delivery path (e.g. list_brain_skillpack/get_skill, or an external plugin install) is unaffected; no files or grant
+schema-replay-check on that log (no ACCEPT_6C): 6c=ok
+dry-run rc=0
+preview status: action_required
+ source default action_required [('projection', 'action_required', 'source_shared_skills_disabled: this source opted out of shared-skills catalog adoption (co')]
+plan applied_pending_host_work: []
+--list 0.53.0: ['applied']
+doctor 0.53.0 checks after opt-out: ['behavior_changes:ok']
+search probe still found: rows 1
+DONE

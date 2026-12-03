@@ -1,0 +1,24 @@
+
+2026-12-03T01:49:24-08:00 ===== L1 launcher killed between the container start and the meta write
+launcher rc=137 (137 = killed)
+  2026-12-03T01:49:26-08:00 embed: start run 20261203T094926Z with --max-usd 0.060000 (cap 0.06, charged so far 0.000000)
+run dir 20261203T094926Z: meta.json {"run_id":"20261203T094926Z","container_name":"gbrain-t155-embed","container_id":"","max_usd":0.06,"cap_usd":0.06,"charged_before":0.0,"db":"gbrain_v060","oid":
+the killed run finished; mock billed $0.01666821 (40 calls)
+  SETTLED {"charged_usd": 0.01666821, "container_id": "85320db65687", "exit": "0", "input_tokens": 128217, "max_usd_given": 0.06, "meta": "present", "outstanding_reservations": 0, "outstanding_usd": 0, "record_usd": 0.01666821, "records": 40, "releases": 0, "rep
+  2026-12-03T01:49:28-08:00 embed: start run 20261203T094928Z with --max-usd 0.043332 (cap 0.06, charged so far 0.016668)
+  EMBED=started run=20261203T094928Z container=2a2a93801654 max_usd=0.043332  (watch: docker logs -f gbrain-t155-embed; stop: docker stop gbrain-t155-embed; then: /srv/ci/scratch/t_c36de475/v3/embed-launch.sh wait)
+ledger charged run 20261203T094926Z $0.01666821; second start --max-usd 0.043332 (CAP 0.06)
+PASS L1 killed run charged $0.01666821 >= mock billed $0.01666821; --max-usd 0.043332 = CAP - charged
+  LEDGER file=/srv/ci/scratch/t_c36de475/w-hole-l1/embed/ledger.jsonl runs=2 charged_usd=0.016668 cap_usd=0.06 left_usd=0.043332
+
+2026-12-03T01:49:29-08:00 ===== L2 run dir with an audit directory and no meta.json (the launcher died before the meta write)
+  SETTLED {"charged_usd": 0.005, "container_id": "", "exit": "gone", "input_tokens": 23077, "max_usd_given": null, "meta": "absent", "outstanding_reservations": 1, "outstanding_usd": 0.002, "record_usd": 0.003, "records": 1, "releases": 0, "reported_spent_usd": 
+  EMBED=started run=20261203T094931Z container=64ffa88d1223 max_usd=0.055000  (watch: docker logs -f gbrain-t155-embed; stop: docker stop gbrain-t155-embed; then: /srv/ci/scratch/t_c36de475/v3/embed-launch.sh wait)
+PASS L2 audit-only run charged $0.005 (record 0.003 + open reservation 0.002); --max-usd 0.055000
+
+2026-12-03T01:49:33-08:00 ===== L3 a run dir with neither meta.json nor an audit directory: start refuses
+  2026-12-03T01:49:33-08:00 settle: cannot account for run dir 20990101T000001Z (no meta.json, no audit directory)
+  2026-12-03T01:49:33-08:00 REFUSED: settle could not account for every run dir (see above): nothing started
+PASS L3 start refused (rc 3), nothing started
+
+RESULT r-embed-ledger-hole PASS

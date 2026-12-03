@@ -1,0 +1,17 @@
+2026-12-03T01:45:04-08:00 PHASE pg_up
+2026-12-03T01:45:07-08:00 PHASE restore gbrain_0h
+CREATE DATABASE
+2026-12-03T01:55:54-08:00 TIMING restore_gbrain_0h 647s
+0
+restored|147|50960|1029117|1029117|24 GB
+2026-12-03T01:55:54-08:00 PHASE 6b 147 -> 145
+version_reset|145
+UPDATE 1
+2026-12-03T01:55:55-08:00 PHASE 6c apply-migrations (v0.60)
+2026-12-03T02:01:31-08:00 TIMING 6c_migrate 336s
+6c rc=0 version_after=344
+582:[shared-skills] action_required. 1 source(s) need host action; no grants or bundle consent changed. Inspect each source's next step: gbrain apply-migrations --migration 0.53.0 --dry-run --json
+583:[shared-skills] default: db_only_export_required: preview gbrain apply-migrations --migration 0.53.0 --export-db-only --content-root <new-root> --export-source default --dry-run --json; approve quiescence and backup choice before exporting. Memory stays available.
+2026-12-03T02:01:31-08:00 PHASE 0.53.0 dry-run
+dryrun rc=0 bytes=1004
+DONE

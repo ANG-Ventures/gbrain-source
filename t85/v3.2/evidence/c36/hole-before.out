@@ -1,0 +1,21 @@
+
+2026-12-03T01:48:23-08:00 ===== L1 launcher killed between the container start and the meta write
+launcher rc=137 (137 = killed)
+  2026-12-03T01:48:25-08:00 embed: start run 20261203T094825Z with --max-usd 0.060000 (cap 0.06, charged so far 0.000000)
+run dir 20261203T094825Z: meta.json ABSENT
+the killed run finished; mock billed $0.01666821 (40 calls)
+  2026-12-03T01:48:27-08:00 embed: start run 20261203T094827Z with --max-usd 0.060000 (cap 0.06, charged so far 0.000000)
+  EMBED=started run=20261203T094827Z container=0e32482a8b0b max_usd=0.060000  (watch: docker logs -f gbrain-t155-embed; stop: docker stop gbrain-t155-embed; then: /srv/ci/scratch/t_c36de475/v3/embed-launch.sh wait)
+ledger charged run 20261203T094825Z $0.00000000; second start --max-usd 0.060000 (CAP 0.06)
+FAIL L1 killed run charged $0.00000000 (mock billed $0.01666821); --max-usd 0.060000 (want CAP - billed = 0.043332)
+  LEDGER file=/srv/ci/scratch/t_c36de475/w-hole-l1/embed/ledger.jsonl runs=1 charged_usd=0.000000 cap_usd=0.06 left_usd=0.060000
+
+2026-12-03T01:48:28-08:00 ===== L2 run dir with an audit directory and no meta.json (the launcher died before the meta write)
+  EMBED=started run=20261203T094830Z container=f388a01f5e4a max_usd=0.060000  (watch: docker logs -f gbrain-t155-embed; stop: docker stop gbrain-t155-embed; then: /srv/ci/scratch/t_c36de475/v3/embed-launch.sh wait)
+FAIL L2 audit-only run: charged 0.00000000, --max-usd 0.060000 (want 0.005, 0.055000)
+
+2026-12-03T01:48:31-08:00 ===== L3 a run dir with neither meta.json nor an audit directory: start refuses
+  EMBED=started run=20261203T094832Z container=cf0acf3529b0 max_usd=0.060000  (watch: docker logs -f gbrain-t155-embed; stop: docker stop gbrain-t155-embed; then: /srv/ci/scratch/t_c36de475/v3/embed-launch.sh wait)
+FAIL L3 start rc 0 (want a refusal and no container)
+
+RESULT r-embed-ledger-hole FAIL

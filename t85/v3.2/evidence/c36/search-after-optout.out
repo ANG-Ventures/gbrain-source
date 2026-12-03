@@ -1,0 +1,4 @@
+after opt-out: search project rows 0; degraded: embed_unavailable, keyword_zero, projection_pending
+degraded: never report 
+after opt-out: search meeting rows 0; degraded: embed_unavailable, keyword_zero, projection_pending
+degraded: never report 

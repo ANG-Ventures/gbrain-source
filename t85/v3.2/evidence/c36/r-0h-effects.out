@@ -1,0 +1,38 @@
+
+2026-12-03T02:03:09-08:00 ===== state before
+sources: default local_path=<null> archived=false
+pages: 50960
+shared_skills/sync config: 2 rows md5 c0c92e92923410d1e9673ffbf1ada366
+sync.repo_path set: 0
+persistence_brain: skill_bundles_enabled=false
+
+2026-12-03T02:03:10-08:00 ===== apply-migrations --list --json: the 0.53.0 row
+rc=0
+0.53.0 row: {'version': '0.53.0', 'status': 'pending'}
+top-level keys: ['database', 'fresh_install_version', 'installed', 'migrations', 'needs_action', 'next', 'pending_fresh_install', 'plan', 'status']
+applied_pending_host_work: None
+
+2026-12-03T02:03:10-08:00 ===== search (keyword; no key exists in this rehearsal, so hybrid query is not exercised)
+search 'project': rows 0
+search 'meeting': rows 0
+
+2026-12-03T02:03:12-08:00 ===== import (what the nightly runs per root): a synthetic root of 3 files into source default, --no-embed
+import rc=0 pages 50960 -> 50963; last stdout line:   3 chunks created
+search 'zzt85probe2' (a token only the probe has): rows 1
+
+2026-12-03T02:03:14-08:00 ===== doctor --json: the migration checks
+doctor rc=0
+check open_shared_pages: ok code=None | Not applicable: this brain serves one person, so its own keys read its own pages.
+check unscoped_shared_reads: ok code=None | Not applicable: this brain serves one person (fewer than two enabled members and no access.serves = several).
+check shared_stdio_binding: ok code=None | Not applicable: config mcp.stdio_member is unset, so no stdio session on this host reads as a member.
+check access_shared_source_unread: ok code=None | Not applicable: this brain serves one person, so no source has to be shared with members.
+check attest_read_shared_scope: ok code=None | Not applicable: no attest credential reads named sources as the person (--attest-read person).
+check embedding_migration_state: ok code=None | no embedding migration in flight
+check behavior_changes: ok code=None | gbrain v0.60.68.0 through v0.60.785.0 (399 releases) changed 1432 behaviors on this brain. All stay on; this is a one-time disclosure, not a request for consent. v0.60.68.0: (1) On a managed brain, autopilot's lint phase now writes its repairs instead of only reporting them; `gbrain config set cycle
+overall: warnings checks: 307
+
+2026-12-03T02:03:51-08:00 ===== the host action, previewed (dry-run): --export-db-only --content-root <absent path> --export-source default
+rc=1
+no receipt found; keys: ['status', 'installed', 'database', 'plan', 'previews', 'error', 'code', 'message', 'suggestion', 'docs']
+shared_skills/sync config after the preview: 2 rows md5 c0c92e92923410d1e9673ffbf1ada366 (before: 2 rows md5 c0c92e92923410d1e9673ffbf1ada366)
+DONE
