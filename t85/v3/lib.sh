@@ -29,7 +29,7 @@ app() {
   # shellcheck disable=SC2086
   DK run --rm --pull=never --network "container:$PG" -u "$(id -u):$(id -g)" ${XARGS:-} \
     -e HOME=/tmp -e GBRAIN_HOME=/gh -e "DATABASE_URL=postgresql://${AS:-$APPROLE}@127.0.0.1:5432/$db?sslmode=disable" \
-    -e GBRAIN_TELEMETRY=off -v "$APP":/app:ro -v "$D/gh":/gh -v "$D/v3":/v3:ro -w /app "$BUNIMG" bun "$@"
+    -e GBRAIN_TELEMETRY=off -v "$APP":/app:ro -v "${GH:-$D/gh}":/gh -v "$D/v3":/v3:ro -w /app "$BUNIMG" bun "$@"
 }
 # the same with stdin attached (put < file)
 appi() {
@@ -37,10 +37,17 @@ appi() {
   # shellcheck disable=SC2086
   DK run -i --rm --pull=never --network "container:$PG" -u "$(id -u):$(id -g)" ${XARGS:-} \
     -e HOME=/tmp -e GBRAIN_HOME=/gh -e "DATABASE_URL=postgresql://${AS:-$APPROLE}@127.0.0.1:5432/$db?sslmode=disable" \
-    -e GBRAIN_TELEMETRY=off -v "$APP":/app:ro -v "$D/gh":/gh -v "$D/v3":/v3:ro -w /app "$BUNIMG" bun "$@"
+    -e GBRAIN_TELEMETRY=off -v "$APP":/app:ro -v "${GH:-$D/gh}":/gh -v "$D/v3":/v3:ro -w /app "$BUNIMG" bun "$@"
 }
 # search row count from a `search --json` stdout (which may open with a "[gbrain] ..." notice line)
 nrows() { python3 -c 'import sys,json; r=sys.stdin.read(); i=0 if r.startswith("[") else r.find("\n[")+1; print(len(json.loads(r[i:])))' 2>/dev/null || echo ERR; }
 phase() { printf '%s PHASE %s\n' "$(date -Is)" "$*"; }
 t0() { T0=$(date +%s); }
 t1() { printf '%s TIMING %s %ss\n' "$(date -Is)" "$1" "$(( $(date +%s) - T0 ))"; }
+# the embed runs need the rendered config.json the live server copies into GBRAIN_HOME (server/entrypoint.sh): without it
+# v0.60 refuses ("This brain has no explicit embedding model"). Same content as env.schema.toml's config.json template.
+embed_home() {
+  GH=$D/gh-embed; export GH; mkdir -p "$GH/.gbrain"; chmod 777 "$GH" "$GH/.gbrain"
+  printf '%s\n' '{"engine":"postgres","embedding_model":"openai:text-embedding-3-large","embedding_dimensions":1536,"schema_pack":"gbrain-base-v2","mcp":{"publish_skills":true},"self_upgrade":{"mode":"off","mode_prompted":true},"link_resolution":{"global_basename":true},"provider_base_urls":{"llama-server-reranker":"http://rerank-proxy:18085/v1"}}' >"$GH/.gbrain/config.json"
+  chmod 666 "$GH/.gbrain/config.json"
+}

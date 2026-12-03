@@ -10,6 +10,7 @@
 G=${1:-gbrain_v060}; MAXCH=${MAXCH:-200}
 L=$D/logs/embed; mkdir -p "$L" "$D/sock"; chmod 777 "$L" "$D/sock"
 export AS=${AS:-gbrain_owner}
+embed_home
 [ -s "$D/sec/openai-key" ] || { echo "no key file"; exit 1; }
 PX=$CARD-sample-proxy; RL=$CARD-sample-relay
 cleanup() { DK rm -f "$PX" "$RL" >/dev/null 2>&1 || true; shred -u "$D/sec/openai-key" 2>/dev/null || rm -f "$D/sec/openai-key"; rm -f "$D/sock/p.sock" "$D/sec/sample-slugs"; }

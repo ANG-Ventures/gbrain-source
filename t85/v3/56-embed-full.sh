@@ -7,6 +7,8 @@
 #          (every stale chunk once), its local wall time (the floor under the rate-limited live time), stale -> 0.
 #   drill  (rehearsal only) the vectors of DRILL_PAGES pages are nulled again so there is work left, then:
 #          run A  the mock answers 429 after FAIL_AFTER requests (a rate-limit wall): what the run does, what it banks
+#          (runs B and C answer after DRILL_DELAY_MS, a provider-latency stand-in, so the log's `inflight` shows how
+#           many requests v0.60 keeps open at once: the concurrency the live wall-time estimate needs)
 #          run B  a clean mock, stopped with SIGTERM (docker stop) after STOP_AFTER_S seconds: the operator's stop
 #          run C  a clean mock, to completion: resume picks up exactly the rest; stale -> 0 again
 # Usage: 56-embed-full.sh [green=gbrain_v060]
@@ -14,12 +16,13 @@
 G=${1:-gbrain_v060}
 L=$D/logs/embed; mkdir -p "$L"; chmod 777 "$L"
 export AS=${AS:-gbrain_owner}
-: "${CAP_USD:=150}" "${FAIL_AFTER:=40}" "${STOP_AFTER_S:=60}" "${DELAY_MS:=0}" "${DRILL_PAGES:=3000}"
+embed_home
+: "${CAP_USD:=150}" "${FAIL_AFTER:=40}" "${STOP_AFTER_S:=90}" "${DRILL_DELAY_MS:=1500}" "${DRILL_PAGES:=1000}"
 EP=$CARD-embed-ep; RUN=$CARD-embed-run
-mock_up() {  # $1 log name, $2 FAIL_AFTER
+mock_up() {  # $1 log name, $2 FAIL_AFTER, $3 DELAY_MS (provider latency stand-in)
   DK rm -f "$EP" >/dev/null 2>&1 || true
   DK run -d --name "$EP" --pull=never --network "container:$PG" -u "$(id -u):$(id -g)" -e MODE=mock -e PORT=8090 \
-    -e "LOG=/out/$1.jsonl" -e "FAIL_AFTER=$2" -e "DELAY_MS=$DELAY_MS" -v "$APP":/app:ro -v "$D/v3":/v3:ro -v "$L":/out \
+    -e "LOG=/out/$1.jsonl" -e "FAIL_AFTER=$2" -e "DELAY_MS=${3:-0}" -v "$APP":/app:ro -v "$D/v3":/v3:ro -v "$L":/out \
     "$BUNIMG" bun /v3/52-embed-endpoint.ts >/dev/null
   for _ in $(seq 30); do DK logs "$EP" 2>&1 | grep -q 'embed endpoint' && break; sleep 1; done
 }
@@ -59,11 +62,11 @@ stale drill_before
 phase "drill run A: rate-limit wall (mock 429 after $FAIL_AFTER requests)"
 mock_up runA "$FAIL_AFTER"; run_embed A; summ runA; stale after_A
 phase "drill run B: operator stop (SIGTERM after ${STOP_AFTER_S}s)"
-mock_up runB 0
+mock_up runB 0 "$DRILL_DELAY_MS"
 ( sleep "$STOP_AFTER_S"; DK stop -t 60 "$RUN" >/dev/null 2>&1 ) &
 run_embed B; wait; summ runB; stale after_B
 phase "drill run C: resume to completion"
-mock_up runC 0; run_embed C; summ runC
+mock_up runC 0 "$DRILL_DELAY_MS"; run_embed C; summ runC
 DK rm -f "$EP" >/dev/null
 stale after_C
 qo "$G" -c "select 'after_drill', count(*) filter (where modality='text') text_chunks, count(embedding) with_vector from content_chunks"

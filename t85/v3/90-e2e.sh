@@ -7,7 +7,7 @@
 V3=$(dirname "$0"); E=$D/e2e; mkdir -p "$E"
 step() { printf '\n%s ===== %s\n' "$(date -Is)" "$*"; }
 fp() { "$@" -c "select count(*)||' '||md5(string_agg(source_id||'/'||slug||':'||coalesce(content_hash,''), ',' order by source_id, slug)) from pages where deleted_at is null"; }
-ALL="P1 P2 W1 W2 W3 W3b W3c W4 W5 W6 W7 W8 W9 W10 W11 W12 C1 C2 C3 R1 L1 L2"
+ALL="P1 P2 W1 W2 W3 W3b W3c W4 W5 W5r W6 W7 W8 W9 W10 W11 W12 C1 C2 C3 R1 L1 L2"
 for s in ${STEPS:-$ALL}; do case $s in
 P1) step "P1 pre-window reference: a fresh v0.60 init (database fresh), for the schema compare"
     OWNER=gbrain AS=gbrain bash "$V3/70-fresh.sh" ;;
@@ -40,11 +40,12 @@ W4) step "W4 authoritative snapshot of fenced blue (pg_dump -Fc -Z1 as gbrain_ow
 W5) step "W5 restore the snapshot as green (gbrain_v060) as gbrain_owner, -O -x"; t0
     qo postgres -c "drop database if exists gbrain_v060" -c "create database gbrain_v060"
     DK exec "$PG" pg_restore -j4 -O -x -U gbrain_owner -d gbrain_v060 /var/lib/postgresql/data/blue-fenced.dump >"$E/restore-green.log" 2>&1 || echo "pg_restore rc=$?"
-    echo "restore_errors $(grep -c '^pg_restore: error' "$E/restore-green.log" || true)"; grep '^pg_restore: error' "$E/restore-green.log" | cut -c1-160 | head -5
+    echo "restore_errors $(grep -c '^pg_restore: error' "$E/restore-green.log" || true)"; { grep '^pg_restore: error' "$E/restore-green.log" || true; } | cut -c1-160 | head -5
+    t1 W5_restore_green ;;
+W5r) step "W5r green restore readbacks"
     qo gbrain_v060 -c "select 'green_restored', (select value from config where key='version'), (select count(*) from pages), (select count(embedding) from content_chunks), pg_get_userbyid((select datdba from pg_database where datname=current_database()))"
     qo gbrain_v060 -c "select 'green_owners', pg_get_userbyid(relowner), count(*) from pg_class where relnamespace='public'::regnamespace group by 2"
-    echo "green_fp_equals_blue $( [ "$(fp qo gbrain_v060)" = "$(cat "$E/BLUE_FP")" ] && echo yes || echo NO )"
-    t1 W5_restore_green ;;
+    echo "green_fp_equals_blue $( [ "$(fp qo gbrain_v060)" = "$(cat "$E/BLUE_FP")" ] && echo yes || echo NO )" ;;
 W6) step "W6 build green: v0.60's own rebuild (30-green.sh)"
     bash "$V3/30-green.sh" gbrain_v060 ;;
 W7) step "W7 the embed path with REAL calls, <= 200 chunks (58-embed-sample-real.sh)"
@@ -54,7 +55,7 @@ W8) step "W8 the full re-embed, v0.60's own path, mock endpoint (56-embed-full.s
 W9) step "W9 HNSW + analyze + readbacks (31-green-index.sh)"
     bash "$V3/31-green-index.sh" gbrain_v060 ;;
 W10) step "W10 schema: drop fork artifacts, compare with a fresh v0.60 init (incl. owners and ACLs)"; t0
-    bash "$V3/72-schema.sh" gbrain_v060 | grep -E '^(object_keys|summary|only_|changed_real|equal_|acl|owner)'
+    bash "$V3/72-schema.sh" gbrain_v060 | { grep -E '^(object_keys|summary|only_|changed_real|equal_|acl|owner)' || true; }
     t1 W10_schema ;;
 W11) step "W11 green ready for the window role: grants, fence on"
     qo gbrain_v060 -v DBNAME=gbrain_v060 -f /dev/stdin <"$V3/54-window-grants.sql"
@@ -85,7 +86,7 @@ L2) step "L2 close: fence functions dropped on green, gbrain_maint dropped, fina
     OWNER=gbrain qo gbrain -f /dev/stdin <"$V3/74-fence-drop.sql"
     OWNER=gbrain qo postgres -c "drop role gbrain_maint" -c "select 'roles', string_agg(rolname||':oid10='||(oid=10)||',super='||rolsuper||',login='||rolcanlogin, ' ' order by rolname) from pg_roles where rolname like 'gbrain%'"
     DK exec "$PG" pg_dump -s -O -x -U gbrain -d gbrain >"$D/logs/schema/final.schema.sql"
-    python3 "$V3/71-schema-compare.py" "$D/logs/schema/fresh.schema.sql" "$D/logs/schema/final.schema.sql" | grep -E '^(object_keys|summary|only_|changed_real|equal_)'
+    python3 "$V3/71-schema-compare.py" "$D/logs/schema/fresh.schema.sql" "$D/logs/schema/final.schema.sql" | { grep -E '^(object_keys|summary|only_|changed_real|equal_)' || true; }
     APP=$APP AS=gbrain app gbrain src/cli.ts embed --stale --dry-run --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print("final_stale", {k:d.get(k) for k in ("would_embed","would_restamp","failures")})' ;;
 *) echo "unknown step $s"; exit 2 ;;
 esac; done

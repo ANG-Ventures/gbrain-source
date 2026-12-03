@@ -30,9 +30,13 @@ Names used below
       -v "$STACK/secrets/pg-password:/run/secrets/pg-password:ro" -v "$V3:/v3:ro" "gbrain-server:${M:0:12}-arm64" -c \
       'P=$(bun -e "process.stdout.write(encodeURIComponent(require(\"fs\").readFileSync(\"/run/secrets/pg-password\",\"utf8\").trim()))");
        export DATABASE_URL="postgresql://gbrain_owner:$P@postgres:5432/$DB?sslmode=disable"; exec bun "$@"' _ "$@"
-  G060K() # the same WITH the embedding key (step 7 only): add -v "$STACK/secrets/openai-key:/run/secrets/openai-key:ro"
-          # and `export OPENAI_API_KEY="$(cat /run/secrets/openai-key)";` before the exec. Run it detached (docker run -d
-          # --name gbrain-t155-embed, no --rm) so a closed terminal does not stop it; `docker logs -f` to watch.
+  G060K() # the same WITH the embedding key AND the rendered config (step 7 only): add
+          #   -v "$STACK/secrets/openai-key:/run/secrets/openai-key:ro" -v "$STACK/secrets/config.json:/run/secrets/config.json:ro"
+          # and before the exec: export OPENAI_API_KEY="$(cat /run/secrets/openai-key)"; mkdir -p /tmp/gh/.gbrain;
+          #   cp /run/secrets/config.json /tmp/gh/.gbrain/config.json   (what server/entrypoint.sh does; WITHOUT it v0.60
+          #   refuses: "This brain has no explicit embedding model", rehearsed in 55-embed-smoke.sh)
+          # Run it detached (docker run -d --name gbrain-t155-embed, no --rm) so a closed terminal does not stop it;
+          # `docker logs -f gbrain-t155-embed` to watch.
 
 PRE-WINDOW (nothing user-visible)
  0. Land, build, check.
