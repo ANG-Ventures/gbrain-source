@@ -786,3 +786,93 @@ def test_watch_pages_disarmed_since_in_place_of_stale(watch, capsys):
     os.utime(rd / "pg-backup.skipped.json", (old, old))                  # a later real result could not delete it:
     (rd / "pg-backup.json").write_text(json.dumps({"result": "ok"}))     # the receipt is stale and ignored
     assert _run_watch(mod, capsys) == (0, "")
+
+
+# ---- t_bc604322: a skip receipt outlives the re-arm until the daily job next runs; DISARMED only while disarmed NOW --
+def _armed_probe(mod, monkeypatch, answer):
+    """Fake the cron container's /state/ARMED probe: answer is the `docker exec` stdout ("missing" or an mtime)."""
+    calls, fake_sh = [], mod.sh
+
+    def sh(*cmd, **kw):
+        if cmd[:2] == ("docker", "exec"):
+            calls.append(cmd)
+            return 0, answer()
+        return fake_sh(*cmd, **kw)
+    monkeypatch.setattr(mod, "sh", sh)
+    return calls
+
+
+def _window_after(rd: Path, mod):
+    """The 2026-12-03 shape: every job last ran ok 40 h ago, deploy-parity's slot was skipped in a window that began
+    past the bound, the other two jobs ran since."""
+    rd.mkdir()
+    (rd / "ARMED-AT").write_text("")
+    old = time.time() - 40 * 3600
+    os.utime(rd / "ARMED-AT", (old, old))
+    for job in mod.PERIOD_GRACE_S:
+        (rd / f"{job}.json").write_text(json.dumps({"result": "ok"}))
+    os.utime(rd / "deploy-parity.json", (old, old))
+    return _skip_receipt(rd, "deploy-parity", 23 * 3600)
+
+
+def test_watch_disarmed_now_past_the_bound_pages_disarmed(watch, capsys, monkeypatch):
+    mod, _, rd = watch
+    since = _window_after(rd, mod)
+    calls = _armed_probe(mod, monkeypatch, lambda: "missing")
+    rc, out = _run_watch(mod, capsys)
+    assert calls and calls[0][2] == "cid-cron" and "/state/ARMED" in calls[0][-1]
+    assert rc == 1 and f"cron job deploy-parity: stack DISARMED since {since}" in out, out
+    assert "missed its slot" not in out
+
+
+def test_watch_rearmed_with_a_stale_receipt_does_not_page_and_notes_the_missed_slot_once(watch, capsys, monkeypatch):
+    mod, _, rd = watch
+    since = _window_after(rd, mod)
+    rearmed = int(time.time() - 3600)
+    _armed_probe(mod, monkeypatch, lambda: str(rearmed))
+    window = f"window {since} to {time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(rearmed))}"
+    assert mod.main(["--host", "t", "--no-github"]) == 0
+    first = capsys.readouterr()
+    assert first.out == "", first.out                           # no DISARMED page, no 40 h stale page
+    assert first.err.count("missed its slot") == 1 and "DISARMED" not in first.err, first.err
+    assert f"cron job deploy-parity: missed its slot while disarmed ({window})" in first.err
+    assert mod.main(["--host", "t", "--no-github"]) == 0
+    assert capsys.readouterr() == ("", "")                      # the note appears once per episode
+    # the scheduler drops stderr on exit 0, so the note's durable copy is the notes log, also written once
+    log = (rd / mod.NOTES_FILE).read_text().splitlines()
+    assert len(log) == 1 and f"missed its slot while disarmed ({window})" in log[0], log
+
+
+def test_watch_rearmed_past_period_with_no_result_pages_overdue_once(watch, capsys, monkeypatch):
+    mod, _, rd = watch
+    _window_after(rd, mod)
+    since = _skip_receipt(rd, "deploy-parity", mod.PERIOD_GRACE_S["deploy-parity"] + 3600)   # last skip before re-arm
+    _armed_probe(mod, monkeypatch, lambda: str(int(time.time() - mod.PERIOD_GRACE_S["deploy-parity"] - 60)))
+    rc, out = _run_watch(mod, capsys)
+    assert rc == 1 and "cron job deploy-parity: no result since the stack was re-armed" in out and since in out, out
+    assert "DISARMED" not in out
+    assert _run_watch(mod, capsys) == (0, "")
+
+
+def test_watch_marker_moved_back_with_an_old_mtime_dates_the_rearm_from_the_last_skip(watch, capsys, monkeypatch):
+    """A marker moved aside and back keeps its old mtime; the job cannot have been re-armed before its last skipped
+    tick, so the re-arm is the later of the two: a note, not an overdue page."""
+    mod, _, rd = watch
+    since = _window_after(rd, mod)
+    r = json.loads((rd / "deploy-parity.skipped.json").read_text())
+    last = time.time() - 60
+    r["at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(last))
+    (rd / "deploy-parity.skipped.json").write_text(json.dumps(r))
+    _armed_probe(mod, monkeypatch, lambda: str(int(time.time() - 30 * 24 * 3600)))   # mtime far older than the receipt
+    assert mod.main(["--host", "t", "--no-github"]) == 0
+    got = capsys.readouterr()
+    assert got.out == "", got.out                               # no overdue page, no DISARMED page
+    assert f"missed its slot while disarmed (window {since} to {r['at']})" in got.err, got.err
+
+
+def test_watch_unknown_arm_state_falls_back_to_the_receipt(watch, capsys, monkeypatch):
+    mod, _, rd = watch
+    since = _window_after(rd, mod)
+    _armed_probe(mod, monkeypatch, lambda: "")                  # exec answered nothing usable
+    rc, out = _run_watch(mod, capsys)
+    assert rc == 1 and f"stack DISARMED since {since}" in out, out
