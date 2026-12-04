@@ -266,9 +266,14 @@ def main(argv=None) -> int:
             p = rd / f"{job}.json"
             skip = disarmed_streak(rd, job)
             if skip is not None and rearmed:   # re-armed since: the receipt waits for the job's next real run
-                since, _, _, _ = skip
-                window = f"window {since} to {time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(rearmed))}"
-                if time.time() - rearmed > grace:
+                since, _, last_at, _ = skip
+                back = rearmed
+                try:   # a marker moved back keeps its old mtime: the re-arm is no earlier than the last skipped tick
+                    back = max(rearmed, datetime.datetime.strptime(str(last_at), "%Y-%m-%dT%H:%M:%S%z").timestamp())
+                except ValueError:
+                    pass
+                window = f"window {since} to {time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(back))}"
+                if time.time() - back > grace:
                     add(f"missed-overdue:{job}:{since}", f"cron job {job}: no result since the stack was re-armed "
                         f"(missed its slot while disarmed, {window})")
                 else:
