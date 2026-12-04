@@ -9,7 +9,8 @@ The checks that need the docker socket or the host's GitHub credentials, i.e. wh
      (postgres is the upstream pgvector image and is checked by name + health instead)
   2. that pin == ANG-Ventures/gbrain-source master (`git ls-remote`; --no-github skips; the launchd-era
      gbrain-deploy-parity.sh check 1, now on the image instead of ~/gbrain/app), or master descends from the pin
-     and differs only in HOST_TOOLING (host profiles, host tools, docs, tests: the pin PR's own commit is one)
+     and differs only in HOST_TOOLING (host profiles, host tools, docs, tests: the pin PR's own commit is one).
+     A failed ls-remote pages with git's error; LS_REMOTE_STUCK_RUNS failures in a row page again as their own finding
   3. no stack container bind-mounts application code (the old live-checkout coupling): the only binds allowed are
      the brain repo, the receipts dir and the backup stamp dir
   4. server /health on the published port says engine=postgres; rerank-proxy /health says primary_ok=true (false =
@@ -19,7 +20,8 @@ The checks that need the docker socket or the host's GitHub credentials, i.e. wh
      and any DeepInfra 401/402 (key rejected / out of funds)
   6. rerank-tunnel runs when the host profile has rerank_tunnel = true
   7. each cron job's latest result line in <receipts_dir>/<job>.json is ok and not older than its period + grace
-     (only once the stack is armed: <receipts_dir>/ARMED-AT exists, written by the cutover)
+     (only once the stack is armed: <receipts_dir>/ARMED-AT exists, written by the cutover). A job whose ticks are
+     skipped because /state/ARMED is missing (<job>.skipped.json) pages "disarmed since" past DISARMED_BOUND_S instead
 Pages once per episode: each finding has a key (a failed cron result's key carries its `ended`), the keys still open
 are kept in <receipts_dir>/stack-watch-state.json, and only keys not open on the previous run are printed. A finding
 that clears and comes back pages again. Silent + exit 0 when nothing is new; new findings on stdout + exit 1 (a
@@ -30,6 +32,7 @@ written, so a one-off check can never pass on a finding it recorded itself or hi
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -44,6 +47,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PERIOD_GRACE_S = {"nightly-sync": 86400 + 6 * 3600, "pg-backup": 86400 + 6 * 3600, "deploy-parity": 86400 + 6 * 3600}
+# A job whose ticks are skipped because /state/ARMED is missing (gbrainjob writes <job>.skipped.json, `since` = the
+# first skipped tick) pages "disarmed since" once the streak is older than this. A planned window (upgrade, swap) is
+# a few hours; 6 h pages the same day instead of 30 h later via the generic stale finding (t_42d153a5).
+DISARMED_BOUND_S = 6 * 3600
+# `git ls-remote` failing this many runs in a row (hourly row: 6 h) is its own finding: pin drift is not checked.
+LS_REMOTE_STUCK_RUNS = 6
 FALLBACK_MIN = 3        # rerank requests in the last hour served by DeepInfra or by nobody, before it pages ...
 FALLBACK_PCT = 10       # ... and their share of all rerank requests in that hour
 STATE_FILE = "stack-watch-state.json"
@@ -71,11 +80,20 @@ def rerank_log_findings(log: str) -> list[tuple[str, str]]:
     return out
 
 
-def page_new(findings: list[tuple[str, str]], state: Path) -> list[str]:
-    """The texts of the findings whose key was not open on the previous run; records the keys open now."""
+def read_state(state: Path) -> dict:
     try:
-        prev = set(json.loads(state.read_text()).get("open", []))
-    except (OSError, ValueError, AttributeError):
+        d = json.loads(state.read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def page_new(findings: list[tuple[str, str]], state: Path, extra: dict | None = None) -> list[str]:
+    """The texts of the findings whose key was not open on the previous run; records the keys open now (and
+    `extra`, counters that must survive to the next run)."""
+    try:
+        prev = set(read_state(state).get("open", []))
+    except TypeError:
         prev = set()
     keys = [k for k, _ in findings]
     try:
@@ -84,7 +102,7 @@ def page_new(findings: list[tuple[str, str]], state: Path) -> list[str]:
         fd, tmp = tempfile.mkstemp(prefix=state.name + ".", suffix=".tmp", dir=state.parent)
         try:
             with os.fdopen(fd, "w") as f:
-                f.write(json.dumps({"open": keys, "at": int(time.time())}) + "\n")
+                f.write(json.dumps({**(extra or {}), "open": keys, "at": int(time.time())}) + "\n")
             os.replace(tmp, state)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
@@ -115,6 +133,22 @@ def host_tooling_only(pin: str, master: str, repo: Path = HERE) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return rc == 0 and all(n.startswith(HOST_TOOLING) for n in names.splitlines() if n)
+
+
+def disarmed_streak(rd: Path, job: str):
+    """(since, skipped, last_at, age_s) from gbrainjob's <job>.skipped.json, or None. A receipt older than the job's
+    latest result is stale (a later run could not delete it) and is ignored. age_s runs from `since`, the first
+    skipped tick of the streak."""
+    sp, p = rd / f"{job}.skipped.json", rd / f"{job}.json"
+    try:
+        r = json.loads(sp.read_text())
+        if p.exists() and p.stat().st_mtime >= sp.stat().st_mtime:
+            return None
+        since = str(r["since"])
+        t0 = datetime.datetime.strptime(since, "%Y-%m-%dT%H:%M:%S%z").timestamp()
+        return since, r.get("skipped"), r.get("at"), time.time() - t0
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def get_json(url, timeout=8):
@@ -162,12 +196,29 @@ def main(argv=None) -> int:
                     "Destination", "").startswith("/run/secrets"):
                 add(f"bind:{svc}:{m.get('Destination')}",
                     f"{svc} bind-mounts {m.get('Source')} -> {m.get('Destination')} (no code mounts)")
+    rd = Path(os.path.expanduser(h["receipts_dir"]))
+    prev_state = {} if a.check else read_state(rd / STATE_FILE)
+    extra: dict = {}
     if not a.no_github:
-        rc, ls = sh("git", "ls-remote", "https://github.com/ANG-Ventures/gbrain-source.git", "refs/heads/master",
-                    timeout=60)
-        master = ls.split()[0] if rc == 0 and ls else ""
+        # cwd "/": the cron runner starts this script in ~/.hermes/scripts, a release snapshot whose `.git` file reads
+        # `gitdir: /nonexistent/release`, and ls-remote's repo discovery dies there with rc 128 even for a URL
+        # (measured 2026-12-04, t_42d153a5). No repository is needed for ls-remote.
+        rc, ls = sh("git", "-C", "/", "ls-remote", "https://github.com/ANG-Ventures/gbrain-source.git",
+                    "refs/heads/master", timeout=60, merge=True)
+        m = re.search(r"^([0-9a-f]{40})\trefs/heads/master$", ls, re.M) if rc == 0 else None
+        master = m.group(1) if m else ""
         if not master:
-            add("ls-remote", "git ls-remote gbrain-source master FAILED: parity unknown")
+            err = (ls.splitlines() or ["no output"])[-1][:200]
+            try:
+                n = int(prev_state.get("ls_remote_fails", 0)) + 1
+            except (TypeError, ValueError):
+                n = 1
+            since = prev_state.get("ls_remote_since") or time.strftime("%Y-%m-%d %H:%M %Z")
+            extra = {"ls_remote_fails": n, "ls_remote_since": since}
+            add("ls-remote", f"git ls-remote gbrain-source master FAILED (rc={rc}: {err}): parity unknown")
+            if n >= LS_REMOTE_STUCK_RUNS:
+                add(f"ls-remote-stuck:{since}", f"git ls-remote has failed {n} runs in a row since {since}: pin "
+                    f"drift is NOT being checked (last error rc={rc}: {err})")
         elif master != pin and not host_tooling_only(pin, master):
             add(f"parity:{master}", f"pin {pin[:12]} != gbrain-source master {master[:12]}: land a "
                 f"hosts/{a.host}.toml pin PR, gbrainctl build, gbrainctl up")
@@ -194,11 +245,17 @@ def main(argv=None) -> int:
             add("rerank-logs", "docker logs rerank-proxy failed: fallback use unknown")
         else:
             found.extend(rerank_log_findings(log))
-    rd = Path(os.path.expanduser(h["receipts_dir"]))
     if (rd / "ARMED-AT").exists():
         armed = (rd / "ARMED-AT").stat().st_mtime
         for job, grace in PERIOD_GRACE_S.items():
             p = rd / f"{job}.json"
+            skip = disarmed_streak(rd, job)
+            if skip is not None:          # ticks are being skipped: say so in place of the generic stale/none
+                since, n, at, age = skip
+                if age > DISARMED_BOUND_S:
+                    add(f"disarmed:{job}:{since}", f"cron job {job}: stack DISARMED since {since} (/state/ARMED "
+                        f"missing; {n} tick(s) skipped, last {at}): re-arm, or close the window that removed it")
+                continue
             if not p.exists():
                 if time.time() - armed > grace:
                     add(f"cron-none:{job}", f"cron job {job}: no result since the stack was armed")
@@ -210,7 +267,7 @@ def main(argv=None) -> int:
                     + " | ".join((r.get("tail") or [])[-3:])[:400])
             elif time.time() - p.stat().st_mtime > grace:
                 add(f"cron-stale:{job}", f"cron job {job}: last ok result is older than {grace // 3600} h")
-    out = [t for _, t in found] if a.check else page_new(found, rd / STATE_FILE)
+    out = [t for _, t in found] if a.check else page_new(found, rd / STATE_FILE, extra)
     if not out:
         return 0
     print(f"⚠️ gbrain stack {proj} ({time.strftime('%Y-%m-%d %H:%M %Z')}):")

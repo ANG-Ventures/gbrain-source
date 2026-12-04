@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 import urllib.error
 from pathlib import Path
@@ -689,3 +690,99 @@ def test_pg_backup_size_check_against_last_good_run(tmp_path, proc, prev, ok):
         assert r.returncode == 1 and "FAILED" in r.stdout, r.stdout + r.stderr
         assert stamp == (None if prev is None else f"1700000000 snapshot=00000000 processed={prev} added=1\n")
         assert "forget --retry-lock 15m abcdef0123456789" in rlog   # the short snapshot was dropped
+
+
+# ---- t_42d153a5: the hourly ls-remote failed silently in the cron runner's cwd; a disarmed tick left no trace ----
+GBS_URL = "https://github.com/ANG-Ventures/gbrain-source.git"
+
+
+def test_watch_ls_remote_survives_a_poisoned_cwd(watch, capsys, tmp_path, monkeypatch):
+    """The cron runner starts the watch in ~/.hermes/scripts, a release snapshot whose `.git` file reads
+    `gitdir: /nonexistent/release`: `git ls-remote <url>` died there with rc 128 every hour. Same cwd here, the real
+    git, the URL rewritten to a local repo."""
+    mod, _, _ = watch
+    src = tmp_path / "src"
+    subprocess.run(["git", "init", "-q", "-b", "master", str(src)], check=True)
+    subprocess.run(["git", "-C", str(src), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                    "--allow-empty", "-m", "x"], check=True)
+    sha = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    for k, v in {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "1",
+                 "GIT_CONFIG_KEY_0": f"url.{src}.insteadOf", "GIT_CONFIG_VALUE_0": GBS_URL}.items():
+        monkeypatch.setenv(k, v)
+    poisoned = tmp_path / "release" / "scripts"
+    poisoned.mkdir(parents=True)
+    (tmp_path / "release" / ".git").write_text("gitdir: /nonexistent/release\n")
+    monkeypatch.chdir(poisoned)
+    assert subprocess.run(["git", "ls-remote", GBS_URL], capture_output=True).returncode == 128   # the bare call
+    real_sh, fake_sh = load("gsw_real", STACK / "gbrain-stack-watch").sh, mod.sh
+    monkeypatch.setattr(mod, "sh", lambda *c, **kw: real_sh(*c, **kw) if c[:1] == ("git",) else fake_sh(*c, **kw))
+    assert mod.main(["--host", "t"]) == 1
+    out = capsys.readouterr().out
+    assert "ls-remote" not in out and f"!= gbrain-source master {sha[:12]}" in out, out
+
+
+def test_watch_ls_remote_failure_carries_the_error_and_a_streak_pages_again(watch, capsys, monkeypatch):
+    mod, _, rd = watch
+    fake_sh = mod.sh
+    st = {"rc": 128, "out": "fatal: not a git repository: /nonexistent/release"}
+    monkeypatch.setattr(mod, "sh", lambda *c, **kw: (st["rc"], st["out"]) if c[:1] == ("git",) else fake_sh(*c, **kw))
+    outs = []
+    for _ in range(mod.LS_REMOTE_STUCK_RUNS + 1):
+        rc = mod.main(["--host", "t"])
+        outs.append((rc, capsys.readouterr().out))
+    assert outs[0][0] == 1 and "FAILED (rc=128: fatal: not a git repository: /nonexistent/release)" in outs[0][1]
+    assert all(o == (0, "") for o in outs[1:-2])                        # the open key stays quiet ...
+    rc, out = outs[-2]                                                   # ... until the streak is long enough
+    assert rc == 1 and f"failed {mod.LS_REMOTE_STUCK_RUNS} runs in a row" in out and "NOT being checked" in out
+    assert outs[-1] == (0, "")                                           # and that pages once too
+    assert json.loads((rd / mod.STATE_FILE).read_text())["ls_remote_fails"] == mod.LS_REMOTE_STUCK_RUNS + 1
+    st.update(rc=0, out="a" * 40 + "\trefs/heads/master")                # back: counter and episode close
+    assert mod.main(["--host", "t"]) == 0
+    assert "ls_remote_fails" not in json.loads((rd / mod.STATE_FILE).read_text())
+
+
+def test_tick_while_disarmed_logs_and_writes_a_skip_receipt(tmp_path, monkeypatch, capsys):
+    st, rcpt = tmp_path / "state", tmp_path / "receipts"
+    monkeypatch.setattr(gbrainjob, "STATE", st)
+    monkeypatch.setenv("GBRAIN_RECEIPTS_DIR", str(rcpt))
+    assert gbrainjob.tick("deploy-parity") == 0
+    assert gbrainjob.tick("deploy-parity") == 0
+    out = capsys.readouterr().out
+    assert out.count("GBRAINJOB job=deploy-parity result=skipped reason=disarmed") == 2 and "skipped=2" in out
+    for d in (st / "results", rcpt):
+        r = json.loads((d / "deploy-parity.skipped.json").read_text())
+        assert r["job"] == "deploy-parity" and r["skipped"] == 2 and r["since"] <= r["at"]
+        assert not (d / "deploy-parity.json").exists()                   # the last real result is untouched
+    monkeypatch.setattr(gbrainjob.DbLock, "acquire", lambda self, timeout=30.0: None)
+    (st / "ARMED").write_text("")
+    gbrainjob.tick("deploy-parity")                                      # armed: a real result ends the streak
+    assert json.loads((rcpt / "deploy-parity.json").read_text())["result"] == "fail"
+    assert not (rcpt / "deploy-parity.skipped.json").exists() and not (st / "results" / "deploy-parity.skipped.json").exists()
+
+
+def _skip_receipt(rd: Path, job: str, since_s_ago: float):
+    since = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() - since_s_ago))
+    (rd / f"{job}.skipped.json").write_text(json.dumps({"job": job, "since": since, "at": since, "skipped": 3}))
+    return since
+
+
+def test_watch_pages_disarmed_since_in_place_of_stale(watch, capsys):
+    mod, _, rd = watch
+    rd.mkdir()
+    (rd / "ARMED-AT").write_text("")
+    old = time.time() - 40 * 3600
+    for job in mod.PERIOD_GRACE_S:
+        (rd / f"{job}.json").write_text(json.dumps({"result": "ok"}))
+        os.utime(rd / f"{job}.json", (old, old))
+    os.utime(rd / "ARMED-AT", (old, old))
+    _skip_receipt(rd, "pg-backup", 3600)                                 # inside a planned window: quiet
+    _skip_receipt(rd, "nightly-sync", 3600)
+    since = _skip_receipt(rd, "deploy-parity", mod.DISARMED_BOUND_S + 600)
+    rc, out = _run_watch(mod, capsys)
+    assert rc == 1 and f"cron job deploy-parity: stack DISARMED since {since}" in out, out
+    assert "older than" not in out and "pg-backup" not in out and "nightly-sync" not in out
+    assert _run_watch(mod, capsys) == (0, "")                            # once per episode
+    _skip_receipt(rd, "pg-backup", mod.DISARMED_BOUND_S + 600)
+    os.utime(rd / "pg-backup.skipped.json", (old, old))                  # a later real result could not delete it:
+    (rd / "pg-backup.json").write_text(json.dumps({"result": "ok"}))     # the receipt is stale and ignored
+    assert _run_watch(mod, capsys) == (0, "")

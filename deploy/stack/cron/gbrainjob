@@ -5,8 +5,9 @@
                                   (pg_try_advisory_lock), then run supercronic on /etc/gbrain/crontab. A second cron
                                   container against the same database exits 1 instead of running jobs twice.
   gbrainjob run <job> [args]      run now (operator / proof); always executes
-  gbrainjob tick <job>            what the crontab calls: skipped (no result line) until $STATE/ARMED exists, so a
-                                  stack brought up beside the launchd jobs runs nothing until the operator arms it
+  gbrainjob tick <job>            what the crontab calls: skipped until $STATE/ARMED exists, so a stack brought up
+                                  beside the launchd jobs runs nothing until the operator arms it. A skip writes no
+                                  result line: it logs `GBRAINJOB job=<job> result=skipped ...` and <job>.skipped.json
   gbrainjob list                  the job table
   gbrainjob show [<job>]          the latest result line(s)
 
@@ -111,11 +112,16 @@ class DbLock:
         self.proc = None
 
 
-def write_result(job: str, rec: dict) -> None:
-    line = json.dumps(rec, sort_keys=True)
+def result_dirs() -> list[Path]:
     dirs = [STATE / "results"]
     if os.environ.get("GBRAIN_RECEIPTS_DIR"):
         dirs.append(Path(os.environ["GBRAIN_RECEIPTS_DIR"]))
+    return dirs
+
+
+def write_result(job: str, rec: dict) -> None:
+    line = json.dumps(rec, sort_keys=True)
+    dirs = result_dirs()
     for d in dirs:
         try:
             d.mkdir(parents=True, exist_ok=True)
@@ -183,13 +189,43 @@ def run(job: str, args: list[str]) -> int:
            "host": os.environ.get("GBRAIN_HOST_NAME", socket.gethostname()),
            "revision": os.environ.get("GBRAIN_REVISION", "unknown")}
     write_result(job, rec)
+    for d in result_dirs():          # a real result ends the disarmed streak
+        try:
+            (d / f"{job}.skipped.json").unlink(missing_ok=True)
+        except OSError as e:
+            print(f"gbrainjob: could not clear skip receipt in {d}: {e}", file=sys.stderr)
     print(f"GBRAINJOB job={job} result={rec['result']} rc={rc} secs={rec['secs']}")
     return rc
 
 
+def skip_disarmed(job: str) -> int:
+    """A tick while /state/ARMED is missing: one log line and <job>.skipped.json (never <job>.json, whose last real
+    result the watch keeps grading). `since` is the first skipped tick of this streak, `skipped` the count; the host
+    watch pages `disarmed since <since>` once the streak outlives its bound (t_42d153a5)."""
+    at = now_iso()
+    try:
+        prev = json.loads((STATE / "results" / f"{job}.skipped.json").read_text())
+        since, n = str(prev["since"]), int(prev["skipped"]) + 1
+    except (OSError, ValueError, KeyError, TypeError):
+        since, n = at, 1
+    rec = {"job": job, "result": "skipped", "reason": "disarmed: /state/ARMED missing", "since": since, "at": at,
+           "skipped": n, "host": os.environ.get("GBRAIN_HOST_NAME", socket.gethostname()),
+           "revision": os.environ.get("GBRAIN_REVISION", "unknown")}
+    for d in result_dirs():
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            tmp = d / f".{job}.skipped.json.tmp"
+            tmp.write_text(json.dumps(rec, sort_keys=True) + "\n")
+            os.replace(tmp, d / f"{job}.skipped.json")
+        except OSError as e:
+            print(f"gbrainjob: could not write skip receipt to {d}: {e}", file=sys.stderr)
+    print(f"GBRAINJOB job={job} result=skipped reason=disarmed since={since} skipped={n}", flush=True)
+    return 0
+
+
 def tick(job: str) -> int:
     if not (STATE / "ARMED").exists():
-        return 0
+        return skip_disarmed(job)
     return run(job, [])
 
 
