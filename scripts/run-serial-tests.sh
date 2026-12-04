@@ -224,8 +224,16 @@ if [ -n "${COVERAGE_DIR:-}" ]; then
   rm -f "$COVERAGE_DIR/lane-manifest.json"
 fi
 
+# Durations use a MONOTONIC clock: a wall-clock step on a fresh CI runner
+# (NTP sync) once made a file read durationMs -333 / -375. Linux: /proc/uptime
+# (CLOCK_BOOTTIME, 10 ms ticks, read by a builtin). Elsewhere (macOS has no
+# /proc and bun's hrtime is per-process) it falls back to the wall clock.
 now_ms() {
-  local stamp
+  local stamp up
+  if [ -r /proc/uptime ] && read -r up _ < /proc/uptime && [[ "$up" =~ ^[0-9]+\.[0-9]{2}$ ]]; then
+    printf '%s\n' "$(( 10#${up/./} * 10 ))"
+    return
+  fi
   stamp=$(date +%s%3N)
   case "$stamp" in
     *[!0-9]*|'') bun -e 'console.log(Date.now())' ;;
@@ -240,7 +248,7 @@ write_timings() {
   mkdir -p .context 2>/dev/null || return 0
   bun -e '
     const fs = require("fs"), path = require("path");
-    const [dir, lane, sha, finalRc, timeout] = process.argv.slice(1);
+    const [dir, lane, sha, finalRc, timeout, nowMs] = process.argv.slice(1);
     const read = (name) => { try { return fs.readFileSync(path.join(dir, name), "utf8").trim(); } catch { return ""; } };
     const selected = read("selected.txt").split("\n").filter(Boolean);
     const byFile = new Map(selected.map(file => [file, []]));
@@ -248,7 +256,7 @@ write_timings() {
       const key = name.slice(0, -5), file = read(name), rawExit = read(key + ".exit");
       const exitCode = rawExit === "" ? null : Number(rawExit);
       const rawMs = read(key + ".duration-ms"), start = Number(read(key + ".start-ms"));
-      const durationMs = rawMs ? Number(rawMs) : start ? Math.max(0, Date.now() - start) : null;
+      const durationMs = rawMs ? Number(rawMs) : start ? Math.max(0, Number(nowMs) - start) : null;
       const status = exitCode === 0 ? "pass" : exitCode === null ? "cancelled"
         : exitCode === 124 || (exitCode === 137 && durationMs >= Number(timeout) * 1000) ? "timeout"
         : exitCode === 137 || exitCode === 143 ? "external-kill" : "fail";
@@ -264,7 +272,7 @@ write_timings() {
     const out = ".context/serial-timings.json";
     fs.writeFileSync(out + ".tmp", JSON.stringify(result, null, 2) + "\n");
     fs.renameSync(out + ".tmp", out);
-  ' "$LOG_DIR" "$LANE" "$RUN_SHA" "$final_rc" "$PER_FILE_TIMEOUT" || \
+  ' "$LOG_DIR" "$LANE" "$RUN_SHA" "$final_rc" "$PER_FILE_TIMEOUT" "$(now_ms)" || \
     echo "[serial-tests] warning: could not write timing artifact" >&2
 }
 
