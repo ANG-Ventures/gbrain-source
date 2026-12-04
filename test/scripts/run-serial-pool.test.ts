@@ -97,23 +97,26 @@ describe('pooled serial runner', () => {
   it('runs pooled files and passes with one-line summaries', () => {
     writeFileSync(join(ROOT, 'test', 'a-ok.serial.test.ts'), PASSING);
     writeFileSync(join(ROOT, 'test', 'b-ok.serial.test.ts'), PASSING);
-    const r = runScript();
-    expect(r.code).toBe(0);
-    expect(r.out).toContain('PASS');
-    expect(r.out).toContain('test/a-ok.serial.test.ts');
-    expect(r.out).toContain('test/b-ok.serial.test.ts');
-    expect(r.out).toContain('all 2 file(s) passed');
-    expect(r.out).toContain('pool=2');
-    const timing = JSON.parse(readFileSync(join(ROOT, '.context/serial-timings.json'), 'utf8'));
-    expect(timing).toMatchObject({ version: 1, lane: 'serial', complete: true });
-    expect(timing.files).toHaveLength(2);
-    for (const file of timing.files) {
-      expect(file.status).toBe('pass');
-      expect(file.durationMs).toBeGreaterThan(0);
-      expect(file.attempts).toHaveLength(1);
+    try {
+      const r = runScript();
+      expect(r.code).toBe(0);
+      expect(r.out).toContain('PASS');
+      expect(r.out).toContain('test/a-ok.serial.test.ts');
+      expect(r.out).toContain('test/b-ok.serial.test.ts');
+      expect(r.out).toContain('all 2 file(s) passed');
+      expect(r.out).toContain('pool=2');
+      const timing = JSON.parse(readFileSync(join(ROOT, '.context/serial-timings.json'), 'utf8'));
+      expect(timing).toMatchObject({ version: 1, lane: 'serial', complete: true });
+      expect(timing.files).toHaveLength(2);
+      for (const file of timing.files) {
+        expect(file.status).toBe('pass');
+        expect(file.durationMs).toBeGreaterThan(0);
+        expect(file.attempts).toHaveLength(1);
+      }
+    } finally {
+      rmSync(join(ROOT, 'test', 'a-ok.serial.test.ts'), { force: true });
+      rmSync(join(ROOT, 'test', 'b-ok.serial.test.ts'), { force: true });
     }
-    rmSync(join(ROOT, 'test', 'a-ok.serial.test.ts'));
-    rmSync(join(ROOT, 'test', 'b-ok.serial.test.ts'));
   });
 
   it('a failing file fails the run with its full log and a failed-files summary', () => {
@@ -122,31 +125,37 @@ describe('pooled serial runner', () => {
     const coverage = join(ROOT, 'coverage-failure');
     mkdirSync(coverage);
     writeFileSync(join(coverage, 'lane-manifest.json'), JSON.stringify({ complete: true }));
-    const r = runScript({ COVERAGE_DIR: coverage });
-    expect(r.code).toBe(1);
-    expect(existsSync(join(coverage, 'lane-manifest.json'))).toBe(false);
-    const timing = JSON.parse(readFileSync(join(ROOT, '.context/serial-timings.json'), 'utf8'));
-    expect(timing.complete).toBe(false);
-    expect(timing.files.find((file: { file: string }) => file.file.endsWith('z-bad.serial.test.ts')).status).toBe('fail');
-    // Full bun log of the failing file is echoed (its assertion name shows).
-    expect(r.out).toContain('POOL_SENTINEL_ASSERTION');
-    expect(r.out).toContain('1 file(s) failed');
-    expect(r.out).toContain('test/z-bad.serial.test.ts');
-    // The passing sibling still reports PASS (pool completes, no fail-fast).
-    expect(r.out).toContain('PASS');
-    rmSync(join(ROOT, 'test', 'a-ok.serial.test.ts'));
-    rmSync(join(ROOT, 'test', 'z-bad.serial.test.ts'));
+    try {
+      const r = runScript({ COVERAGE_DIR: coverage });
+      expect(r.code).toBe(1);
+      expect(existsSync(join(coverage, 'lane-manifest.json'))).toBe(false);
+      const timing = JSON.parse(readFileSync(join(ROOT, '.context/serial-timings.json'), 'utf8'));
+      expect(timing.complete).toBe(false);
+      expect(timing.files.find((file: { file: string }) => file.file.endsWith('z-bad.serial.test.ts')).status).toBe('fail');
+      // Full bun log of the failing file is echoed (its assertion name shows).
+      expect(r.out).toContain('POOL_SENTINEL_ASSERTION');
+      expect(r.out).toContain('1 file(s) failed');
+      expect(r.out).toContain('test/z-bad.serial.test.ts');
+      // The passing sibling still reports PASS (pool completes, no fail-fast).
+      expect(r.out).toContain('PASS');
+    } finally {
+      rmSync(join(ROOT, 'test', 'a-ok.serial.test.ts'), { force: true });
+      rmSync(join(ROOT, 'test', 'z-bad.serial.test.ts'), { force: true });
+    }
   });
 
   it('--dry-run-list lists every serial file without running anything', () => {
     writeFileSync(join(ROOT, 'test', 'a-ok.serial.test.ts'), PASSING);
-    const out = execFileSync(
-      'bash',
-      [join(ROOT, 'scripts', 'run-serial-tests.sh'), '--dry-run-list'],
-      { cwd: ROOT, encoding: 'utf-8', env: ENV },
-    );
-    expect(out.trim().split('\n')).toEqual(['test/a-ok.serial.test.ts']);
-    rmSync(join(ROOT, 'test', 'a-ok.serial.test.ts'));
+    try {
+      const out = execFileSync(
+        'bash',
+        [join(ROOT, 'scripts', 'run-serial-tests.sh'), '--dry-run-list'],
+        { cwd: ROOT, encoding: 'utf-8', env: ENV },
+      );
+      expect(out.trim().split('\n')).toEqual(['test/a-ok.serial.test.ts']);
+    } finally {
+      rmSync(join(ROOT, 'test', 'a-ok.serial.test.ts'), { force: true });
+    }
   });
 
   it('an externally-SIGTERMed file is rescued by a sequential re-run (phantom stays green)', () => {
@@ -185,11 +194,14 @@ it('passes after one external SIGTERM', () => {
   it('a hung file is killed by the per-file wall-clock timeout', () => {
     if (!hasTimeoutBin) return; // macOS without coreutils: no wrapper, documented
     writeFileSync(join(ROOT, 'test', 'h-hang.serial.test.ts'), HANGING);
-    const r = runScript({ GBRAIN_SERIAL_FILE_TIMEOUT: '3' });
-    expect(r.code).toBe(1);
-    expect(r.out).toContain('per-file timeout');
-    expect(r.out).toContain('test/h-hang.serial.test.ts');
-    rmSync(join(ROOT, 'test', 'h-hang.serial.test.ts'));
+    try {
+      const r = runScript({ GBRAIN_SERIAL_FILE_TIMEOUT: '3' });
+      expect(r.code).toBe(1);
+      expect(r.out).toContain('per-file timeout');
+      expect(r.out).toContain('test/h-hang.serial.test.ts');
+    } finally {
+      rmSync(join(ROOT, 'test', 'h-hang.serial.test.ts'), { force: true });
+    }
   }, 60000);
 
   it('dispatches heaviest-first from serial-weights.json (LPT); --dry-run-list stays discovery-ordered', () => {
