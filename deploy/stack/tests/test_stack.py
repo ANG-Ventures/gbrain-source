@@ -838,6 +838,9 @@ def test_watch_rearmed_with_a_stale_receipt_does_not_page_and_notes_the_missed_s
     assert f"cron job deploy-parity: missed its slot while disarmed ({window})" in first.err
     assert mod.main(["--host", "t", "--no-github"]) == 0
     assert capsys.readouterr() == ("", "")                      # the note appears once per episode
+    # the scheduler drops stderr on exit 0, so the note's durable copy is the notes log, also written once
+    log = (rd / mod.NOTES_FILE).read_text().splitlines()
+    assert len(log) == 1 and f"missed its slot while disarmed ({window})" in log[0], log
 
 
 def test_watch_rearmed_past_period_with_no_result_pages_overdue_once(watch, capsys, monkeypatch):

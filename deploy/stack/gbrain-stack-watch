@@ -23,8 +23,9 @@ The checks that need the docker socket or the host's GitHub credentials, i.e. wh
      (only once the stack is armed: <receipts_dir>/ARMED-AT exists, written by the cutover). A job whose ticks are
      skipped because /state/ARMED is missing (<job>.skipped.json) pages "disarmed since" past DISARMED_BOUND_S instead,
      but only while /state/ARMED is missing NOW (read in the cron container). The receipt outlives a re-arm until the
-     job's next real run, so once re-armed that job is a "missed its slot" note (stderr, once per episode, no page)
-     until period + grace after the re-arm, and pages as overdue after that
+     job's next real run, so once re-armed that job is a "missed its slot" note (no page: once per episode to stderr
+     and <receipts_dir>/stack-watch-notes.log, as the scheduler drops stderr on exit 0; re-armed = the later of the
+     marker mtime and the last skipped tick) until period + grace after the re-arm, and pages as overdue after that
 Pages once per episode: each finding has a key (a failed cron result's key carries its `ended`), the keys still open
 are kept in <receipts_dir>/stack-watch-state.json, and only keys not open on the previous run are printed. A finding
 that clears and comes back pages again. Silent + exit 0 when nothing is new; new findings on stdout + exit 1 (a
@@ -59,6 +60,7 @@ LS_REMOTE_STUCK_RUNS = 6
 FALLBACK_MIN = 3        # rerank requests in the last hour served by DeepInfra or by nobody, before it pages ...
 FALLBACK_PCT = 10       # ... and their share of all rerank requests in that hour
 STATE_FILE = "stack-watch-state.json"
+NOTES_FILE = "stack-watch-notes.log"   # notes (not pages), one line each, appended
 
 
 def sh(*cmd, timeout=30, merge=False):
@@ -297,11 +299,20 @@ def main(argv=None) -> int:
                     + " | ".join((r.get("tail") or [])[-3:])[:400])
             elif time.time() - p.stat().st_mtime > grace:
                 add(f"cron-stale:{job}", f"cron job {job}: last ok result is older than {grace // 3600} h")
-    # notes go to stderr (the cron run log, not #alerts), each once per episode like a finding
+    # notes are not pages: the scheduler delivers only stdout and DROPS stderr on exit 0 (hermes-agent
+    # cron/scheduler_script.py `_run_job_script`: `return True, stdout`), so each new note goes to stderr for a hand
+    # run and is appended to <receipts_dir>/NOTES_FILE, once per episode like a finding
     prev_notes = set() if a.check else set(prev_state.get("notes_open") or [])
     for k, t in notes:
         if k not in prev_notes:
-            print(f"gbrain stack {proj}: {t}", file=sys.stderr)
+            line = f"gbrain stack {proj}: {t}"
+            print(line, file=sys.stderr)
+            if not a.check:
+                try:
+                    with open(rd / NOTES_FILE, "a") as f:
+                        f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {line}\n")
+                except OSError:
+                    pass
     if notes:
         extra["notes_open"] = [k for k, _ in notes]
     out = [t for _, t in found] if a.check else page_new(found, rd / STATE_FILE, extra)
