@@ -21,7 +21,10 @@ The checks that need the docker socket or the host's GitHub credentials, i.e. wh
   6. rerank-tunnel runs when the host profile has rerank_tunnel = true
   7. each cron job's latest result line in <receipts_dir>/<job>.json is ok and not older than its period + grace
      (only once the stack is armed: <receipts_dir>/ARMED-AT exists, written by the cutover). A job whose ticks are
-     skipped because /state/ARMED is missing (<job>.skipped.json) pages "disarmed since" past DISARMED_BOUND_S instead
+     skipped because /state/ARMED is missing (<job>.skipped.json) pages "disarmed since" past DISARMED_BOUND_S instead,
+     but only while /state/ARMED is missing NOW (read in the cron container). The receipt outlives a re-arm until the
+     job's next real run, so once re-armed that job is a "missed its slot" note (stderr, once per episode, no page)
+     until period + grace after the re-arm, and pages as overdue after that
 Pages once per episode: each finding has a key (a failed cron result's key carries its `ended`), the keys still open
 are kept in <receipts_dir>/stack-watch-state.json, and only keys not open on the previous run are printed. A finding
 that clears and comes back pages again. Silent + exit 0 when nothing is new; new findings on stdout + exit 1 (a
@@ -151,6 +154,16 @@ def disarmed_streak(rd: Path, job: str):
         return None
 
 
+def armed_now(cid: str):
+    """mtime of /state/ARMED in the cron container (the re-arm time: every arm path touches it), False when it is
+    missing, None when the probe gives no answer (the disarmed finding then falls back to the skip receipt alone)."""
+    rc, out = sh("docker", "exec", cid, "sh", "-c",
+                 "if [ -e /state/ARMED ]; then stat -c %Y /state/ARMED; else echo missing; fi")
+    if rc == 0 and out == "missing":
+        return False
+    return float(out) if rc == 0 and out.isdigit() else None
+
+
 def get_json(url, timeout=8):
     # only the stack's own published ports on this host's loopback, over plain http (never file:// or a remote)
     p = urllib.parse.urlsplit(url)
@@ -245,11 +258,23 @@ def main(argv=None) -> int:
             add("rerank-logs", "docker logs rerank-proxy failed: fallback use unknown")
         else:
             found.extend(rerank_log_findings(log))
+    notes: list[tuple[str, str]] = []
     if (rd / "ARMED-AT").exists():
         armed = (rd / "ARMED-AT").stat().st_mtime
+        rearmed = armed_now(cids["cron"]) if "cron" in cids else None
         for job, grace in PERIOD_GRACE_S.items():
             p = rd / f"{job}.json"
             skip = disarmed_streak(rd, job)
+            if skip is not None and rearmed:   # re-armed since: the receipt waits for the job's next real run
+                since, _, _, _ = skip
+                window = f"window {since} to {time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(rearmed))}"
+                if time.time() - rearmed > grace:
+                    add(f"missed-overdue:{job}:{since}", f"cron job {job}: no result since the stack was re-armed "
+                        f"(missed its slot while disarmed, {window})")
+                else:
+                    notes.append((f"missed:{job}:{since}", f"cron job {job}: missed its slot while disarmed "
+                                  f"({window}); runs at its next slot"))
+                continue
             if skip is not None:          # ticks are being skipped: say so in place of the generic stale/none
                 since, n, at, age = skip
                 if age > DISARMED_BOUND_S:
@@ -267,6 +292,13 @@ def main(argv=None) -> int:
                     + " | ".join((r.get("tail") or [])[-3:])[:400])
             elif time.time() - p.stat().st_mtime > grace:
                 add(f"cron-stale:{job}", f"cron job {job}: last ok result is older than {grace // 3600} h")
+    # notes go to stderr (the cron run log, not #alerts), each once per episode like a finding
+    prev_notes = set() if a.check else set(prev_state.get("notes_open") or [])
+    for k, t in notes:
+        if k not in prev_notes:
+            print(f"gbrain stack {proj}: {t}", file=sys.stderr)
+    if notes:
+        extra["notes_open"] = [k for k, _ in notes]
     out = [t for _, t in found] if a.check else page_new(found, rd / STATE_FILE, extra)
     if not out:
         return 0
