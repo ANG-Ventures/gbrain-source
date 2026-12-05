@@ -9,16 +9,16 @@ docker_host_gw  = "host.docker.internal"   # OrbStack name for the host loopback
 # the build every container of this host runs: ANG-Ventures/gbrain-source commit, built per arch by `gbrainctl build`
 # Pinned by card t_bb0e9194: master 7969d968 = 9bd1cfeb (what ~/gbrain/app serves, read 2026-11-23) + deploy/stack
 # (#10, #11); `git diff 9bd1cfeb 7969d968 -- . ':!deploy/stack'` is empty, so the app code is the launchd serve's.
-revision        = "d82d4c0fba9f16555e0fcee0f879492782511b7c"
-server_image    = "gbrain-server:d82d4c0fba9f-arm64"
-rerank_image    = "gbrain-rerank:d82d4c0fba9f-arm64"
-cron_image      = "gbrain-cron:d82d4c0fba9f-arm64"
-# Built on the Studio by `gbrainctl build --host studio` 2026-12-04 06:28 PT (t_117f095d, BUILD=ok in 92 s), each
+revision        = "0e119dc81a1775a63a8b15349559edb619b7b6a4"
+server_image    = "gbrain-server:0e119dc81a17-arm64"
+rerank_image    = "gbrain-rerank:0e119dc81a17-arm64"
+cron_image      = "gbrain-cron:0e119dc81a17-arm64"
+# Built on the Studio by `gbrainctl build --host studio` 2026-12-05 12:33 PT (t_42d153a5, BUILD=ok in 111 s), each
 # labelled org.opencontainers.image.revision=<revision>, User 502:20. Local image ids (config digests; these images
 # are never pushed, compose runs them with pull_policy: never, so the revision label is what status/watch check):
-#   server sha256:fcef116b6eeab3b19fb9c699d05a86a7334fd516164f53333fa90467fef030d7
-#   rerank sha256:356264492ebff4f0a82c10e5dfd82568c46aca9d1b05dcd04051d8fe2c4a086f
-#   cron   sha256:b7bf9f5c00f642bf547d08c6451ed53432fa94938734d0e7ceed48cf630b1eda
+#   server sha256:e23053132901a53100a5da5f4c25a3abdadef7d788881e26946982ccfbf68e53
+#   rerank sha256:abe9696aac576e82a863cea91cb539dc451d714f1e43ea268183a4021c08e00c
+#   cron   sha256:38ecdfcf7c577d5e4b437869fc909f75759393f9c5baf697e133d0bf8abc4eff
 
 # compose (the checkout `gbrainctl` runs from is the deploy tree; compose files are relative to deploy/stack)
 compose_project = "gbrain"
