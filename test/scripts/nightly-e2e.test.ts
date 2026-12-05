@@ -64,7 +64,25 @@ describe('nightly E2E scheduling', () => {
       expect(step.run).not.toContain('${{ ' + fullProfile + ' }}');
     }
   });
-  test('the four actual runner partitions cover the complete default discovery exactly once', () => {
+  // Shard counts are read from e2e.yml, never re-typed here: a job whose SHARD
+  // denominator, artifact names or merge manifest disagree with its matrix
+  // would silently drop (or double-run) files (t_fc32f5be).
+  const matrixShards = (jobName: string, run: (step: any) => boolean) => {
+    const workflow = load(readFileSync(join(repo, '.github/workflows/e2e.yml'), 'utf8')) as any;
+    const job = workflow.jobs[jobName];
+    const cells: number[] = job.strategy.matrix.shard;
+    expect(cells).toEqual(Array.from({ length: cells.length }, (_, i) => i + 1));
+    const step = job.steps.find(run);
+    expect(step.env.SHARD, `${jobName} SHARD must divide by its ${cells.length} matrix cells`).toBe(`\${{ matrix.shard }}/${cells.length}`);
+    return { workflow, job, cells };
+  };
+  test('the actual runner partitions (count read from e2e.yml) cover the complete default discovery exactly once', () => {
+    const { workflow, cells } = matrixShards('coverage-full-e2e', (step: any) => step.run === 'bash scripts/run-e2e.sh');
+    const m = cells.length;
+    const report = workflow.jobs['coverage-full-report'].steps.find((step: any) => step.name === 'Merge full corpus').run;
+    expect(report).toContain(`scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/coverage-artifacts" ${m} "$GITHUB_SHA"`);
+    expect(report).toContain(cells.map(n => `e2e-${n}`).join(',') + ' ');
+    expect(report).not.toContain(`e2e-${m + 1}`);
     const discover = (shard: string) => {
       const result = spawnSync('bash', ['scripts/run-e2e.sh', '--dry-run-list'], {
         cwd: repo, encoding: 'utf8', env: { ...process.env, SHARD: shard, COVERAGE_DIR: '' },
@@ -78,20 +96,45 @@ describe('nightly E2E scheduling', () => {
     expect(discover('').sort()).toEqual(corpus);
     const byName = spawnSync('bash', ['scripts/run-e2e.sh', '--dry-run-list', ...liveKeyOnly], { cwd: repo, encoding: 'utf8', env: { ...process.env, SHARD: '', COVERAGE_DIR: '' } });
     expect(byName.stdout.trim().split('\n')).toEqual(liveKeyOnly);
-    const partitions = [1, 2, 3, 4].map(n => discover(`${n}/4`));
+    const partitions = cells.map(n => discover(`${n}/${m}`));
     expect(partitions.every(files => files.length > 0)).toBe(true);
     expect(partitions.flat().sort()).toEqual(corpus);
     expect(new Set(partitions.flat()).size).toBe(corpus.length);
     fixture(root => {
-      const verify = () => spawnSync(process.execPath, ['scripts/verify-nightly-e2e.ts', root, '4', 'fixture-sha'], {
-        cwd: repo, encoding: 'utf8', env: { ...process.env, SHARD: '3/4', COVERAGE_DIR: join(root, 'unused') },
+      const verify = () => spawnSync(process.execPath, ['scripts/verify-nightly-e2e.ts', root, String(m), 'fixture-sha'], {
+        cwd: repo, encoding: 'utf8', env: { ...process.env, SHARD: `1/${m}`, COVERAGE_DIR: join(root, 'unused') },
       });
       const complete = verify();
       expect(complete.status, complete.stderr).toBe(0);
-      expect(complete.stdout).toContain(`all ${corpus.length} files accounted for across 4 isolated workers`);
-      rmSync(join(root, 'coverage-full-e2e-4/executed-files.txt'));
+      expect(complete.stdout).toContain(`all ${corpus.length} files accounted for across ${m} isolated workers`);
+      rmSync(join(root, `coverage-full-e2e-${m}/executed-files.txt`));
       expect(verify().status).toBe(1);
     }, partitions);
+  });
+  test('the nightly serial shards (count read from e2e.yml) cover the serial discovery exactly once, with one artifact and manifest lane per cell', () => {
+    const { workflow, job, cells } = matrixShards('coverage-full-serial', (step: any) => step.run === 'bun run test:serial');
+    const m = cells.length;
+    for (const [stepName, artifact] of [['Upload receipts', 'receipts-full-serial-'], ['Upload coverage', 'coverage-full-serial-']]) {
+      const step = job.steps.find((step: any) => step.name === stepName);
+      expect(step.if).toBe('always()');
+      expect(step.with.name).toBe(artifact + '${{ matrix.shard }}');
+    }
+    const merge = workflow.jobs['coverage-full-report'].steps.find((step: any) => step.name === 'Merge full corpus').run;
+    const expectLanes = merge.match(/--manifest-expect (\S+)/)[1].split(',');
+    expect(expectLanes.filter((lane: string) => lane.startsWith('serial'))).toEqual(cells.map(n => `serial-${n}`));
+    const discover = (shard: string) => {
+      const result = spawnSync('bash', ['scripts/run-serial-tests.sh', '--dry-run-list'], {
+        cwd: repo, encoding: 'utf8', env: { ...process.env, SHARD: shard, COVERAGE_DIR: '' },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim().split('\n').filter(Boolean);
+    };
+    const corpus = discover('').sort();
+    expect(corpus.length).toBeGreaterThan(0);
+    const partitions = cells.map(n => discover(`${n}/${m}`));
+    expect(partitions.every(files => files.length > 0)).toBe(true);
+    expect(partitions.flat().sort()).toEqual(corpus);
+    expect(new Set(partitions.flat()).size).toBe(corpus.length);
   });
   test('nightly jobs preserve job-local Postgres, independent artifacts, always-reporting and required execution evidence', () => {
     const workflow = load(readFileSync(join(repo, '.github/workflows/e2e.yml'), 'utf8')) as any;
