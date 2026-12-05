@@ -20,7 +20,7 @@ pg_volume       = "gbrainswapdrill_a_pg"
 ports           = { pg = 15433, serve = 18291, rerank = 18281 }
 relay_ports     = { anthropic = 18810 }
 rerank_tunnel        = true                 # the real GPU path from this box (read-only use of zerank-native)
-rerank_tunnel_target = "ace@192.168.1.216"
+rerank_tunnel_target = "ace@10.37.10.216"
 rerank_primary       = "http://rerank-tunnel:18084"
 nas_backup       = false                    # the drill cron is never armed; no NAS key is rendered
 stack_uid        = 1000
