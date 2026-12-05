@@ -9,10 +9,10 @@ docker_host_gw  = "host.docker.internal"   # OrbStack name for the host loopback
 # the build every container of this host runs: ANG-Ventures/gbrain-source commit, built per arch by `gbrainctl build`
 # Pinned by card t_bb0e9194: master 7969d968 = 9bd1cfeb (what ~/gbrain/app serves, read 2026-11-23) + deploy/stack
 # (#10, #11); `git diff 9bd1cfeb 7969d968 -- . ':!deploy/stack'` is empty, so the app code is the launchd serve's.
-revision        = "0e119dc81a1775a63a8b15349559edb619b7b6a4"
-server_image    = "gbrain-server:0e119dc81a17-arm64"
-rerank_image    = "gbrain-rerank:0e119dc81a17-arm64"
-cron_image      = "gbrain-cron:0e119dc81a17-arm64"
+revision        = "2a17413b3373791793163a197b6a7e6fd8460c47"
+server_image    = "gbrain-server:2a17413b3373-arm64"
+rerank_image    = "gbrain-rerank:2a17413b3373-arm64"
+cron_image      = "gbrain-cron:2a17413b3373-arm64"
 # Built on the Studio by `gbrainctl build --host studio` 2026-12-05 12:33 PT (t_42d153a5, BUILD=ok in 111 s), each
 # labelled org.opencontainers.image.revision=<revision>, User 502:20. Local image ids (config digests; these images
 # are never pushed, compose runs them with pull_policy: never, so the revision label is what status/watch check):
