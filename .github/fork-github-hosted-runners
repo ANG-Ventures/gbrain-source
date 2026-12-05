@@ -11,3 +11,6 @@
 # shards (verify-nightly-e2e count 6, manifest-expect serial-1,serial-2,...,e2e-1..e2e-6).
 # On ubuntu-latest upstream's split overran its timeout-minutes (serial ~36 min of 30,
 # e2e shard 4 59-60 min of 60); the jobs are slower, not hung.
+# test/scripts/nightly-e2e.test.ts reads both shard counts from e2e.yml's matrices (t_fc32f5be)
+# and checks each job's SHARD denominator, artifact names and manifest lanes against its
+# matrix, then runs the real discovery partition: change the matrix and the rest together.
