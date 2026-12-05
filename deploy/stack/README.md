@@ -114,7 +114,7 @@ shared_buffers were colder).
 2. Create the 1P secure note `gbrain stack secrets v1` (Engineering vault) with four `KEY=base64` lines:
    * `TUNNEL_SSH_KEY_B64` a NEW ed25519 key for the rerank tunnel; authorize its public half on ACE-AI in
      `~ace/.ssh/authorized_keys` as `restrict,port-forwarding,permitopen="127.0.0.1:8084" ssh-ed25519 AAAA... gbrain-stack-tunnel`
-   * `TUNNEL_KNOWN_HOSTS_B64` `ssh-keyscan -t ed25519 192.168.1.216 > /tmp/kh-ai`, then check it (below), then
+   * `TUNNEL_KNOWN_HOSTS_B64` `ssh-keyscan -t ed25519 10.37.10.216 > /tmp/kh-ai`, then check it (below), then
      `base64 < /tmp/kh-ai`
    * `NAS_SSH_KEY_B64` the key restic uses for `truenas_admin@192.168.1.159` (today the Studio's `~/.ssh/id_ed25519`;
      a dedicated key authorized for that user is the better choice)
@@ -125,7 +125,7 @@ shared_buffers were colder).
    the one the host itself reports over the Studio's existing, already-trusted ssh (the connection the launchd
    tunnel and restic use today). The two lines of each pair must be identical; if not, stop:
    ```
-   ssh-keygen -lf /tmp/kh-ai;  ssh ace@192.168.1.216 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+   ssh-keygen -lf /tmp/kh-ai;  ssh ace@10.37.10.216 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
    ssh-keygen -lf /tmp/kh-nas; ssh truenas_admin@192.168.1.159 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
    rm /tmp/kh-ai /tmp/kh-nas   # after the note is saved
    ```
