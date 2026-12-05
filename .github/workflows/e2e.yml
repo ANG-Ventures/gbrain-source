@@ -1115,6 +1115,13 @@ jobs:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Fork (t_3a04a1cf): upstream runs this lane whole on ubicloud-standard-8 (16-20 min);
+    # on the fork's ubuntu-latest the same files run 2.55x slower (~36 min whole), so it
+    # is split in two weighted shards (~19 min each) instead of raising the hang budget.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1132,6 +1139,7 @@ jobs:
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
       - run: bun run test:serial
         env:
+          SHARD: ${{ matrix.shard }}/2
           COVERAGE_DIR: ${{ runner.temp }}/coverage
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_RECEIPT_LANE: full-serial
@@ -1139,7 +1147,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: receipts-full-serial
+          name: receipts-full-serial-${{ matrix.shard }}
           path: ${{ runner.temp }}/receipts
           retention-days: 14
           if-no-files-found: warn
@@ -1148,7 +1156,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
-          name: coverage-full-serial
+          name: coverage-full-serial-${{ matrix.shard }}
           path: ${{ runner.temp }}/coverage
           retention-days: 14
           if-no-files-found: ignore
@@ -1205,10 +1213,12 @@ jobs:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # Fork (t_3a04a1cf): 6 shards, not upstream's 4 on ubicloud-standard-4; on ubuntu-latest
+    # the 4-way split measured 42/41/49/59 min against this 60-min cap (6-way: max ~34).
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -1261,14 +1271,14 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
           GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1'
           GBRAIN_MODEL_DISCOVERY: 'off'
-      - name: Full e2e shard ${{ matrix.shard }}/4 with coverage
+      - name: Full e2e shard ${{ matrix.shard }}/6 with coverage
         # run-e2e.sh redirects HOME, so COVERAGE_DIR must be absolute; its
         # env scrub keeps non-GBRAIN vars, so COVERAGE_DIR and
         # E2E_FILE_TIMEOUT_SECS survive. 300s/file absorbs instrumentation
         # overhead on the slowest files (the default cap is 180s).
         run: bash scripts/run-e2e.sh
         env:
-          SHARD: ${{ matrix.shard }}/4
+          SHARD: ${{ matrix.shard }}/6
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
           COVERAGE_DIR: ${{ runner.temp }}/coverage
@@ -1367,11 +1377,11 @@ jobs:
         env:
           COVERAGE_CORPUS: fullCorpus
         run: |
-          bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/coverage-artifacts" 4 "$GITHUB_SHA"
+          bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/coverage-artifacts" 6 "$GITHUB_SHA"
           bun scripts/merge-lcov.ts \
             --out-lcov "$RUNNER_TEMP/coverage-full-merged/lcov.info" \
             --out-json "$RUNNER_TEMP/coverage-full-merged/summary.json" \
-            --manifest-expect shard-1,shard-2,shard-3,shard-4,shard-5,shard-6,shard-7,shard-8,shard-9,shard-10,shard-11,shard-12,shard-13,shard-14,shard-15,shard-16,shard-17,shard-18,shard-19,shard-20,shard-21,shard-22,shard-23,shard-24,shard-25,shard-26,shard-27,shard-28,shard-29,shard-30,shard-31,shard-32,shard-33,shard-34,shard-35,shard-36,shard-37,shard-38,shard-39,shard-40,shard-41,shard-42,shard-43,shard-44,shard-45,shard-46,serial,slow,e2e-1,e2e-2,e2e-3,e2e-4 \
+            --manifest-expect shard-1,shard-2,shard-3,shard-4,shard-5,shard-6,shard-7,shard-8,shard-9,shard-10,shard-11,shard-12,shard-13,shard-14,shard-15,shard-16,shard-17,shard-18,shard-19,shard-20,shard-21,shard-22,shard-23,shard-24,shard-25,shard-26,shard-27,shard-28,shard-29,shard-30,shard-31,shard-32,shard-33,shard-34,shard-35,shard-36,shard-37,shard-38,shard-39,shard-40,shard-41,shard-42,shard-43,shard-44,shard-45,shard-46,serial-1,serial-2,slow,e2e-1,e2e-2,e2e-3,e2e-4,e2e-5,e2e-6 \
             "$RUNNER_TEMP/coverage-artifacts"
       - name: Coverage summary → step summary
         if: steps.shards.outputs.state == 'complete'
@@ -1549,7 +1559,7 @@ jobs:
           path: ${{ runner.temp }}/e2e-execution
       - name: Verify complete nightly execution
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
-        run: bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/e2e-execution" 4 "$GITHUB_SHA"
+        run: bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/e2e-execution" 6 "$GITHUB_SHA"
 
   # Full CI on pull requests (docs/ci-event-parity.md#full-ci-on-pull-requests): the E2E
   # check merge-train reads. E2E does not run on pull_request events; it runs

@@ -97,10 +97,10 @@ describe('nightly E2E scheduling', () => {
     const workflow = load(readFileSync(join(repo, '.github/workflows/e2e.yml'), 'utf8')) as any;
     const job = workflow.jobs['coverage-full-e2e'];
     expect(job.if).toBe(fullProfile);
-    expect(job.strategy).toEqual({ 'fail-fast': false, matrix: { shard: [1, 2, 3, 4] } });
+    expect(job.strategy).toEqual({ 'fail-fast': false, matrix: { shard: [1, 2, 3, 4, 5, 6] } });
     expect(job.services.postgres.image).toBe('pgvector/pgvector:pg16');
     const run = job.steps.find((step: any) => step.run === 'bash scripts/run-e2e.sh');
-    expect(run.env.SHARD).toBe('${{ matrix.shard }}/4');
+    expect(run.env.SHARD).toBe('${{ matrix.shard }}/6');
     expect(run.env.DATABASE_URL).toContain('/gbrain_test');
     expect(run.env.COVERAGE_DIR).toBe('${{ runner.temp }}/coverage');
     const bootstrap = job.steps.find((step: any) => step.name === 'Bootstrap isolated E2E schema');
@@ -133,8 +133,8 @@ describe('nightly E2E scheduling', () => {
     expect(report.if).toBe(`always() && (${fullProfile})`);
     const mergeStep = report.steps.find((step: any) => step.name === 'Merge full corpus');
     const merge = mergeStep.run;
-    expect(merge).toContain('scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/coverage-artifacts" 4 "$GITHUB_SHA"');
-    expect(merge).toContain(',e2e-1,e2e-2,e2e-3,e2e-4');
+    expect(merge).toContain('scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/coverage-artifacts" 6 "$GITHUB_SHA"');
+    expect(merge).toContain(',serial-1,serial-2,slow,e2e-1,e2e-2,e2e-3,e2e-4,e2e-5,e2e-6 ');
     const classify = report.steps.find((step: any) => step.name === 'Classify full E2E shards');
     expect(report.steps.indexOf(classify)).toBeLessThan(report.steps.indexOf(mergeStep));
     expect(classify.id).toBe('shards');
@@ -156,7 +156,7 @@ describe('nightly E2E scheduling', () => {
     expect(status.needs).not.toContain('coverage-full-report');
     const validate = status.steps.find((step: any) => step.name === 'Verify complete nightly execution');
     expect(validate.if).toBe(fullProfile);
-    expect(validate.run).toBe('bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/e2e-execution" 4 "$GITHUB_SHA"');
+    expect(validate.run).toBe('bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/e2e-execution" 6 "$GITHUB_SHA"');
   });
   test('manual full corpus is opt-in and uses the complete scheduled profile without cancelling ordinary runs', () => {
     const workflow = load(readFileSync(join(repo, '.github/workflows/e2e.yml'), 'utf8')) as any;

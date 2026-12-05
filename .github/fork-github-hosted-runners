@@ -5,3 +5,9 @@
 # parity merge. While this file exists, upstream tests that assert Ubicloud machine sizes
 # skip, and test/fork-features.test.ts fails if any workflow names an
 # ubicloud- label again (a parity merge that re-introduced one would queue forever).
+#
+# Re-apply after each parity merge as well (t_3a04a1cf): e2e.yml's nightly coverage-full-serial
+# runs as a 2-shard matrix (SHARD: N/2, artifacts *-full-serial-N) and coverage-full-e2e as 6
+# shards (verify-nightly-e2e count 6, manifest-expect serial-1,serial-2,...,e2e-1..e2e-6).
+# On ubuntu-latest upstream's split overran its timeout-minutes (serial ~36 min of 30,
+# e2e shard 4 59-60 min of 60); the jobs are slower, not hung.
