@@ -632,3 +632,26 @@ def test_rollback_refuses_a_swapped_host(tmp_path):
                         str(STACK / "standby" / "drill" / "drill-a.toml"), "--stack-dir", str(tmp_path), "--drill"],
                        capture_output=True, text=True)
     assert r.returncode == 2 and "a standby swap changed this host" in r.stderr
+
+
+def test_repin_brings_the_rerank_pair_to_the_pin_and_never_the_link(tmp_path, monkeypatch):
+    """t_a345d504: repin recreated only server + cron, so nas-fleet's rerank-proxy/tunnel stayed on the image of the
+    last seed (7969d9685cfb) across two pin bumps and `gbrainctl status` read drift. The pair is stateless: repin now
+    ups it; postgres and the link are still never recreated."""
+    CP = subprocess.CompletedProcess
+    h = host("nas-fleet")
+    calls = []
+    monkeypatch.setattr(SB.G, "read_role", lambda stack: "standby")
+    monkeypatch.setattr(SB, "container", lambda proj, svc: {"id": svc, "started_at": "t", "running": False})
+    monkeypatch.setattr(SB, "primary_revision", lambda host, sb: h["revision"])
+    monkeypatch.setattr(SB, "run", lambda argv, **kw: CP(argv, 0, "", ""))
+    monkeypatch.setattr(SB, "compose", lambda hh, st, args, **k: calls.append(args) or CP(args, 0, "", ""))
+    monkeypatch.setattr(SB, "observe", lambda *a: {})
+    monkeypatch.setattr(SB, "verdict", lambda o, lag: {"eligible": True, "last": "STANDBY=FRESH ELIGIBLE=yes"})
+    assert SB.cmd_repin(h, {"lag_page_s": 60}, tmp_path, True) == 0
+    assert calls == [["--profile", "promoted", "up", "--no-start", "--no-deps", "--force-recreate", "server", "cron"],
+                     ["up", "-d", "--no-deps", "rerank-proxy", "rerank-tunnel"]]
+    assert not any("primary-link" in c or "postgres" in c for c in calls)
+    # a failed rerank up fails the repin (the operator reads REPIN=fail, not a silent drift)
+    monkeypatch.setattr(SB, "compose", lambda hh, st, args, **k: CP(args, 1 if "rerank-proxy" in args else 0, "", "x"))
+    assert SB.cmd_repin(h, {"lag_page_s": 60}, tmp_path, True) == 1

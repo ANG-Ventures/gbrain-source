@@ -18,8 +18,9 @@ minus the graph replica (gbrain is one Postgres), plus the rerank path the docto
   gbrainctl standby repin  --host H [--no-render]
                                             after a pin bump: render, then `compose up --no-start --no-deps
                                             --force-recreate server cron` (created, never started; postgres and the
-                                            link are never recreated, their id + StartedAt read before and after), then
-                                            the doctor. Refused (rc 3) where server or cron runs or ROLE is primary.
+                                            link are never recreated, their id + StartedAt read before and after),
+                                            `compose up -d --no-deps` the rerank pair (stateless), then the doctor.
+                                            Refused (rc 3) where server or cron runs or ROLE is primary.
   Exit 0 = FRESH and ELIGIBLE (status) / ok, 1 = anything else, 2 = usage, 3 = refused.
 
 FRESH: the replica is in recovery and streaming with lag <= [standby] lag_page_s (60). lag_s = 0 when it has replayed
@@ -834,9 +835,14 @@ def cmd_repin(host: dict, sb: dict, stack: Path, no_render: bool) -> int:
              for c in [container(host["compose_project"], s)]}
     moved = [s for s in before if before[s] != after[s]]
     print(f"untouched: " + " ".join(f"{s}={(after[s] or ('-',))[0]}" for s in after) + (f" MOVED={moved}" if moved else ""))
+    # the rerank pair is stateless and off the replication path: bring it to the pin too, as seed starts it (else it
+    # stays on the image of the last seed and `gbrainctl status` reads drift; t_a345d504). The link stays as it is.
+    r = compose(host, stack, ["up", "-d", "--no-deps", "rerank-proxy"]
+                + (["rerank-tunnel"] if host.get("rerank_tunnel") else []))
+    print(f"up rerank rc={r.returncode}" + (f" {r.stderr.strip()[-200:]}" if r.returncode else ""))
     v = verdict(observe(host, sb, stack), sb["lag_page_s"])
     print(v["last"])
-    ok = not moved and v["eligible"]
+    ok = not moved and v["eligible"] and r.returncode == 0
     print(f"REPIN={'ok' if ok else 'fail'} host={name} revision={host['revision'][:12]}")
     return 0 if ok else 1
 
