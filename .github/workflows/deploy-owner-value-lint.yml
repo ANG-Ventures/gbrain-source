@@ -41,10 +41,11 @@ jobs:
       - name: Owner-value lint (ratchet against deploy/owner_value_lint.json)
         if: github.event_name != 'pull_request'
         run: python3 deploy/owner_value_lint.py
-      # On a PR the BASE branch owns the baseline (card t_da464095): the head's counts are checked against
-      # origin/<base>'s deploy/owner_value_lint.json, so a PR cannot raise its own count. A new row's reason may
-      # be the PR body naming the path; the body goes through env and a file, never into the script text.
-      - name: Owner-value lint (PR; the base branch owns the baseline)
+      # On a PR the BASE branch owns the whole config (card t_da464095): the head's tree is scanned with
+      # origin/<base>'s deploy/owner_value_lint.json; the head's file may only lower a count. The one reviewed
+      # escape is a PR body line `owner-value-config-change: <reason>`; the body goes through env and a file,
+      # never into the script text.
+      - name: Owner-value lint (PR; the base branch owns the config)
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}

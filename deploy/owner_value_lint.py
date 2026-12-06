@@ -24,12 +24,16 @@ Ratchet: `baseline` {class: {path: {"count": n, "lines": [...]}}}. A file at or 
 reported as "lower the count to N"); above it, or a file not in the class's baseline, FAILS. "lines" is where the
 hits were when the count was recorded; it is information for the reader and is not enforced.
 
-The base branch owns the baseline (card t_da464095). With --base-ref (the PR job passes origin/<base>), the head's
-deploy/owner_value_lint.json is checked against the base's copy (git show REF:deploy/owner_value_lint.json): a row
-may only go DOWN; a raised count FAILS naming the class and file; a row the base does not have is accepted only at
-the file's measured count and with a reason (a non-empty "why" on the row, or the PR body (--pr-body) naming the
-path). The patterns in force are the base's plus any the head adds (a PR cannot drop one). A base with no file is the
-first landing: the head's file is used alone. On master (no --base-ref) the file in the tree is used.
+The base branch owns the WHOLE config on a PR (card t_da464095, operator ruling 2026-12-06). With --base-ref (the
+PR job passes origin/<base>), the patterns, allow_paths and baseline in force are the base's
+(git show REF:deploy/owner_value_lint.json), and the head's tree is scanned with them. The head's own
+deploy/owner_value_lint.json is checked only as a diff against the base's: it may LOWER a count (a dropped row is
+lowered to 0), and nothing else. A removed or added pattern, an added or removed allow_paths entry, a new baseline
+row or a raised count FAILS, naming it. The single reviewed escape is a PR body line (--pr-body)
+  owner-value-config-change: <reason>
+with which the head's file is in force, as on master, and every config change is printed as INFO; the operator
+reads such a PR by hand. A base with no file is the first landing: the head's file is used alone. On master
+(no --base-ref) the file in the tree is used.
 
 Exit 0 clean, 1 on any FAIL, 2 usage/config error. Last line: OWNER_VALUE_LINT=ok|fail <n> finding(s) (on stderr
 with --json, so stdout is the JSON alone).
@@ -57,6 +61,7 @@ NOQA_ROW = "noqa"                 # baseline row for lines carrying the marker; 
 ROWS = CLASSES + (NOQA_ROW,)
 CONFIG_REL = "deploy/owner_value_lint.json"
 LOOPBACK = {"127.0.0.1", "0.0.0.0"}
+ESCAPE = "owner-value-config-change"   # the one reviewed escape (PR body line); see the docstring
 
 
 def tracked(repo: Path) -> list[str]:
@@ -151,57 +156,64 @@ def counts(cfg: dict, cls: str) -> dict[str, int]:
             for k, v in ((cfg.get("baseline") or {}).get(cls) or {}).items()}
 
 
-def row_why(cfg: dict, cls: str, rel: str) -> str:
-    v = ((cfg.get("baseline") or {}).get(cls) or {}).get(rel)
-    return str(v.get("why") or "").strip() if isinstance(v, dict) else ""
+def escape_reason(pr_body: str) -> str:
+    """The single reviewed escape: a PR body line `owner-value-config-change: <reason>` (non-empty reason)."""
+    m = re.search(rf"(?m)^\s*{re.escape(ESCAPE)}:[ \t]*(\S.*)$", pr_body or "")
+    return m.group(1).strip() if m else ""
 
 
-def merge_patterns(cfg: dict, base: dict) -> None:
-    """The base's patterns stay in force: the head may add a pattern, never drop one."""
+def config_diff(cfg: dict, base: dict) -> list[dict]:
+    """The head's config vs the base's. A count may go down; every other change is listed (a FAIL unless escaped)."""
+    out = []
+
+    def rec(rule, path, msg):
+        out.append({"rule": rule, "path": path, "msg": f"{CONFIG_REL}: {msg}"})
     for cls in CLASSES:
-        have = {rx.pattern for rx in cfg["_re"][cls]}
-        cfg["_re"][cls] += [rx for rx in base["_re"][cls] if rx.pattern not in have]
-
-
-def against_base(cfg: dict, base: dict, found: dict, pr_body: str) -> tuple[list[dict], list[dict]]:
-    """The head's baseline file vs the base's: rows only go down; a new row needs its measured count and a reason."""
-    fails, infos = [], []
+        hp, bp = cfg["patterns"][cls], base["patterns"][cls]
+        for x in bp:
+            if x not in hp:
+                rec(f"{cls}_pattern_dropped", CONFIG_REL, f"drops a {cls} pattern: {x}")
+        for x in hp:
+            if x not in bp:
+                rec(f"{cls}_pattern_added", CONFIG_REL, f"adds a {cls} pattern: {x}")
+    ha, ba = set(cfg.get("allow_paths") or {}), set(base.get("allow_paths") or {})
+    for rel in sorted(ha - ba):
+        rec("allow_paths_added", rel, f"allow_paths adds {rel}")
+    for rel in sorted(ba - ha):
+        rec("allow_paths_removed", rel, f"allow_paths removes {rel}")
     for cls in ROWS:
         b, h = counts(base, cls), counts(cfg, cls)
         for rel, n in sorted(h.items()):
-            have = len(found[cls].get(rel, []))
-            if rel in b:
-                if n > b[rel]:
-                    fails.append({"rule": f"{cls}_baseline_raised", "path": rel, "count": n, "baseline": b[rel],
-                                  "msg": f"{CONFIG_REL}: {cls} count for {rel} raised {b[rel]} -> {n}; the base "
-                                         f"branch owns the baseline, a PR may only lower it"})
-            elif n != have:
-                fails.append({"rule": f"{cls}_baseline_new_row", "path": rel, "count": n, "baseline": None,
-                              "msg": f"{CONFIG_REL}: new {cls} row for {rel} says {n}, the file has {have}; a new "
-                                     f"row is recorded at its measured count"})
-            elif not (row_why(cfg, cls, rel) or rel in pr_body):
-                fails.append({"rule": f"{cls}_baseline_new_row", "path": rel, "count": n, "baseline": None,
-                              "msg": f"{CONFIG_REL}: new {cls} row for {rel} ({n}) has no reason; put \"why\" on "
-                                     f"the row or name {rel} in the PR body"})
-            else:
-                infos.append({"rule": f"{cls}_baseline_new_row", "path": rel, "count": n, "baseline": None,
-                              "msg": f"{rel}: new {cls} row at {n}, reason given"})
-    return fails, infos
+            if rel not in b:
+                rec(f"{cls}_baseline_new_row", rel, f"adds a {cls} row for {rel} ({n})")
+            elif n > b[rel]:
+                rec(f"{cls}_baseline_raised", rel, f"{cls} count for {rel} raised {b[rel]} -> {n}")
+    return out
 
 
 def lint(repo: Path, cfg: dict, base: dict | None = None, pr_body: str = "") -> tuple[list[dict], list[dict], dict]:
-    """-> (fails, infos, found). `base`: the base branch's config (PR mode), or None (master / first landing)."""
+    """-> (fails, infos, found). `base`: the base branch's config (PR mode), or None (master / first landing).
+
+    PR mode: the base's config is the one in force (patterns, allow_paths, baseline); the head's file only lowers
+    counts (a row the head drops is lowered to 0). With the escape line the head's file is in force instead."""
+    fails, infos, eff = [], [], cfg
     if base is not None:
-        merge_patterns(cfg, base)
-    found = scan(repo, cfg)
-    fails, infos = [], []
-    if base is not None:
-        fails, infos = against_base(cfg, base, found, pr_body)
+        diff = config_diff(cfg, base)
+        why = escape_reason(pr_body)
+        if why:
+            for d in diff:
+                d["msg"] += f" (accepted: {ESCAPE}: {why})"
+            infos += diff
+        else:
+            for d in diff:
+                d["msg"] += f"; the base branch owns the config, a PR may only lower a count (escape: a PR body line '{ESCAPE}: <reason>')"
+            fails += diff
+            h = {cls: counts(cfg, cls) for cls in ROWS}
+            eff = dict(base, baseline={cls: {k: min(v, h[cls].get(k, 0)) for k, v in counts(base, cls).items()}
+                                       for cls in ROWS})
+    found = scan(repo, eff)
     for cls in ROWS:
-        base_n = counts(cfg, cls)
-        if base is not None:            # a count above the base's fails whatever the head's file says
-            bb = counts(base, cls)
-            base_n = {k: min(v, bb[k]) if k in bb else v for k, v in base_n.items()}
+        base_n = counts(eff, cls)
         for rel, lines in sorted(found[cls].items()):
             n, b = len(lines), base_n.get(rel)
             rec = {"rule": cls, "path": rel, "line": lines[0], "count": n, "baseline": b,

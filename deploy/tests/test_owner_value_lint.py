@@ -228,24 +228,21 @@ class BaseOwnsBaseline(unittest.TestCase):
         self.cfg_at(self.head, {"host_literal": {"deploy/stack/a.py": {"count": 1, "lines": [1]}}})
         self.assertEqual(self.run_pr().returncode, 0)
 
-    def test_a_new_row_needs_its_measured_count_and_a_reason(self):
+    def test_a_new_row_fails_unless_the_pr_carries_the_escape_line(self):
         self.plant('X = "10.0.0.9"\n', rel="deploy/zerank/n.sh")
         rows = {"deploy/stack/a.py": {"count": 2, "lines": [1, 2]}}
-        self.cfg_at(self.head, {"host_literal": {**rows, "deploy/zerank/n.sh": {"count": 1, "lines": [1]}}})
-        r = self.run_pr()
-        self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("new host_literal row for deploy/zerank/n.sh (1) has no reason", r.stdout)
-        self.body.write_text("Adds deploy/zerank/n.sh: the bench needs its LAN target until step 4.1.")
-        self.assertEqual(self.run_pr().returncode, 0, self.run_pr().stdout)
-        self.body.write_text("")
         self.cfg_at(self.head, {"host_literal": {**rows, "deploy/zerank/n.sh":
                                                  {"count": 1, "lines": [1], "why": "bench LAN target until 4.1"}}})
-        self.assertEqual(self.run_pr().returncode, 0)
-        self.cfg_at(self.head, {"host_literal": {**rows, "deploy/zerank/n.sh":
-                                                 {"count": 3, "why": "headroom"}}})
         r = self.run_pr()
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("new host_literal row for deploy/zerank/n.sh says 3, the file has 1", r.stdout)
+        self.assertIn("FAIL host_literal_baseline_new_row: deploy/owner_value_lint.json: adds a host_literal row "
+                      "for deploy/zerank/n.sh (1)", r.stdout)
+        self.body.write_text("Adds the bench target.\nowner-value-config-change: bench LAN target until 4.1\n")
+        r = self.run_pr()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("(accepted: owner-value-config-change: bench LAN target until 4.1)", r.stdout)
+        self.body.write_text("owner-value-config-change:\n")
+        self.assertEqual(self.run_pr().returncode, 1)
 
     def test_a_pr_cannot_drop_a_base_pattern(self):
         self.plant('A = "10.0.0.1"\nB = "10.0.0.2"\nC = "10.0.0.3"\n')
@@ -255,6 +252,27 @@ class BaseOwnsBaseline(unittest.TestCase):
         r = self.run_pr()
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("FAIL host_literal: deploy/stack/a.py:1 3 host_literal hit(s), baseline 2", r.stdout)
+
+    def test_dropping_a_base_pattern_fails_even_with_no_overage(self):
+        """Prism 826895919a79: a removal must fail in the PR, not only be restored for this one scan."""
+        cfg = {"patterns": {**self.real["patterns"], "host_literal": ["no-such-thing-zz"]},
+               "baseline": {"host_literal": {"deploy/stack/a.py": {"count": 2}}}, "allow_paths": {}}
+        (self.head / "deploy" / "owner_value_lint.json").write_text(json.dumps(cfg))
+        r = self.run_pr()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL host_literal_pattern_dropped: deploy/owner_value_lint.json: drops a host_literal "
+                      "pattern", r.stdout)
+
+    def test_an_allow_path_added_by_the_pr_does_not_exempt_the_file(self):
+        """Prism d5d86fc976fc: the head's allow_paths cannot take a file out of the base-owned ratchet."""
+        self.plant('X = "10.0.0.9"\n', rel="deploy/zerank/n.sh")
+        cfg = {"patterns": self.real["patterns"], "allow_paths": {"deploy/zerank/n.sh": "trust me"},
+               "baseline": {"host_literal": {"deploy/stack/a.py": {"count": 2, "lines": [1, 2]}}}}
+        (self.head / "deploy" / "owner_value_lint.json").write_text(json.dumps(cfg))
+        r = self.run_pr()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL host_literal: deploy/zerank/n.sh:1 1 host_literal hit(s), baseline none", r.stdout)
+        self.assertIn("allow_paths adds deploy/zerank/n.sh", r.stdout)
 
     def test_a_base_without_the_file_is_the_first_landing(self):
         git(self.base, "rm", "-q", "deploy/owner_value_lint.json")
