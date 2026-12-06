@@ -121,7 +121,8 @@ def page_new(findings: list[tuple[str, str]], state: Path, extra: dict | None = 
 # Paths that never run inside a stack container: the operator's host tools, the host profiles, docs and tests.
 # A master that moved past the pin ONLY in these still runs the pinned code (the pin PR itself is such a commit: the
 # pin names its parent M, so master == P != M by construction, card t_bb0e9194).
-HOST_TOOLING = ("deploy/stack/hosts/", "deploy/stack/tests/", "deploy/stack/README.md", "deploy/stack/gbrainctl",
+HOST_TOOLING = ("deploy/stack/hosts/", "deploy/stack/tests/", "deploy/stack/README.md", "deploy/stack/STANDBY.md",
+                "deploy/stack/gbrainctl",
                 "deploy/stack/gbrain-stack-watch", "deploy/stack/gbrain-cutover", "deploy/stack/gbrain-rollback",
                 "deploy/stack/window_lib.py", "deploy/stack/rollback-launchd.sh")
 

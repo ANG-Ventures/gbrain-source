@@ -349,3 +349,16 @@ def test_parity_host_tooling_only(repo):
     assert not watch.host_tooling_only(p, img, repo)
     assert not watch.host_tooling_only(app, pin, repo)                         # master behind the pin
     assert not watch.host_tooling_only(pin, "f" * 40, repo)                    # unknown sha: fetch fails
+
+
+def test_parity_stack_operator_docs_are_host_tooling(repo):
+    # card t_63ca27b4: pin 2a17413b3373..master 8792efaf5be9 was hosts/, tests/ and STANDBY.md only, and the watch
+    # still asked for an image rebuild. The operator docs are inert; a cron/ path still is not.
+    watch = load("gbrain_stack_watch_t2", STACK / "gbrain-stack-watch")
+    pin = _git(repo, "rev-parse", "HEAD")
+    _commit(repo, "deploy/stack/hosts/studio.toml")
+    _commit(repo, "deploy/stack/tests/test_standby.py")
+    doc = _commit(repo, "deploy/stack/STANDBY.md")
+    assert watch.host_tooling_only(pin, doc, repo)
+    cron = _commit(repo, "deploy/stack/cron/crontab")
+    assert not watch.host_tooling_only(pin, cron, repo)
