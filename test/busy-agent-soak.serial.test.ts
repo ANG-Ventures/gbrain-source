@@ -231,8 +231,8 @@ function refreshFence(agent: HAgent): void {
   const fenceWrites: FenceWrite[] = [];
   const refreshes: Array<{ tick: number; exit: number; outcome: string; state: string | null; released: string | null }> = [];
   const upstreamOnly: string[] = [];
-  /** The upstream tick commits' acks. The hammering case moves them out of the shared oracle's ledger (t_df788e0b). */
-  const tickAcks = new Set<Ack>();
+  /** Each upstream tick commit's ack and its tick. The hammering case moves the ones no refresh pulled out of the shared oracle's ledger (t_df788e0b). */
+  const tickAcks = new Map<Ack, number>();
   let upstreamAcks: Ack[] = [];
   const agentPuts = { sent: 0, committed: 0, pending: 0, refused: 0 };
   const drain: { ms: number | null; open: number; settled: Record<string, number>; refresh: { exit: number; outcome: string; state: string | null } | null } = { ms: null, open: -1, settled: {}, refresh: null };
@@ -289,7 +289,7 @@ function refreshFence(agent: HAgent): void {
       const ack = performance.now();
       for (const i of changed) {
         const a: Ack = { kind: 'commit', slug: noteSlug(i), marker: noteMarker(i, `Upstream tick ${tick}`), touches: ['db', 'file'], start, ack };
-        tickAcks.add(a);
+        tickAcks.set(a, tick);
         b.ledger.record(a);
       }
       upstreamOnly.push(...changed.slice(PROFILE.fence_conflicts_per_tick).map(i => `tick ${tick} ${noteSlug(i)}`));
@@ -356,11 +356,14 @@ function refreshFence(agent: HAgent): void {
     await b.recover();
     await b.settlePending(async requestId => (await receipt(b, requestId))?.state);
     if (agent === 'hammering') {
-      // Known product fault, card t_df788e0b: once a refresh is refused under the backlog, the upstream commits it left
-      // on origin stay out of the store and sync asks ours-or-theirs. The shared oracle checks every other acknowledged
-      // write; the expected-failure test below checks the full ledger, so it flips when the product is fixed.
-      upstreamAcks = b.ledger.acks.filter(a => tickAcks.has(a));
-      b.ledger.acks = b.ledger.acks.filter(a => !tickAcks.has(a));
+      // Known product fault, card t_df788e0b: once a refresh is refused under the backlog, the upstream commits of that
+      // tick and every later one stay out of the store and sync asks ours-or-theirs. The shared oracle checks every
+      // other acknowledged write (ticks before the first refusal included); the expected-failure test below checks the
+      // full ledger, so it flips when the product is fixed.
+      const firstRefused = Math.min(...refreshes.filter(r => r.exit !== 0).map(r => r.tick));
+      const unpulled = (a: Ack) => (tickAcks.get(a) ?? 0) >= firstRefused;
+      upstreamAcks = b.ledger.acks.filter(unpulled);
+      b.ledger.acks = b.ledger.acks.filter(a => !unpulled(a));
     }
   }, SCENARIO_TIMEOUT_MS);
   afterAll(() => b.teardown());
