@@ -2,12 +2,14 @@
 """Owner-value lint for deploy/, as a ratchet (refactor plan step 4.2, card t_fa658abb).
 
   python3 deploy/owner_value_lint.py [--repo DIR] [--config FILE] [--list] [--json] [--print-baseline]
+                                     [--base-ref REF [--pr-body FILE]]
 
 Same design as ANG-Ventures/mem0-selfhost-deploy stack-tools/portability_lint.py: one value of ONE owner (our
 addresses, vault, relay, pager, name, corpus) must not sit in product code under deploy/. Every tracked file under
 deploy/ is scanned, except: *.md, *.lock, any tests/ or fixtures/ path component, test_*.py, the host-profile dir
 deploy/stack/hosts/ (the one place a host value belongs), this lint and its config, and `allow_paths` {path: reason}.
-A line carrying `noqa: owner-value` is not counted.
+A line carrying `noqa: owner-value` is not counted in any class; it is counted in its own ratchet row `noqa`
+(baseline["noqa"]), so a marker cannot be added unseen.
 
 Classes (the patterns live in the config, so this file names no owner value):
   host_literal    an IPv4 literal (127.0.0.1 and 0.0.0.0 pass) or a literal home path (/Users/<x>, /home/<x>,
@@ -19,10 +21,18 @@ Classes (the patterns live in the config, so this file names no owner value):
   nightly_import  the nightly import roots as a built-in default, and a commit author outside hosts/
 
 Ratchet: `baseline` {class: {path: {"count": n, "lines": [...]}}}. A file at or below its count passes (below is
-reported so the count gets lowered); above it, or a file not in the class's baseline, FAILS. "lines" is where the
+reported as "lower the count to N"); above it, or a file not in the class's baseline, FAILS. "lines" is where the
 hits were when the count was recorded; it is information for the reader and is not enforced.
 
-Exit 0 clean, 1 on any FAIL, 2 usage/config error. Last line: OWNER_VALUE_LINT=ok|fail <n> finding(s).
+The base branch owns the baseline (card t_da464095). With --base-ref (the PR job passes origin/<base>), the head's
+deploy/owner_value_lint.json is checked against the base's copy (git show REF:deploy/owner_value_lint.json): a row
+may only go DOWN; a raised count FAILS naming the class and file; a row the base does not have is accepted only at
+the file's measured count and with a reason (a non-empty "why" on the row, or the PR body (--pr-body) naming the
+path). The patterns in force are the base's plus any the head adds (a PR cannot drop one). A base with no file is the
+first landing: the head's file is used alone. On master (no --base-ref) the file in the tree is used.
+
+Exit 0 clean, 1 on any FAIL, 2 usage/config error. Last line: OWNER_VALUE_LINT=ok|fail <n> finding(s) (on stderr
+with --json, so stdout is the JSON alone).
 """
 from __future__ import annotations
 
@@ -43,13 +53,15 @@ HOSTS_DIR = "deploy/stack/hosts/"
 SELF = ("deploy/owner_value_lint.py", "deploy/owner_value_lint.json")
 NOQA = "noqa: owner-value"
 CLASSES = ("host_literal", "secret_ref", "relay", "pager", "owner_identity", "nightly_import")
+NOQA_ROW = "noqa"                 # baseline row for lines carrying the marker; not a pattern class
+ROWS = CLASSES + (NOQA_ROW,)
+CONFIG_REL = "deploy/owner_value_lint.json"
 LOOPBACK = {"127.0.0.1", "0.0.0.0"}
 
 
 def tracked(repo: Path) -> list[str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     r = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", "--", SCAN_ROOT],
-                       capture_output=True, text=True, env=env, timeout=60)
+                       capture_output=True, text=True, env=git_env(), timeout=60)
     if r.returncode:
         raise RuntimeError(f"git ls-files in {repo} rc={r.returncode}: {r.stderr.strip()[:200]}")
     return sorted(p for p in r.stdout.split("\0") if p)
@@ -69,8 +81,26 @@ def read_text(p: Path) -> str:
         return raw.decode("latin-1")   # every byte maps: an ASCII literal in a non-UTF-8 file is still seen
 
 
-def load_config(path: Path) -> dict:
-    cfg = json.loads(path.read_text())
+def git_env() -> dict:
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def base_config_text(repo: Path, ref: str) -> str | None:
+    """The base's config file at REF, or None when the base has none (first landing). A bad ref is an error."""
+    def run(*a):
+        return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, env=git_env(), timeout=60)
+    if run("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode:
+        raise RuntimeError(f"base ref {ref!r} not found in {repo} (fetch it first)")
+    if run("cat-file", "-e", f"{ref}:{CONFIG_REL}").returncode:
+        return None
+    r = run("show", f"{ref}:{CONFIG_REL}")
+    if r.returncode:
+        raise RuntimeError(f"git show {ref}:{CONFIG_REL} rc={r.returncode}: {r.stderr.strip()[:200]}")
+    return r.stdout
+
+
+def load_config(path: Path, text: str | None = None) -> dict:
+    cfg = json.loads(path.read_text() if text is None else text)
     for p, why in (cfg.get("allow_paths") or {}).items():
         if not str(why or "").strip():
             raise ValueError(f"{path}: allow_paths[{p!r}] has no reason")
@@ -79,8 +109,8 @@ def load_config(path: Path) -> dict:
         if not pats.get(cls):
             raise ValueError(f"{path}: patterns[{cls!r}] missing or empty")
     for cls in set(pats) | set(cfg.get("baseline") or {}):
-        if cls not in CLASSES:
-            raise ValueError(f"{path}: unknown class {cls!r} (known: {', '.join(CLASSES)})")
+        if cls not in CLASSES and not (cls == NOQA_ROW and cls not in pats):
+            raise ValueError(f"{path}: unknown class {cls!r} (known: {', '.join(ROWS)})")
     try:
         cfg["_re"] = {cls: [re.compile(p) for p in pats[cls]] for cls in CLASSES}
     except re.error as e:
@@ -91,7 +121,7 @@ def load_config(path: Path) -> dict:
 def line_hits(cfg: dict, line: str) -> dict[str, int]:
     """-> {class: hits} for one line. The patterns are counted per match, so two refs on a line count two."""
     if NOQA in line:
-        return {}
+        return {NOQA_ROW: 1}
     out = {}
     for cls, regs in cfg["_re"].items():
         n = 0
@@ -105,7 +135,7 @@ def line_hits(cfg: dict, line: str) -> dict[str, int]:
 def scan(repo: Path, cfg: dict) -> dict[str, dict[str, list[int]]]:
     """-> {class: {path: [line numbers, one entry per hit]}}."""
     allow = cfg.get("allow_paths") or {}
-    found: dict[str, dict[str, list[int]]] = {c: {} for c in CLASSES}
+    found: dict[str, dict[str, list[int]]] = {c: {} for c in ROWS}
     for rel in tracked(repo):
         p = repo / rel
         if not scanned(rel) or rel in allow or not p.is_file():
@@ -116,31 +146,80 @@ def scan(repo: Path, cfg: dict) -> dict[str, dict[str, list[int]]]:
     return found
 
 
-def lint(repo: Path, cfg: dict) -> tuple[list[dict], list[dict], dict]:
-    """-> (fails, infos, found)."""
-    found = scan(repo, cfg)
-    base_all = cfg.get("baseline") or {}
-    fails, infos = [], []
+def counts(cfg: dict, cls: str) -> dict[str, int]:
+    return {k: int(v["count"] if isinstance(v, dict) else v)
+            for k, v in ((cfg.get("baseline") or {}).get(cls) or {}).items()}
+
+
+def row_why(cfg: dict, cls: str, rel: str) -> str:
+    v = ((cfg.get("baseline") or {}).get(cls) or {}).get(rel)
+    return str(v.get("why") or "").strip() if isinstance(v, dict) else ""
+
+
+def merge_patterns(cfg: dict, base: dict) -> None:
+    """The base's patterns stay in force: the head may add a pattern, never drop one."""
     for cls in CLASSES:
-        base = {k: int(v["count"] if isinstance(v, dict) else v) for k, v in (base_all.get(cls) or {}).items()}
+        have = {rx.pattern for rx in cfg["_re"][cls]}
+        cfg["_re"][cls] += [rx for rx in base["_re"][cls] if rx.pattern not in have]
+
+
+def against_base(cfg: dict, base: dict, found: dict, pr_body: str) -> tuple[list[dict], list[dict]]:
+    """The head's baseline file vs the base's: rows only go down; a new row needs its measured count and a reason."""
+    fails, infos = [], []
+    for cls in ROWS:
+        b, h = counts(base, cls), counts(cfg, cls)
+        for rel, n in sorted(h.items()):
+            have = len(found[cls].get(rel, []))
+            if rel in b:
+                if n > b[rel]:
+                    fails.append({"rule": f"{cls}_baseline_raised", "path": rel, "count": n, "baseline": b[rel],
+                                  "msg": f"{CONFIG_REL}: {cls} count for {rel} raised {b[rel]} -> {n}; the base "
+                                         f"branch owns the baseline, a PR may only lower it"})
+            elif n != have:
+                fails.append({"rule": f"{cls}_baseline_new_row", "path": rel, "count": n, "baseline": None,
+                              "msg": f"{CONFIG_REL}: new {cls} row for {rel} says {n}, the file has {have}; a new "
+                                     f"row is recorded at its measured count"})
+            elif not (row_why(cfg, cls, rel) or rel in pr_body):
+                fails.append({"rule": f"{cls}_baseline_new_row", "path": rel, "count": n, "baseline": None,
+                              "msg": f"{CONFIG_REL}: new {cls} row for {rel} ({n}) has no reason; put \"why\" on "
+                                     f"the row or name {rel} in the PR body"})
+            else:
+                infos.append({"rule": f"{cls}_baseline_new_row", "path": rel, "count": n, "baseline": None,
+                              "msg": f"{rel}: new {cls} row at {n}, reason given"})
+    return fails, infos
+
+
+def lint(repo: Path, cfg: dict, base: dict | None = None, pr_body: str = "") -> tuple[list[dict], list[dict], dict]:
+    """-> (fails, infos, found). `base`: the base branch's config (PR mode), or None (master / first landing)."""
+    if base is not None:
+        merge_patterns(cfg, base)
+    found = scan(repo, cfg)
+    fails, infos = [], []
+    if base is not None:
+        fails, infos = against_base(cfg, base, found, pr_body)
+    for cls in ROWS:
+        base_n = counts(cfg, cls)
+        if base is not None:            # a count above the base's fails whatever the head's file says
+            bb = counts(base, cls)
+            base_n = {k: min(v, bb[k]) if k in bb else v for k, v in base_n.items()}
         for rel, lines in sorted(found[cls].items()):
-            n, b = len(lines), base.get(rel)
+            n, b = len(lines), base_n.get(rel)
             rec = {"rule": cls, "path": rel, "line": lines[0], "count": n, "baseline": b,
                    "msg": f"{rel}:{lines[0]} {n} {cls} hit(s), baseline {b if b is not None else 'none'} "
                           f"(lines {','.join(map(str, sorted(set(lines))))}). An owner value belongs in "
                           f"deploy/stack/hosts/<name>.toml or the site, read through the render."}
             (infos if b is not None and n <= b else fails).append(rec)
-        for rel, b in sorted(base.items()):
+        for rel, b in sorted(base_n.items()):
             have = len(found[cls].get(rel, []))
             if have < b:
                 infos.append({"rule": f"{cls}_baseline_stale", "path": rel, "count": have, "baseline": b,
-                              "msg": f"{rel}: {have} {cls} hit(s), baseline {b}: lower the baseline"})
+                              "msg": f"{rel}: {have} {cls} hit(s), baseline {b}: lower the count to {have}"})
     return fails, infos, found
 
 
 def baseline_of(found: dict) -> dict:
     return {cls: {rel: {"count": len(lines), "lines": sorted(set(lines))}
-                  for rel, lines in sorted(found[cls].items())} for cls in CLASSES}
+                  for rel, lines in sorted(found[cls].items())} for cls in ROWS}
 
 
 def main(argv=None) -> int:
@@ -150,10 +229,22 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--list", action="store_true", help="print every hit as class path:line")
     ap.add_argument("--print-baseline", action="store_true", help="print today's counts as a baseline block")
+    ap.add_argument("--base-ref", help="PR mode: the base branch ref (origin/<base>) whose config owns the baseline")
+    ap.add_argument("--pr-body", help="PR mode: a file holding the PR body (a new row's reason may name its path)")
     a = ap.parse_args(argv)
     try:
         cfg = load_config(Path(a.config))
-        fails, infos, found = lint(Path(a.repo), cfg)
+        base, body = None, ""
+        if a.base_ref:
+            text = base_config_text(Path(a.repo), a.base_ref)
+            if text is None:
+                print(f"INFO {a.base_ref} has no {CONFIG_REL}: first landing, the head's file is used",
+                      file=sys.stderr)
+            else:
+                base = load_config(Path(f"{a.base_ref}:{CONFIG_REL}"), text)
+            if a.pr_body:
+                body = Path(a.pr_body).read_text(errors="replace")
+        fails, infos, found = lint(Path(a.repo), cfg, base, body)
     except (OSError, ValueError, RuntimeError, KeyError) as e:
         print(f"OWNER_VALUE_LINT=error {e}", file=sys.stderr)
         return 2
@@ -164,19 +255,20 @@ def main(argv=None) -> int:
         print(json.dumps({"fail": fails, "info": infos}, indent=1))
     else:
         if a.list:
-            for cls in CLASSES:
+            for cls in ROWS:
                 for rel, lines in sorted(found[cls].items()):
                     for ln in sorted(set(lines)):
                         print(f"HIT {cls} {rel}:{ln}")
-        for cls in CLASSES:
+        for cls in ROWS:
             n = sum(len(v) for v in found[cls].values())
             print(f"INFO {cls}: {n} hit(s) in {len(found[cls])} file(s)")
         for f in infos:
-            if f["rule"] not in CLASSES:
+            if f["rule"] not in ROWS:
                 print(f"INFO {f['rule']}: {f['msg']}")
         for f in fails:
             print(f"FAIL {f['rule']}: {f['msg']}")
-    print(f"OWNER_VALUE_LINT={'ok' if not fails else 'fail'} {len(fails)} finding(s)")
+    print(f"OWNER_VALUE_LINT={'ok' if not fails else 'fail'} {len(fails)} finding(s)",
+          file=sys.stderr if a.json else sys.stdout)
     return 1 if fails else 0
 
 

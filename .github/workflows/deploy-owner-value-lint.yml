@@ -39,6 +39,19 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
       - name: Owner-value lint (ratchet against deploy/owner_value_lint.json)
+        if: github.event_name != 'pull_request'
         run: python3 deploy/owner_value_lint.py
+      # On a PR the BASE branch owns the baseline (card t_da464095): the head's counts are checked against
+      # origin/<base>'s deploy/owner_value_lint.json, so a PR cannot raise its own count. A new row's reason may
+      # be the PR body naming the path; the body goes through env and a file, never into the script text.
+      - name: Owner-value lint (PR; the base branch owns the baseline)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr_body.txt"
+          python3 deploy/owner_value_lint.py --base-ref "origin/${BASE_REF}" --pr-body "$RUNNER_TEMP/pr_body.txt"
       - name: Lint tests (a planted probe per class goes red)
         run: python3 -m unittest -v deploy/tests/test_owner_value_lint.py
