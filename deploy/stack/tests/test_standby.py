@@ -99,7 +99,7 @@ def test_ssh_config_forwards_pg_and_serve_only():
     t = SB.ssh_config_text(sb)
     fw = re.findall(r"LocalForward (\S+) (\S+)", t)
     assert fw == [("0.0.0.0:5432", "127.0.0.1:5433"), ("0.0.0.0:8199", "127.0.0.1:8199")]
-    assert "StrictHostKeyChecking yes" in t and "IdentitiesOnly yes" in t and "HostName 192.168.1.18" in t
+    assert "StrictHostKeyChecking yes" in t and "IdentitiesOnly yes" in t and "HostName 10.37.10.18" in t
 
 
 def test_key_line_is_the_shape_primary_enable_accepts():
