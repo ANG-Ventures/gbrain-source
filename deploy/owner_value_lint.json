@@ -1,0 +1,99 @@
+{
+ "_comment": "Owner-value lint for deploy/ (deploy/owner_value_lint.py, refactor plan step 4.2, card t_fa658abb). Same design as mem0-selfhost-deploy stack-tools/portability_lint.json. patterns: one list of regexes per class, counted per match. baseline: counts on master d4164586bc (2026-12-06); ratchet DOWN only: a file above its count, or a new file with any hit, fails. 'lines' is where the hits were when recorded (information, not enforced). Every allow entry carries its reason. Fix no hit here: later steps (4.1) move the values into the site and lower the counts.",
+ "patterns": {
+  "host_literal": [
+   "(?<![\\w.])(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(?![\\w.])",
+   "/Users/[A-Za-z0-9_.-]+|/home/[A-Za-z0-9_.-]+|~/\\.hermes\\b|~/Projects(?![\\w.-])|\\$\\{?HOME\\}?/\\.hermes\\b|\\$\\{?HOME\\}?/Projects(?![\\w.-])"
+  ],
+  "secret_ref": [
+   "op://[^\\s\\\"'`]+",
+   "(?<![\\w/])(?=[a-z0-9]*[g-z])(?=[a-z0-9]*[0-9])[a-z0-9]{26}(?![\\w])",
+   "\\bage1[0-9a-z]{58}\\b",
+   "AGE-SECRET-KEY-1[0-9A-Z]+"
+  ],
+  "relay": [
+   "\\bclaude-(?:apr|apx|bpr|bpx|pool)\\b",
+   "\\brelay_ports\\b",
+   "(?<![\\w.])1881\\d(?![\\w.])"
+  ],
+  "pager": [
+   "(?i)^(?=.*(?<![a-z])(?:channel|alerts?|page[sd]?|paging|pager|notify)(?![a-z])).*?(?<!\\d)\\d{17,20}(?!\\d)",
+   "#alerts\\b",
+   "scripts/notify(?![\\w-])|\\bnotify-apollo[\\w-]*|\\bfleet-crons-notify\\b"
+  ],
+  "owner_identity": [
+   "\\bAce\\b",
+   "\\bKyzcreig\\b",
+   "\\balexgierczyk\\b",
+   "\\bace@",
+   "(?<=[\\\"'])ace(?=[\\\"'])",
+   "\\bANG-Ventures\\b|\\bangventures\\b",
+   "\\b[a-z0-9-]+\\.ace\\b"
+  ],
+  "nightly_import": [
+   "\\bGBRAIN_NIGHTLY_ROOTS:-(?!\\})",
+   "[\\w.+-]+@users\\.noreply\\.github\\.com",
+   "(?<![\\w.])git_(?:name|email)\\s*=",
+   "user\\.(?:name|email)=[\\\"']?(?![$\\\"'])"
+  ]
+ },
+ "allow_paths": {
+  "deploy/stack/standby/drill/drill-a.toml": "a drill HOST PROFILE (standby/drill/drill.sh fills @RIG@/@HOSTKEY@, passed as a host file): the same role as deploy/stack/hosts/*.toml, so it carries addresses, relay ports, reader paths and the commit author by design (mem0 allow-lists its drill profiles the same way)",
+  "deploy/stack/standby/drill/drill-b.toml": "a drill HOST PROFILE: the same role as deploy/stack/hosts/*.toml (see drill-a.toml)"
+ },
+ "baseline": {
+  "host_literal": {
+   "deploy/gpu-yield/bench/bench_pair.py": {"count": 1, "lines": [11]},
+   "deploy/gpu-yield/bench/comfy_load.py": {"count": 1, "lines": [51]},
+   "deploy/gpu-yield/bench/inst.sh": {"count": 4, "lines": [6, 16, 22, 24]},
+   "deploy/gpu-yield/bench/mps.sh": {"count": 1, "lines": [6]},
+   "deploy/gpu-yield/bench/phaseF.sh": {"count": 4, "lines": [5, 6, 7, 13]},
+   "deploy/gpu-yield/bench/phases.sh": {"count": 5, "lines": [5, 7, 8, 9, 19]},
+   "deploy/gpu-yield/bench/run.sh": {"count": 3, "lines": [6, 7, 8]},
+   "deploy/gpu-yield/gpu-yield.sh": {"count": 2, "lines": [67]},
+   "deploy/stack/cron/jobs/nightly-sync.sh": {"count": 1, "lines": [9]},
+   "deploy/stack/docker-compose.standby.yaml": {"count": 1, "lines": [10]},
+   "deploy/stack/env.schema.toml": {"count": 1, "lines": [189]},
+   "deploy/stack/gbrain-rollback": {"count": 3, "lines": [12, 28, 114]},
+   "deploy/stack/gbrain-stack-watch": {"count": 2, "lines": [18, 219]},
+   "deploy/stack/rerank/proxy.py": {"count": 4, "lines": [11, 84, 91, 115]},
+   "deploy/stack/rollback-launchd.sh": {"count": 1, "lines": [4]},
+   "deploy/stack/standby/drill/drill.sh": {"count": 2, "lines": [5, 25]},
+   "deploy/stack/standby/primary-enable.sh": {"count": 2, "lines": [19, 144]},
+   "deploy/stack/window_lib.py": {"count": 1, "lines": [283]},
+   "deploy/zerank/zerank-native.service": {"count": 2, "lines": [9]}
+  },
+  "secret_ref": {
+   "deploy/stack/env.schema.toml": {"count": 9, "lines": [162, 169, 177, 184, 191, 198, 207, 217, 226]},
+   "deploy/stack/rerank/proxy.py": {"count": 1, "lines": [73]}
+  },
+  "relay": {
+   "deploy/stack/env.schema.toml": {"count": 2, "lines": [93, 95]},
+   "deploy/stack/server/entrypoint.sh": {"count": 1, "lines": [7]},
+   "deploy/stack/standby/primary-enable.sh": {"count": 1, "lines": [25]}
+  },
+  "pager": {
+   "deploy/stack/cron/gbrainjob": {"count": 1, "lines": [21]},
+   "deploy/stack/gbrain-cutover": {"count": 1, "lines": [196]},
+   "deploy/stack/gbrain-stack-watch": {"count": 2, "lines": [18, 32]},
+   "deploy/stack/rerank/proxy.py": {"count": 2, "lines": [11, 115]}
+  },
+  "owner_identity": {
+   "deploy/gpu-yield/bench/bench_pair.py": {"count": 1, "lines": [25]},
+   "deploy/gpu-yield/bench/comfy_load.py": {"count": 1, "lines": [5]},
+   "deploy/stack/cron/jobs/deploy-parity.sh": {"count": 1, "lines": [8]},
+   "deploy/stack/cron/jobs/nightly-sync.sh": {"count": 1, "lines": [9]},
+   "deploy/stack/cron/lib/ingest-chunked.sh": {"count": 1, "lines": [3]},
+   "deploy/stack/docker-compose.studio.yaml": {"count": 1, "lines": [6]},
+   "deploy/stack/docker-compose.yaml": {"count": 1, "lines": [5]},
+   "deploy/stack/gbrain-rollback": {"count": 1, "lines": [53]},
+   "deploy/stack/gbrain-stack-watch": {"count": 2, "lines": [10, 222]},
+   "deploy/stack/rerank/Dockerfile": {"count": 1, "lines": [23]},
+   "deploy/stack/rerank/proxy.py": {"count": 2, "lines": [4, 165]},
+   "deploy/stack/server/Dockerfile": {"count": 1, "lines": [52]}
+  },
+  "nightly_import": {
+   "deploy/stack/cron/jobs/nightly-sync.sh": {"count": 1, "lines": [24]}
+  }
+ }
+}

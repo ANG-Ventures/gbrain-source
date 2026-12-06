@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Owner-value lint for deploy/, as a ratchet (refactor plan step 4.2, card t_fa658abb).
+
+  python3 deploy/owner_value_lint.py [--repo DIR] [--config FILE] [--list] [--json] [--print-baseline]
+
+Same design as ANG-Ventures/mem0-selfhost-deploy stack-tools/portability_lint.py: one value of ONE owner (our
+addresses, vault, relay, pager, name, corpus) must not sit in product code under deploy/. Every tracked file under
+deploy/ is scanned, except: *.md, *.lock, any tests/ or fixtures/ path component, test_*.py, the host-profile dir
+deploy/stack/hosts/ (the one place a host value belongs), this lint and its config, and `allow_paths` {path: reason}.
+A line carrying `noqa: owner-value` is not counted.
+
+Classes (the patterns live in the config, so this file names no owner value):
+  host_literal    an IPv4 literal (127.0.0.1 and 0.0.0.0 pass) or a literal home path (/Users/<x>, /home/<x>,
+                  ~/.hermes, ~/Projects, $HOME/.hermes, $HOME/Projects). Same rule as mem0's host_literal.
+  secret_ref      a secret-store reference (op://...), a bare vault or item id, an age recipient or secret key
+  relay           our subscription relay: lane names, the relay port key, relay port numbers
+  pager           a channel id on a line that names a channel/alert/page, our alerts channel, our notifier
+  owner_identity  the owner's name and handles, his OS account as a literal, our org, a .ace name
+  nightly_import  the nightly import roots as a built-in default, and a commit author outside hosts/
+
+Ratchet: `baseline` {class: {path: {"count": n, "lines": [...]}}}. A file at or below its count passes (below is
+reported so the count gets lowered); above it, or a file not in the class's baseline, FAILS. "lines" is where the
+hits were when the count was recorded; it is information for the reader and is not enforced.
+
+Exit 0 clean, 1 on any FAIL, 2 usage/config error. Last line: OWNER_VALUE_LINT=ok|fail <n> finding(s).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+REPO = HERE.parents[1]
+CONFIG = HERE.with_suffix(".json")
+SCAN_ROOT = "deploy"
+SKIP_DIRS = ("tests", "fixtures")
+HOSTS_DIR = "deploy/stack/hosts/"
+SELF = ("deploy/owner_value_lint.py", "deploy/owner_value_lint.json")
+NOQA = "noqa: owner-value"
+CLASSES = ("host_literal", "secret_ref", "relay", "pager", "owner_identity", "nightly_import")
+LOOPBACK = {"127.0.0.1", "0.0.0.0"}
+
+
+def tracked(repo: Path) -> list[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    r = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", "--", SCAN_ROOT],
+                       capture_output=True, text=True, env=env, timeout=60)
+    if r.returncode:
+        raise RuntimeError(f"git ls-files in {repo} rc={r.returncode}: {r.stderr.strip()[:200]}")
+    return sorted(p for p in r.stdout.split("\0") if p)
+
+
+def scanned(rel: str) -> bool:
+    parts = rel.split("/")
+    return not (rel.endswith((".md", ".lock")) or rel.startswith(HOSTS_DIR) or rel in SELF
+                or parts[-1].startswith("test_") or any(x in SKIP_DIRS for x in parts[:-1]))
+
+
+def read_text(p: Path) -> str:
+    raw = p.read_bytes()
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")   # every byte maps: an ASCII literal in a non-UTF-8 file is still seen
+
+
+def load_config(path: Path) -> dict:
+    cfg = json.loads(path.read_text())
+    for p, why in (cfg.get("allow_paths") or {}).items():
+        if not str(why or "").strip():
+            raise ValueError(f"{path}: allow_paths[{p!r}] has no reason")
+    pats = cfg.get("patterns") or {}
+    for cls in CLASSES:
+        if not pats.get(cls):
+            raise ValueError(f"{path}: patterns[{cls!r}] missing or empty")
+    for cls in set(pats) | set(cfg.get("baseline") or {}):
+        if cls not in CLASSES:
+            raise ValueError(f"{path}: unknown class {cls!r} (known: {', '.join(CLASSES)})")
+    try:
+        cfg["_re"] = {cls: [re.compile(p) for p in pats[cls]] for cls in CLASSES}
+    except re.error as e:
+        raise ValueError(f"{path}: bad pattern: {e}") from e
+    return cfg
+
+
+def line_hits(cfg: dict, line: str) -> dict[str, int]:
+    """-> {class: hits} for one line. The patterns are counted per match, so two refs on a line count two."""
+    if NOQA in line:
+        return {}
+    out = {}
+    for cls, regs in cfg["_re"].items():
+        n = 0
+        for rx in regs:
+            n += sum(1 for m in rx.finditer(line) if m.group(0) not in LOOPBACK)
+        if n:
+            out[cls] = n
+    return out
+
+
+def scan(repo: Path, cfg: dict) -> dict[str, dict[str, list[int]]]:
+    """-> {class: {path: [line numbers, one entry per hit]}}."""
+    allow = cfg.get("allow_paths") or {}
+    found: dict[str, dict[str, list[int]]] = {c: {} for c in CLASSES}
+    for rel in tracked(repo):
+        p = repo / rel
+        if not scanned(rel) or rel in allow or not p.is_file():
+            continue
+        for i, line in enumerate(read_text(p).splitlines(), 1):
+            for cls, n in line_hits(cfg, line).items():
+                found[cls].setdefault(rel, []).extend([i] * n)
+    return found
+
+
+def lint(repo: Path, cfg: dict) -> tuple[list[dict], list[dict], dict]:
+    """-> (fails, infos, found)."""
+    found = scan(repo, cfg)
+    base_all = cfg.get("baseline") or {}
+    fails, infos = [], []
+    for cls in CLASSES:
+        base = {k: int(v["count"] if isinstance(v, dict) else v) for k, v in (base_all.get(cls) or {}).items()}
+        for rel, lines in sorted(found[cls].items()):
+            n, b = len(lines), base.get(rel)
+            rec = {"rule": cls, "path": rel, "line": lines[0], "count": n, "baseline": b,
+                   "msg": f"{rel}:{lines[0]} {n} {cls} hit(s), baseline {b if b is not None else 'none'} "
+                          f"(lines {','.join(map(str, sorted(set(lines))))}). An owner value belongs in "
+                          f"deploy/stack/hosts/<name>.toml or the site, read through the render."}
+            (infos if b is not None and n <= b else fails).append(rec)
+        for rel, b in sorted(base.items()):
+            have = len(found[cls].get(rel, []))
+            if have < b:
+                infos.append({"rule": f"{cls}_baseline_stale", "path": rel, "count": have, "baseline": b,
+                              "msg": f"{rel}: {have} {cls} hit(s), baseline {b}: lower the baseline"})
+    return fails, infos, found
+
+
+def baseline_of(found: dict) -> dict:
+    return {cls: {rel: {"count": len(lines), "lines": sorted(set(lines))}
+                  for rel, lines in sorted(found[cls].items())} for cls in CLASSES}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--repo", default=str(REPO))
+    ap.add_argument("--config", default=str(CONFIG))
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--list", action="store_true", help="print every hit as class path:line")
+    ap.add_argument("--print-baseline", action="store_true", help="print today's counts as a baseline block")
+    a = ap.parse_args(argv)
+    try:
+        cfg = load_config(Path(a.config))
+        fails, infos, found = lint(Path(a.repo), cfg)
+    except (OSError, ValueError, RuntimeError, KeyError) as e:
+        print(f"OWNER_VALUE_LINT=error {e}", file=sys.stderr)
+        return 2
+    if a.print_baseline:
+        print(json.dumps(baseline_of(found), indent=1))
+        return 0
+    if a.json:
+        print(json.dumps({"fail": fails, "info": infos}, indent=1))
+    else:
+        if a.list:
+            for cls in CLASSES:
+                for rel, lines in sorted(found[cls].items()):
+                    for ln in sorted(set(lines)):
+                        print(f"HIT {cls} {rel}:{ln}")
+        for cls in CLASSES:
+            n = sum(len(v) for v in found[cls].values())
+            print(f"INFO {cls}: {n} hit(s) in {len(found[cls])} file(s)")
+        for f in infos:
+            if f["rule"] not in CLASSES:
+                print(f"INFO {f['rule']}: {f['msg']}")
+        for f in fails:
+            print(f"FAIL {f['rule']}: {f['msg']}")
+    print(f"OWNER_VALUE_LINT={'ok' if not fails else 'fail'} {len(fails)} finding(s)")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
