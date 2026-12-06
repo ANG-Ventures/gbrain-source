@@ -569,7 +569,8 @@ export const as = (violation: ViolationClass, title: string): string => `[${viol
 
 // ---------------------------------------------------------------- the shared oracle
 
-export interface EndState { exclude?: Set<string>; status?: StatusExpectation; bigPage?: boolean }
+/** `converged: false` drops the converged-status check for a scenario whose end state is known to ask the user (read at registration). */
+export interface EndState { exclude?: Set<string>; status?: StatusExpectation; bigPage?: boolean; converged?: boolean }
 /** The oracle tests every scenario ends with; `end()` is read when the tests run (after the scenario's beforeAll). */
 export function oracleTests(b: Brain, end: () => EndState): void {
   test('the oracle is calibrated: a fault-free import satisfies it', () => b.verdict(b.calibration));
@@ -583,7 +584,7 @@ export function oracleTests(b: Brain, end: () => EndState): void {
     b.note(`ledger: ${b.ledger.acks.length} acknowledged writes (${[...new Set(b.ledger.acks.map(a => a.kind))].map(kind => `${kind} ${b.ledger.acks.filter(a => a.kind === kind).length}`).join(', ')})`);
     b.verdict(await b.ledgerProblems());
   });
-  test(as('wedge', 'sync status --json reports the converged state with every field present'), async () => b.verdict(statusProblems(await b.status(), end().status)));
+  if (end().converged !== false) test(as('wedge', 'sync status --json reports the converged state with every field present'), async () => b.verdict(statusProblems(await b.status(), end().status)));
   test(as('wedge', 'plain sync status --json names every heavy read it skipped instead of reading as all-clear'), async () => b.verdict(fastStatusProblems(await b.status(false))));
   if (end().bigPage !== false) test(as('lost_write', 'the large page keeps every fence fact exactly once and loses no timeline entry'), async () => {
     const { problems, timelineDuplicates, timelineStrays } = await b.childRowProblems();

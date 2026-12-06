@@ -39,8 +39,8 @@ import { CONVERSION_GROUP_MAX } from '../src/core/persistence/git-conversion.ts'
 import { sweepSegmentStorage } from '../src/core/persistence/journal.ts';
 import { withEnv } from './helpers/with-env.ts';
 import {
-  Brain as HarnessBrain, SOURCE, StdioServe, as, fileHash, lastJson, noteMarker, noteSlug, noteText, oracleTests, until,
-  type Fault, type HarnessKnobs, type SyncRun,
+  Brain as HarnessBrain, Ledger, SOURCE, StdioServe, as, fileHash, lastJson, noteMarker, noteSlug, noteText, oracleTests, until,
+  type Ack, type Fault, type HarnessKnobs, type SyncRun,
 } from './helpers/convergence-brain.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
@@ -210,11 +210,44 @@ describe('busy-agent cell calibration (L5, GST-1502)', () => {
 
 // ---------------------------------------------------------------- (h) refresh ticks with writes inside the fence
 
-scenario('h', 'writes that reach a refreshing checkout wait for the refresh and then commit or conflict', () => {
-  const b = new Brain('refresh-fence', ['h']);
+/**
+ * (h) runs with two background agents. The polite agent polls each write answered write_pending until it settles, as
+ * the answer tells a client to, before it writes again: every tick's refresh drains the queue and completes, and the
+ * fence writes commit or conflict as the barrier promises. The hammering agent sends its next put
+ * background_write_interval_ms after each pending answer and never polls, so its backlog can outgrow a refresh's drain
+ * wait. Its case asserts the honest outcome under a backlog: measured, not assumed, and printed per tick.
+ */
+const H_AGENTS = { polite: 'refresh-fence-polite', hammering: 'refresh-fence' } as const;
+type HAgent = keyof typeof H_AGENTS;
+/** How long the hammering case waits, after its agent stops, for the queue to drain. */
+const DRAIN_WAIT_MS = knob('DRAIN_WAIT_MS', 1_200_000);
+
+function refreshFence(agent: HAgent): void {
+  scenario('h', agent === 'polite'
+    ? 'writes that reach a refreshing checkout wait for the refresh and then commit or conflict'
+    : 'under a hammering agent\'s backlog every pending put settles after the drain and a refused refresh is visible in sync status', () => {
+  const b = new Brain(H_AGENTS[agent], ['h']);
   interface FenceWrite { tick: number; slug: string; requestId: string; expect: 'committed' | 'revision_conflict'; exit: number; printed: string; start: number; receipt: Receipt | null }
   const fenceWrites: FenceWrite[] = [];
   const refreshes: Array<{ tick: number; exit: number; outcome: string; state: string | null; released: string | null }> = [];
+  const upstreamOnly: string[] = [];
+  /** Each upstream tick commit's ack and its tick. The hammering case moves the ones no refresh pulled out of the shared oracle's ledger (t_df788e0b). */
+  const tickAcks = new Map<Ack, number>();
+  let upstreamAcks: Ack[] = [];
+  const agentPuts = { sent: 0, committed: 0, pending: 0, refused: 0 };
+  const drain: { ms: number | null; open: number; settled: Record<string, number>; refresh: { exit: number; outcome: string; state: string | null } | null } = { ms: null, open: -1, settled: {}, refresh: null };
+  // Number(): the driver may hand count() back as a string, and '0' !== 0 would hold the drain wait for its whole cap.
+  const openWork = async () => Number((await b.engine!.executeRaw<{ n: number }>(`SELECT (
+    (SELECT count(*) FROM persistence_requests WHERE state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL)
+    + (SELECT count(*) FROM persistence_effects WHERE state IN ('queued','running') OR recovery IS NOT NULL))::int AS n`))[0].n);
+  const runRefresh = async (tick: number | 'drain', run: SyncRun) => {
+    const r = await run.result;
+    b.keepLog(`refresh-${tick}.log`, `exit ${r.code}\n${r.out}\n${r.err}`);
+    const [row] = await b.engine!.executeRaw<{ state: string; released_at: string | null }>(
+      `SELECT state, released_at::text FROM persistence_worktree_refreshes ORDER BY created_at DESC LIMIT 1`);
+    const json = lastJson(r.out);
+    return { exit: r.code, outcome: String(json?.code ?? json?.status ?? json?.error ?? 'none'), state: row?.state ?? null, released: row?.released_at ?? null };
+  };
   beforeAll(async () => {
     let upstream = '';
     await b.setup(brain => { upstream = seedTracked(brain, PROFILE.notes).upstream; }, { 'persistence.refresh_barrier': 'true' });
@@ -231,8 +264,15 @@ scenario('h', 'writes that reach a refreshing checkout wait for the refresh and 
         const requestId = randomUUID(), start = performance.now();
         const r = await put(b, slug, `---\ntype: concept\ntitle: Agent ${k}\n---\n\n${marker}.\n`, requestId).result;
         b.keepLog(`agent-put-${k}.log`, `exit ${r.code}\n${r.out}\n${r.err}`);
-        if (r.code === 0) b.ledger.record({ kind: 'put', slug, marker, touches: ['db', 'file'], start, ack: performance.now() });
-        else if (r.code === 10) b.pending.push({ write: { kind: 'put', slug, marker, touches: ['db', 'file'], start }, requestId });
+        agentPuts.sent++;
+        if (r.code === 0) { agentPuts.committed++; b.ledger.record({ kind: 'put', slug, marker, touches: ['db', 'file'], start, ack: performance.now() }); }
+        else if (r.code === 10) {
+          agentPuts.pending++;
+          b.pending.push({ write: { kind: 'put', slug, marker, touches: ['db', 'file'], start }, requestId });
+          // The polite agent polls its pending write until it settles, as write_pending tells it to, before it writes
+          // again. The hammering agent does not: it sends the next put 1.5 s after each pending answer.
+          if (agent === 'polite') for (const until = performance.now() + 120_000; performance.now() < until && !TERMINAL.has((await receipt(b, requestId))?.state ?? '');) await Bun.sleep(1000);
+        } else agentPuts.refused++;
         await Bun.sleep(PROFILE.background_write_interval_ms);
       }
     })();
@@ -247,7 +287,12 @@ scenario('h', 'writes that reach a refreshing checkout wait for the refresh and 
       cloneGit(upstream, 'commit', '-qm', `tick ${tick}: another agent's notes`);
       cloneGit(upstream, 'push', '-q', 'origin', 'HEAD');
       const ack = performance.now();
-      for (const i of changed) b.ledger.record({ kind: 'commit', slug: noteSlug(i), marker: noteMarker(i, `Upstream tick ${tick}`), touches: ['db', 'file'], start, ack });
+      for (const i of changed) {
+        const a: Ack = { kind: 'commit', slug: noteSlug(i), marker: noteMarker(i, `Upstream tick ${tick}`), touches: ['db', 'file'], start, ack };
+        tickAcks.set(a, tick);
+        b.ledger.record(a);
+      }
+      upstreamOnly.push(...changed.slice(PROFILE.fence_conflicts_per_tick).map(i => `tick ${tick} ${noteSlug(i)}`));
       // The tick's member sync stalls at its first round, so the refresh holds the fence (state syncing) while the writes arrive.
       const tag = `tick-${tick}`, release = join(b.home, `release-${tag}`);
       const fault: Fault = { point: 'sync:round_start', nth: 1, marker: b.marker(tag), action: 'stall', release, ms: 300_000 };
@@ -267,12 +312,9 @@ scenario('h', 'writes that reach a refreshing checkout wait for the refresh and 
         fenceWrites.push({ tick, slug, requestId, expect: want, exit: r.code, printed: r.code === 0 || r.code === 10 ? '' : printedCode(r), start: started, receipt: null });
       }));
       writeFileSync(release, '');
-      const r = await refresh.result;
-      b.keepLog(`refresh-${tick}.log`, `exit ${r.code}\n${r.out}\n${r.err}`);
-      const [row] = await b.engine!.executeRaw<{ state: string; released_at: string | null }>(
-        `SELECT state, released_at::text FROM persistence_worktree_refreshes ORDER BY created_at DESC LIMIT 1`);
-      refreshes.push({ tick, exit: r.code, outcome: String(lastJson(r.out)?.status ?? lastJson(r.out)?.error ?? 'none'), state: row?.state ?? null, released: row?.released_at ?? null });
-      b.note(`tick ${tick}: refresh exit ${r.code} state ${row?.state}; ${writes.length} write(s) inside the fence`);
+      const outcome = await runRefresh(tick, refresh);
+      refreshes.push({ tick, ...outcome });
+      b.note(`tick ${tick}: refresh exit ${outcome.exit} ${outcome.outcome} state ${outcome.state}; ${writes.length} write(s) inside the fence; open work ${await openWork()}; agent puts ${JSON.stringify(agentPuts)}`);
       for (const w of fenceWrites.filter(f => f.tick === tick)) {
         await until(async () => TERMINAL.has((await receipt(b, w.requestId))?.state ?? ''), `fence write ${w.slug} of tick ${tick} to settle`, 120_000).catch(() => {});
         w.receipt = await receipt(b, w.requestId);
@@ -282,27 +324,96 @@ scenario('h', 'writes that reach a refreshing checkout wait for the refresh and 
     }
     done = true;
     await background;
+    if (agent === 'hammering') {
+      // The agent has stopped. The queue it built drains, then one more refresh (no fault) pulls what the refused ones left on origin.
+      const drained = performance.now();
+      await until(async () => await openWork() === 0, 'the hammering agent\'s backlog to drain', DRAIN_WAIT_MS).catch(() => {});
+      drain.ms = performance.now() - drained;
+      drain.open = await openWork();
+      for (const { requestId } of b.pending) { const state = (await receipt(b, requestId))?.state ?? 'none'; drain.settled[state] = (drain.settled[state] ?? 0) + 1; }
+      drain.refresh = await runRefresh('drain', b.spawnCli(['sources', 'refresh', SOURCE, '--json']));
+      const disk = b.diskPages(), db = await b.dbPages();
+      const present = upstreamOnly.map(entry => {
+        const [, tick, slug] = /^tick (\d+) (.+)$/.exec(entry)!, i = Number(slug.slice(-4)), marker = noteMarker(i, `Upstream tick ${tick}`);
+        return `${entry}: db ${db.get(slug)?.body.includes(marker) ? 'yes' : 'no'}, file ${disk.get(slug)?.includes(marker) ? 'yes' : 'no'}`;
+      });
+      b.note(`drain: open work 0 after ${(drain.ms / 1000).toFixed(1)}s (left ${drain.open}); agent puts ${JSON.stringify(agentPuts)}; pending receipts ${JSON.stringify(drain.settled)}; refresh exit ${drain.refresh.exit} ${drain.refresh.outcome} state ${drain.refresh.state}`);
+      b.note(`drain: upstream-only tick notes after the refresh: ${present.join('; ')}`);
+    }
+    // Measurement only: how long an agent put took from admission to commit, and the gap between consecutive commits
+    // while a backlog stood (the queue's service time per write at this latency).
+    const [settle] = await b.engine!.executeRaw<Record<string, number>>(`WITH r AS (
+      SELECT DISTINCT ON (request_id) created_at, completed_at FROM persistence_requests
+       WHERE request_id = ANY($1::uuid[]) AND state='committed' ORDER BY request_id, sequence DESC),
+      g AS (SELECT extract(epoch FROM completed_at - lag(completed_at) OVER (ORDER BY completed_at)) AS gap FROM r)
+      SELECT count(*)::int AS n,
+        round(percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM completed_at - created_at))::numeric, 1)::float AS settle_p50_s,
+        round(max(extract(epoch FROM completed_at - created_at))::numeric, 1)::float AS settle_max_s,
+        (SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY gap)::numeric, 2)::float FROM g) AS gap_p50_s FROM r`,
+    [b.pending.map(p => p.requestId)]);
+    b.note(`agent puts answered pending that committed: ${JSON.stringify(settle)}`);
     await serve.stop();
     await b.recover();
     await b.settlePending(async requestId => (await receipt(b, requestId))?.state);
+    if (agent === 'hammering') {
+      // Known product fault, card t_df788e0b: once a refresh is refused under the backlog, the upstream commits of that
+      // tick and every later one stay out of the store and sync asks ours-or-theirs. The shared oracle checks every
+      // other acknowledged write (ticks before the first refusal included); the expected-failure test below checks the
+      // full ledger, so it flips when the product is fixed.
+      const firstRefused = Math.min(...refreshes.filter(r => r.exit !== 0).map(r => r.tick));
+      const unpulled = (a: Ack) => (tickAcks.get(a) ?? 0) >= firstRefused;
+      upstreamAcks = b.ledger.acks.filter(unpulled);
+      b.ledger.acks = b.ledger.acks.filter(a => !unpulled(a));
+    }
   }, SCENARIO_TIMEOUT_MS);
   afterAll(() => b.teardown());
 
-  test('every tick\'s refresh completed and released its fence', () => b.verdict(refreshes.filter(r => r.exit !== 0 || r.state !== 'completed' || !r.released)
-    .map(r => `tick ${r.tick}: refresh exit ${r.exit} outcome ${r.outcome} state ${r.state} released ${r.released}`)));
-  test(as('wedge', 'every write that reached the refreshing checkout was answered pending with a receipt naming the refresh, never refused'), () =>
-    b.verdict(fenceWrites.filter(w => w.exit !== 10 || !w.receipt?.deferred_refresh_id)
-      .map(w => `tick ${w.tick} ${w.slug}: exit ${w.exit}${w.printed ? ` (${w.printed})` : ''}, deferred_refresh_id ${w.receipt?.deferred_refresh_id ?? 'none'}`)));
-  test(as('lost_write', 'a fence write to a file the refresh left alone committed after the refresh'), () =>
-    b.verdict(fenceWrites.filter(w => w.expect === 'committed' && w.receipt?.state !== 'committed')
-      .map(w => `tick ${w.tick} ${w.slug}: ${w.receipt?.state ?? 'no receipt'} ${w.receipt?.error_code ?? ''}`)));
-  test(as('lost_write', 'a fence write to a file the refresh changed ended revision_conflict with nothing applied'), () =>
-    b.verdict(fenceWrites.filter(w => w.expect === 'revision_conflict' && !(w.receipt?.state === 'conflict' && w.receipt.error_code === 'revision_conflict'))
-      .map(w => `tick ${w.tick} ${w.slug}: ${w.receipt?.state ?? 'no receipt'} ${w.receipt?.error_code ?? ''}`)));
+  if (agent === 'polite') {
+    test('every tick\'s refresh completed and released its fence', () => b.verdict(refreshes.filter(r => r.exit !== 0 || r.state !== 'completed' || !r.released)
+      .map(r => `tick ${r.tick}: refresh exit ${r.exit} outcome ${r.outcome} state ${r.state} released ${r.released}`)));
+    test(as('wedge', 'every write that reached the refreshing checkout was answered pending with a receipt naming the refresh, never refused'), () =>
+      b.verdict(fenceWrites.filter(w => w.exit !== 10 || !w.receipt?.deferred_refresh_id)
+        .map(w => `tick ${w.tick} ${w.slug}: exit ${w.exit}${w.printed ? ` (${w.printed})` : ''}, deferred_refresh_id ${w.receipt?.deferred_refresh_id ?? 'none'}`)));
+    test(as('lost_write', 'a fence write to a file the refresh left alone committed after the refresh'), () =>
+      b.verdict(fenceWrites.filter(w => w.expect === 'committed' && w.receipt?.state !== 'committed')
+        .map(w => `tick ${w.tick} ${w.slug}: ${w.receipt?.state ?? 'no receipt'} ${w.receipt?.error_code ?? ''}`)));
+    test(as('lost_write', 'a fence write to a file the refresh changed ended revision_conflict with nothing applied'), () =>
+      b.verdict(fenceWrites.filter(w => w.expect === 'revision_conflict' && !(w.receipt?.state === 'conflict' && w.receipt.error_code === 'revision_conflict'))
+        .map(w => `tick ${w.tick} ${w.slug}: ${w.receipt?.state ?? 'no receipt'} ${w.receipt?.error_code ?? ''}`)));
+  } else {
+    test('the hammering agent built a backlog: most of its puts were answered pending', () =>
+      b.verdict(agentPuts.pending * 2 > agentPuts.sent ? [] : [`agent puts ${JSON.stringify(agentPuts)}`]));
+    test(as('lost_write', 'after the agent stopped, the queue drained and every put answered pending settled to committed'), () =>
+      b.verdict([...(drain.open === 0 ? [] : [`open work ${drain.open} after ${DRAIN_WAIT_MS} ms`]),
+        ...Object.entries(drain.settled).filter(([state]) => state !== 'committed').map(([state, n]) => `${n} pending put(s) in state ${state}`)]));
+    test(as('wedge', 'when a refresh was refused, sync status says so: next asks the user and names the files'), async () => {
+      const status = await b.status();
+      const next = status?.next as { next?: string; argv?: string[] } | null | undefined;
+      const named = (argv: string[] | undefined) => (argv ?? []).flatMap((arg, k, all) => all[k - 1] === '--resolve' ? [arg.split('=')[0]] : []).sort();
+      const refused = [...refreshes, ...(drain.refresh ? [{ tick: 'drain', ...drain.refresh }] : [])].filter(r => r.exit !== 0);
+      if (!refused.length) return b.verdict(next == null ? [] : [`no refresh was refused, yet sync status next is ${JSON.stringify(next)}`]);
+      const files = named(next?.argv);
+      b.note(`refused refreshes: ${refused.map(r => `${r.tick} ${r.outcome}`).join('; ')}; sync status next ${next?.next} names ${files.join(', ') || 'no file'}`);
+      b.verdict([...(next?.next === 'ask_user' ? [] : [`sync status next.next is ${JSON.stringify(next?.next)}, expected ask_user`]),
+        ...(files.length ? [] : [`sync status next names no file: ${JSON.stringify(next)}`])]);
+    });
+    // Expected to fail until card t_df788e0b: upstream commits a refused refresh left on origin never reach the store.
+    // The premise needs a refused refresh; without one the test throws, so it stays an expected failure.
+    test.failing(as('lost_write', 'every acknowledged write, upstream tick commits included, is present after the drain (expected to fail until t_df788e0b)'), async () => {
+      if (!refreshes.some(r => r.exit !== 0)) throw new Error('no tick refresh was refused, so the backlog loss was not exercised');
+      const all = new Ledger();
+      all.acks = [...b.ledger.acks, ...upstreamAcks];
+      const facts = new Set((await b.engine!.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL', [SOURCE])).map(r => r.fact));
+      b.verdict(all.problems(b.diskPages(), await b.dbPages(), facts));
+    });
+  }
   test('every tick put writes inside the fence, so the barrier was exercised', () =>
     b.verdict(fenceWrites.length >= PROFILE.refresh_ticks ? [] : [`${fenceWrites.length} fence write(s) over ${PROFILE.refresh_ticks} tick(s)`]));
-  oracleTests(b, () => ({ bigPage: false }));
-});
+  oracleTests(b, () => ({ bigPage: false, converged: agent === 'polite' }));
+  });
+}
+refreshFence('polite');
+refreshFence('hammering');
 
 // ---------------------------------------------------------------- (i) plain-git and uncommitted-file writers
 
