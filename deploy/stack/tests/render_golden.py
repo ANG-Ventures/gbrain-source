@@ -30,6 +30,7 @@ STACK = Path(__file__).resolve().parents[1]
 GBRAINCTL = STACK / "gbrainctl"
 GOLDEN_DIR = Path(__file__).resolve().parent / "fixtures" / "render-golden"
 HOSTS = ("studio", "nas-fleet")
+HOME_MARK = b"<HOME>"  # stands in for the scratch HOME; gbrainctl refuses <...> in a rendered .env value
 
 FAKE_READER = """#!{python}
 import json, sys
@@ -87,8 +88,12 @@ def render(host: str, work: Path) -> dict:
     if r.returncode != 0:
         raise SystemExit(f"render_golden: gbrainctl render --host {host} rc={r.returncode}: {r.stderr.strip()[-400:]}")
     summary = r.stdout.strip().splitlines()[-1]
-    # The scratch HOME differs per run; `~` in a host value expands to it. Put the literal ~ back before hashing.
-    norm = lambda data: data.replace(str(home).encode(), b"~")  # noqa: E731
+    # The scratch HOME differs per run; `~` in a host value expands to it. Replace it with HOME_MARK, not `~`, so an
+    # expanded path and a literal `~` left unexpanded hash differently (Prism 34a9690a46b1).
+    def norm(data: bytes) -> bytes:
+        if HOME_MARK in data:
+            raise SystemExit(f"render_golden: {host} rendered {HOME_MARK!r} itself; pick another HOME_MARK")
+        return data.replace(str(home).encode(), HOME_MARK)
     env_lines = (stack / ".env").read_bytes().split(b"\n", 1)
     body = norm(env_lines[1] if len(env_lines) > 1 else b"")
     pairs = [line.split("=", 1) for line in body.decode().splitlines() if line]
