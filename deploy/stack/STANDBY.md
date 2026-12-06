@@ -14,7 +14,7 @@ and `gbrainctl swap ...`. The doctor's last line has mem0's exact shape, so one 
 | Postgres 16 (pgvector) | nas-fleet `gbrain-pg` in compose project `gbrain`, data on dataset `tank/gbrain-standby` (`/srv/gbrain-standby/pg`, docker volume `gbrainstandby_pg`) | physical streaming replica, slot `gbrain_standby_nas_fleet`, hot standby, async |
 | server + cron | nas-fleet `gbrain-server-1`, `gbrain-cron-1` | CREATED, never started (compose profile `promoted`) |
 | rerank-proxy + rerank-tunnel | nas-fleet | RUNNING: stateless; the doctor reads `primary_ok` so the GPU path from the NAS is proven before a promotion needs it |
-| the link | nas-fleet `gbrain-primary-link-1` | ssh as `_studiolink@192.168.1.18` (the mem0 standby's login, its own tagged key line), forwards the Studio's loopback 5433 (postgres) and 8199 (serve) onto the standby's compose network; publishes the serve port on this host's loopback |
+| the link | nas-fleet `gbrain-primary-link-1` | ssh as `_studiolink@10.37.10.18` (the mem0 standby's login, its own tagged key line), forwards the Studio's loopback 5433 (postgres) and 8199 (serve) onto the standby's compose network; publishes the serve port on this host's loopback |
 | the doctor | `python3 ./gbrainctl standby status --host nas-fleet` | run on nas-fleet in `~/gbrain-standby/deploy/stack` |
 | the swap | `gbrainctl swap --to <host>` | run from the Studio's deploy checkout |
 | the page | hermes-home `scripts/gbrain-standby-watch.py`, cron row `dd1e1edb0001` (every 5 min, ships disabled) | episode pager, `lag` / `doctor` |

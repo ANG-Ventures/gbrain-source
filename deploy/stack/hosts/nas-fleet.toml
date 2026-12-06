@@ -57,9 +57,10 @@ op_token_file   = "~/.hermes/.op-service-token"
 # 16K -> the SSD special mirror, lz4, atime off; the mem0 standby's settings), hot-plugged at /srv/gbrain-standby.
 [standby]
 primary          = "studio"                # hosts/<primary>.toml: its `revision` is the pin the doctor compares
-link_ssh         = "_studiolink@192.168.1.18"
-# the Studio's ed25519 host key (= mem0's hosts/nas-fleet.toml link_host_key, read 2026-11-21)
-link_host_key    = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMebm4S6lQ8UAVoUveGAHCUvlUj5zZ28IpWDsScDWxf6"
+link_ssh         = "_studiolink@10.37.10.18"
+# the Studio's ed25519 host key after the 2026-12-05 rotation (SHA256:sO7pvPn3PzfjS9jvbuMAiCkgD7vhpkP8lc0u4Cs2uII;
+# ssh-keyscan -t ed25519 10.37.10.18, read 2026-12-06)
+link_host_key    = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC/EVRE8rB0CCYpV8YFWNjFp09tTUDTwWB3AGUmQK6oL"
 primary_pg       = "127.0.0.1:5433"        # the primary's loopback ports, reached through the link (permitopen)
 primary_serve    = "127.0.0.1:8199"
 repl_role        = "gbrain_repl"
