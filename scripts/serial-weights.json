@@ -1,7 +1,8 @@
 {
   "test/access-as.serial.test.ts": 23,
   "test/access-binding.serial.test.ts": 66,
-  "test/access-member-personal-sources.serial.test.ts": 187,
+  "test/access-member-personal-sources-preview.serial.test.ts": 114,
+  "test/access-member-personal-sources.serial.test.ts": 70,
   "test/access-room-cli.serial.test.ts": 32,
   "test/admin-grant-outcome.serial.test.ts": 4,
   "test/advisor-backup-coverage.serial.test.ts": 1,
