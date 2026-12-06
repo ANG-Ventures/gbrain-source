@@ -1,0 +1,28 @@
+name: Deploy stack render golden
+
+# Proof R for the gbrain deploy stack (refactor plan step 0.2, card t_b9e6cca1): `gbrainctl render` for the
+# studio and nas-fleet host profiles, with a fake secret reader, must equal the recorded digests in
+# deploy/stack/tests/fixtures/render-golden/. stdlib python only: no vault, no docker, no dependencies.
+# Fork-only workflow (upstream has no deploy/stack).
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  render-golden:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - name: Render golden (studio, nas-fleet)
+        run: python3 deploy/stack/tests/test_render_golden.py -v

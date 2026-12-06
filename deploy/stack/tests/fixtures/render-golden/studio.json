@@ -1,0 +1,111 @@
+{
+  "host": "studio",
+  "render": "RENDER=ok host=studio keys=26 files=10 changed=11 skipped=-",
+  "env_sha256_without_header": "ae845ae22bc70d49ae3e4638ad858f35802a3e57040c653d65842de8030d3603",
+  "env_keys": [
+    "GBRAIN_PROJECT",
+    "COMPOSE_PROFILES",
+    "GBRAIN_HOST_NAME",
+    "GBRAIN_REVISION",
+    "GBRAIN_SERVER_IMAGE",
+    "GBRAIN_RERANK_IMAGE",
+    "GBRAIN_CRON_IMAGE",
+    "GBRAIN_PG_CONTAINER",
+    "GBRAIN_PG_VOLUME",
+    "GBRAIN_PG_PORT",
+    "GBRAIN_SERVE_PORT",
+    "GBRAIN_RERANK_PORT",
+    "GBRAIN_RERANK_PRIMARY",
+    "GBRAIN_RERANK_TUNNEL_TARGET",
+    "GBRAIN_ANTHROPIC_BASE_URL",
+    "GBRAIN_UID",
+    "GBRAIN_GID",
+    "GBRAIN_HOST_HOME",
+    "GBRAIN_BRAIN_SOURCE",
+    "GBRAIN_RECEIPTS_DIR",
+    "GBRAIN_BACKUP_STAMP_DIR",
+    "GBRAIN_GIT_NAME",
+    "GBRAIN_GIT_EMAIL",
+    "GBRAIN_RESTIC_REPO",
+    "GBRAIN_RESTIC_HOST",
+    "GBRAIN_RESTIC_INIT_OK"
+  ],
+  "env_sha256_by_key": {
+    "GBRAIN_PROJECT": "d94077a84b77f60277805960c10c76557daa016f599a6aa577739d78881cda6d",
+    "COMPOSE_PROFILES": "94a35fdc30df7d129a447217f9ffade7e4917bdcc90460d7db2f0460c08c0e06",
+    "GBRAIN_HOST_NAME": "da0daaba4b156961c049ab4b85b6d0bcba2872200b7dedb4aa77f9208c601444",
+    "GBRAIN_REVISION": "e1e03a0f1a0e6e766769907e1e325df274f02301146926c15fc0cb0189f357b2",
+    "GBRAIN_SERVER_IMAGE": "e7ff3e0623afca8d69939b1e3be55dce06ad24d10fed97e6947939d1455e8e62",
+    "GBRAIN_RERANK_IMAGE": "67e73e6768e1ff3b1bdd84ba37b086b7d1f1e00d51e3318e9e96059112e5acd0",
+    "GBRAIN_CRON_IMAGE": "5df617f7afb661297ee9076ce11ab6cc124ed6770829390706c0d0d8a831ebf5",
+    "GBRAIN_PG_CONTAINER": "c8acaa06c29deb51dd0ac5452d83aefd68738125c2e1c4395ad7f74780a3b38b",
+    "GBRAIN_PG_VOLUME": "6071d9efc7fbdb990b5f20016f086f5e76a76bd902ea988824174da25ced115d",
+    "GBRAIN_PG_PORT": "5f60288fa383ac8cbd2f3a3348f0d112f84e3ef3cd5182ef0379dfe515b2b13f",
+    "GBRAIN_SERVE_PORT": "2869acd96e48f8fa89c81fecb0468c7cc342f307f3ff33a20d400c80371e565d",
+    "GBRAIN_RERANK_PORT": "bfb1407cb018b00f8b6955a094d4e89a0eed0bb8dc713716c5942f3008f22b01",
+    "GBRAIN_RERANK_PRIMARY": "20d760d523080abd2d58540e6d5c9215fd8955cef80504bbc52dcfcc8c237b3c",
+    "GBRAIN_RERANK_TUNNEL_TARGET": "4e0c354cef651f46655fda963e81abc004dd45197cfa0a4d7c6d432a9ecde134",
+    "GBRAIN_ANTHROPIC_BASE_URL": "362d99429488d5293689c3ef362423888c1c414c121ad90be6827baeb45d5609",
+    "GBRAIN_UID": "5344c4110f483793dc352c388e67776724c36b4bea3ffda6cab7c75b9c65aceb",
+    "GBRAIN_GID": "f5ca38f748a1d6eaf726b8a42fb575c3c71f1864a8143301782de13da2d9202b",
+    "GBRAIN_HOST_HOME": "15004bd1ed9997f685067a44d5347f666ef720d7f037d1e3dc5d9884738ad0fb",
+    "GBRAIN_BRAIN_SOURCE": "efe06ff3aa6365910715645d51f41a5137285d1968db172fa5568fb2e01a3c83",
+    "GBRAIN_RECEIPTS_DIR": "62a2b6f5e962ad0bdfa303addafb284a38b0b54d8385acf54a8036870ec786c0",
+    "GBRAIN_BACKUP_STAMP_DIR": "e623f973fd889231e6e11d83506c1a1aed823312337ce7ecda95ba31ebe8abe0",
+    "GBRAIN_GIT_NAME": "f45527eb13cc34e910d33b2afa3c48347be1d7d52563b29c4643ba2e2ffcd2fb",
+    "GBRAIN_GIT_EMAIL": "99066433d485bdfac85b89c8e252f8bdc0dbd26790bcb1f5d9e05bebea9a4c68",
+    "GBRAIN_RESTIC_REPO": "4ac6f646381b8e47c745db0111cce03b619116b6f3bd6a7feb0fdfe3b8a032ee",
+    "GBRAIN_RESTIC_HOST": "a06ee6e21e6e67c2affcbd9370aa8bef1a0f9fc1b4cbc855f8d3f934310ee54f",
+    "GBRAIN_RESTIC_INIT_OK": "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9"
+  },
+  "files": [
+    {
+      "sha256": "0e2251f9a524c7f0c2990f39a770d54cace7c3e05f87fd1ee975fbb59f69f1d8",
+      "path": "anthropic-key"
+    },
+    {
+      "sha256": "deec6ff26a3b0c45f0b7b81a74197d1af13f472aad22c691d86428cbddd2d021",
+      "path": "config.json"
+    },
+    {
+      "sha256": "ea5e4ccb8f29858c590db0e6b28b479a231ac003792f7b884be524ef77c0b574",
+      "path": "deepinfra-key"
+    },
+    {
+      "sha256": "65278db772e319aa4461f6108406b550aeb9573a0d666c69e785e137e56f29b8",
+      "path": "nas-known-hosts"
+    },
+    {
+      "sha256": "46c36b62aca4922bb69927f70b7ce4d6e5e9f436f388b8efaae9168624e31cfb",
+      "path": "nas-ssh-key"
+    },
+    {
+      "sha256": "7d0c7a9f88afcd46b880bb9a50d77dbf3f78b37a6816c79d2e152cacc116648a",
+      "path": "openai-key"
+    },
+    {
+      "sha256": "e49b0e155a1aafe027702d07775706e5a8b6ac704d38126c472f9d2443582524",
+      "path": "pg-password"
+    },
+    {
+      "sha256": "4f5b9b957fd7d72408b4721d260227c48ed2094ac49b0e9a48c1b907370b8006",
+      "path": "restic-password"
+    },
+    {
+      "sha256": "9a16ed4dfbcec8705978aadf2aca31a3d269a0cd0bee4f1a41bb05f2a2e20fa6",
+      "path": "tunnel-known-hosts"
+    },
+    {
+      "sha256": "3fb67de271cd30a054bfc5ebc7020cab693e6b79d64a606f07acef75c9f4957c",
+      "path": "tunnel-ssh-key"
+    }
+  ],
+  "reader_refs": [
+    "op://p5fyqekdzsdp7rmdk3n4kjecse/zizaufjihwcwxk6am5rga5xpgm/credential",
+    "op://p5fyqekdzsdp7rmdk3n4kjecse/jekclvorabox2wk3blakwj23lu/credential",
+    "op://p5fyqekdzsdp7rmdk3n4kjecse/7kixwucy2yik5ec5o4ipoupbhi/password",
+    "op://p5fyqekdzsdp7rmdk3n4kjecse/DeepInfra/credential",
+    "op://p5fyqekdzsdp7rmdk3n4kjecse/restic repo key - Mac Studio machines backup/password",
+    "op://p5fyqekdzsdp7rmdk3n4kjecse/gbrain stack secrets v1/notesPlain"
+  ]
+}
