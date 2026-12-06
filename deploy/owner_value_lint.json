@@ -1,5 +1,5 @@
 {
- "_comment": "Owner-value lint for deploy/ (deploy/owner_value_lint.py, refactor plan step 4.2, card t_fa658abb). Same design as mem0-selfhost-deploy stack-tools/portability_lint.json. patterns: one list of regexes per class, counted per match. baseline: counts on master d4164586bc (2026-12-06); ratchet DOWN only: a file above its count, or a new file with any hit, fails. 'lines' is where the hits were when recorded (information, not enforced). Every allow entry carries its reason. Fix no hit here: later steps (4.1) move the values into the site and lower the counts.",
+ "_comment": "Owner-value lint for deploy/ (deploy/owner_value_lint.py, refactor plan step 4.2, card t_fa658abb). Same design as mem0-selfhost-deploy stack-tools/portability_lint.json. patterns: one list of regexes per class, counted per match. baseline: counts on master d4164586bc (2026-12-06); ratchet DOWN only: a file above its count, or a new file with any hit, fails. 'lines' is where the hits were when recorded (information, not enforced). The base branch owns this whole file (t_da464095): on a PR the base's copy is in force and this file may only lower a count; any other change fails unless the PR body carries a line 'owner-value-config-change: <reason>'. The 'noqa' row counts lines carrying the noqa marker. Every allow entry carries its reason. Fix no hit here: later steps (4.1) move the values into the site and lower the counts.",
  "patterns": {
   "host_literal": [
    "(?<![\\w.])(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(?![\\w.])",
@@ -34,7 +34,8 @@
    "\\bGBRAIN_NIGHTLY_ROOTS:-(?!\\})",
    "[\\w.+-]+@users\\.noreply\\.github\\.com",
    "(?<![\\w.])git_(?:name|email)\\s*=",
-   "user\\.(?:name|email)=[\\\"']?(?![$\\\"'])"
+   "user\\.(?:name|email)=[\\\"']?(?![$\\\"'])",
+   "\\bconfig[\"']?(?:,?\\s+[\"']?--(?!get|unset)[\\w-]+[\"']?)*,?\\s+[\"']?user\\.(?:name|email)[\"']?,?\\s+[\"']?(?=[^\\s$\"'|;&)\\]])"
   ]
  },
  "allow_paths": {
