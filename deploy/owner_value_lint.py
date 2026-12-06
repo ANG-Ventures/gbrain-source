@@ -116,7 +116,8 @@ def load_config(path: Path, text: str | None = None) -> dict:
         if cls not in CLASSES and not (cls == NOQA_ROW and cls not in pats):
             raise ValueError(f"{path}: unknown class {cls!r} (known: {', '.join(ROWS)})")
     try:
-        cfg["_re"] = {cls: [re.compile(p) for p in pats[cls]] for cls in CLASSES}
+        # a pattern listed twice counts once (Prism 1f20d1af1581): config_diff compares membership, so must the scan
+        cfg["_re"] = {cls: [re.compile(p) for p in dict.fromkeys(pats[cls])] for cls in CLASSES}
     except re.error as e:
         raise ValueError(f"{path}: bad pattern: {e}") from e
     return cfg

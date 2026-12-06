@@ -260,6 +260,22 @@ class BaseOwnsBaseline(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("FAIL owner_identity: head config: owner_identity total 1 hit(s), baseline total 0", r.stdout)
 
+    def test_a_duplicated_pattern_counts_once_in_the_pr_and_on_master(self):
+        """Prism 1f20d1af1581: a pattern listed twice must not double its hits once the head's file is the base."""
+        pats = {**self.real["patterns"],
+                "host_literal": self.real["patterns"]["host_literal"] + self.real["patterns"]["host_literal"][:1]}
+        cfg = {"patterns": pats, "allow_paths": {},
+               "baseline": {"host_literal": {"deploy/stack/a.py": {"count": 2, "lines": [1, 2]}}}}
+        (self.head / "deploy" / "owner_value_lint.json").write_text(json.dumps(cfg))
+        r = self.run_pr()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        git(self.head, "add", "-A")
+        r = subprocess.run([sys.executable, str(LINT), "--repo", str(self.head),
+                            "--config", str(self.head / "deploy" / "owner_value_lint.json")],
+                           capture_output=True, text=True, env=_env())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("INFO host_literal: 2 hit(s) in 1 file(s)", r.stdout)
+
     def test_a_pr_cannot_drop_a_base_pattern(self):
         self.plant('A = "10.0.0.1"\nB = "10.0.0.2"\nC = "10.0.0.3"\n')
         cfg = {"patterns": {**self.real["patterns"], "host_literal": ["no-such-thing-zz"]},

@@ -44,12 +44,23 @@ jobs:
       # On a PR the BASE branch owns the whole config (card t_da464095): the head's tree is scanned with
       # origin/<base>'s deploy/owner_value_lint.json, gated per class on the total; the head's file may not loosen
       # it (no dropped pattern, no added allow_paths entry, no raised class total). No escape.
-      - name: Owner-value lint (PR; the base branch owns the config)
+      # The checker is the base's too (Prism 7b9a467b1d69): the PR's tree is only input, so a PR that edits
+      # deploy/owner_value_lint.py cannot pass itself. Only when the base's lint has no PR mode yet (the landing of
+      # this rule) is the head's used. This workflow file is still the PR's own: a change to it is read by hand.
+      - name: Owner-value lint (PR; the base branch owns the config and the checker)
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
-          python3 deploy/owner_value_lint.py --base-ref "origin/${BASE_REF}"
+          checker="${RUNNER_TEMP}/base_owner_value_lint.py"
+          if git show "origin/${BASE_REF}:deploy/owner_value_lint.py" > "$checker" 2>/dev/null \
+              && grep -q -- '--base-ref' "$checker"; then
+            echo "checker: origin/${BASE_REF}:deploy/owner_value_lint.py"
+          else
+            checker=deploy/owner_value_lint.py
+            echo "checker: the head's deploy/owner_value_lint.py (origin/${BASE_REF} has no PR-mode lint yet)"
+          fi
+          python3 "$checker" --repo "$PWD" --config deploy/owner_value_lint.json --base-ref "origin/${BASE_REF}"
       - name: Lint tests (a planted probe per class goes red)
         run: python3 -m unittest -v deploy/tests/test_owner_value_lint.py
