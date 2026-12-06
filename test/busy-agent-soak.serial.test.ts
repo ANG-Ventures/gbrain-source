@@ -225,7 +225,7 @@ const DRAIN_WAIT_MS = knob('DRAIN_WAIT_MS', 1_200_000);
 function refreshFence(agent: HAgent): void {
   scenario('h', agent === 'polite'
     ? 'writes that reach a refreshing checkout wait for the refresh and then commit or conflict'
-    : 'under a hammering agent\'s backlog no acknowledged write is lost: after it stops the queue drains and one refresh brings every write in', () => {
+    : 'under a hammering agent\'s backlog every pending put settles after the drain and a refused refresh is visible in sync status', () => {
   const b = new Brain(H_AGENTS[agent], ['h']);
   interface FenceWrite { tick: number; slug: string; requestId: string; expect: 'committed' | 'revision_conflict'; exit: number; printed: string; start: number; receipt: Receipt | null }
   const fenceWrites: FenceWrite[] = [];
