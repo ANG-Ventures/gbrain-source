@@ -1,0 +1,44 @@
+name: Deploy owner-value lint
+
+# deploy/ must not gain an owner value (an address, a vault reference, our relay, our pager, the owner's name, the
+# nightly import roots or commit author) outside deploy/stack/hosts/. The counts on master are a ratchet in
+# deploy/owner_value_lint.json: a file above its count, or a new file with any hit, fails (refactor plan step 4.2,
+# card t_fa658abb). Stdlib Python only; seconds.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'deploy/**'
+      - '.github/workflows/deploy-owner-value-lint.yml'
+  pull_request:
+    branches: [master]
+    paths:
+      - 'deploy/**'
+      - '.github/workflows/deploy-owner-value-lint.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - name: Owner-value lint (ratchet against deploy/owner_value_lint.json)
+        run: python3 deploy/owner_value_lint.py
+      - name: Lint tests (a planted probe per class goes red)
+        run: python3 -m unittest -v deploy/tests/test_owner_value_lint.py
