@@ -79,7 +79,8 @@ class OwnerValueLint(unittest.TestCase):
                 self.plant(line)
                 r = self.run_lint()
                 self.assertEqual(r.returncode, 1, f"{cls}: {r.stdout}")
-                self.assertIn(f"FAIL {cls}: deploy/stack/a.py:1 ", r.stdout)
+                self.assertRegex(r.stdout, rf"FAIL {cls}: {cls} total \d+ hit\(s\), baseline total 0 \(over its row: "
+                                           rf"deploy/stack/a\.py \d+/0\)")
                 self.plant("PORT = 8199\n")
                 self.assertEqual(self.run_lint().returncode, 0, cls)
 
@@ -87,7 +88,8 @@ class OwnerValueLint(unittest.TestCase):
         self.plant(PROBES["owner_identity"], rel="deploy/zerank/new.sh")
         r = self.run_lint()
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("FAIL owner_identity: deploy/zerank/new.sh:1", r.stdout)
+        self.assertIn("FAIL owner_identity: owner_identity total 1 hit(s), baseline total 0 (over its row: "
+                      "deploy/zerank/new.sh 1/0)", r.stdout)
 
     def test_skips_loopback_noqa_md_tests_test_files_and_paths_outside_deploy(self):
         self.plant('U = "http://127.0.0.1:8199"\nP = "/home/ace/x"  # noqa: owner-value\n')
@@ -113,7 +115,7 @@ class OwnerValueLint(unittest.TestCase):
         self.plant('A = "10.0.0.1"\nB = "10.0.0.2"\nC = "10.0.0.3"\n')
         r = self.run_lint()
         self.assertEqual(r.returncode, 1)
-        self.assertIn("baseline 2", r.stdout)
+        self.assertIn("host_literal total 3 hit(s), baseline total 2", r.stdout)
         self.plant('A = "10.0.0.1"\n')
         r = self.run_lint()
         self.assertEqual(r.returncode, 0)
@@ -127,7 +129,7 @@ class OwnerValueLint(unittest.TestCase):
                 self.plant(line)
                 r = self.run_lint()
                 self.assertEqual(r.returncode, 1, r.stdout)
-                self.assertIn("FAIL nightly_import: deploy/stack/a.py:1 ", r.stdout)
+                self.assertIn("FAIL nightly_import: nightly_import total 1 ", r.stdout)
         for line in ('git config user.name "$NAME"\n', 'git config --get user.email || true\n',
                      'n=$(git config user.name)\n'):
             with self.subTest(line=line):
@@ -138,7 +140,7 @@ class OwnerValueLint(unittest.TestCase):
         self.plant('P = "/home/x/y"  # noqa: owner-value\n')
         r = self.run_lint()
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("FAIL noqa: deploy/stack/a.py:1 ", r.stdout)
+        self.assertIn("FAIL noqa: noqa total 1 ", r.stdout)
         self.assertNotIn("FAIL host_literal", r.stdout)
         self.write_cfg({"noqa": {"deploy/stack/a.py": {"count": 1, "lines": [1]}}})
         self.assertEqual(self.run_lint().returncode, 0)
@@ -148,7 +150,7 @@ class OwnerValueLint(unittest.TestCase):
         self.write_cfg({"host_literal": {"deploy/stack/a.py": {"count": 1, "lines": [1]}}})
         r = self.run_lint()
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("FAIL owner_identity: deploy/stack/a.py:2", r.stdout)
+        self.assertIn("FAIL owner_identity: owner_identity total 1 ", r.stdout)
         self.assertNotIn("FAIL host_literal", r.stdout)
 
     def test_allow_paths_need_a_reason_and_unknown_classes_are_refused(self):
@@ -187,8 +189,6 @@ class BaseOwnsBaseline(unittest.TestCase):
         git(self.base, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
         subprocess.run(["git", "clone", "-q", str(self.base), str(self.head)], check=True, capture_output=True,
                        env=_env())
-        self.body = t / "body.txt"
-        self.body.write_text("")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -206,7 +206,7 @@ class BaseOwnsBaseline(unittest.TestCase):
         git(self.head, "add", "-A")
         return subprocess.run([sys.executable, str(LINT), "--repo", str(self.head),
                                "--config", str(self.head / "deploy" / "owner_value_lint.json"),
-                               "--base-ref", base_ref, "--pr-body", str(self.body)],
+                               "--base-ref", base_ref],
                               capture_output=True, text=True, env=_env())
 
     def test_a_pr_that_adds_a_hit_and_raises_its_own_count_fails(self):
@@ -215,9 +215,9 @@ class BaseOwnsBaseline(unittest.TestCase):
         self.cfg_at(self.head, {"host_literal": {"deploy/stack/a.py": {"count": 3, "lines": [1, 2, 3]}}})
         r = self.run_pr()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("FAIL host_literal_baseline_raised: deploy/owner_value_lint.json: host_literal count for "
-                      "deploy/stack/a.py raised 2 -> 3", r.stdout)
-        self.assertIn("FAIL host_literal: deploy/stack/a.py:1 3 host_literal hit(s), baseline 2", r.stdout)
+        self.assertIn("FAIL host_literal_total_raised: deploy/owner_value_lint.json: host_literal total raised "
+                      "2 -> 3", r.stdout)
+        self.assertIn("FAIL host_literal: host_literal total 3 hit(s), baseline total 2", r.stdout)
 
     def test_a_cleanup_pr_that_removes_a_hit_passes_without_editing_the_baseline(self):
         """Red-first case 2 (finding de52c29c79ad): below the base's count passes and says what to lower it to."""
@@ -228,21 +228,37 @@ class BaseOwnsBaseline(unittest.TestCase):
         self.cfg_at(self.head, {"host_literal": {"deploy/stack/a.py": {"count": 1, "lines": [1]}}})
         self.assertEqual(self.run_pr().returncode, 0)
 
-    def test_a_new_row_fails_unless_the_pr_carries_the_escape_line(self):
+    def test_moving_a_counted_file_passes_with_or_without_editing_the_rows(self):
+        """Red-first (operator 13:01): the gate is the class TOTAL, so a move or rename of a counted file passes."""
+        (self.head / "deploy" / "stack" / "a.py").unlink()
+        self.plant('A = "10.0.0.1"\nB = "10.0.0.2"\n', rel="deploy/zerank/moved.py")
+        r = self.run_pr()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.cfg_at(self.head, {"host_literal": {"deploy/zerank/moved.py": {"count": 2, "lines": [1, 2]}}})
+        r = self.run_pr()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_new_row_that_raises_the_class_total_fails(self):
         self.plant('X = "10.0.0.9"\n', rel="deploy/zerank/n.sh")
         rows = {"deploy/stack/a.py": {"count": 2, "lines": [1, 2]}}
-        self.cfg_at(self.head, {"host_literal": {**rows, "deploy/zerank/n.sh":
-                                                 {"count": 1, "lines": [1], "why": "bench LAN target until 4.1"}}})
+        self.cfg_at(self.head, {"host_literal": {**rows, "deploy/zerank/n.sh": {"count": 1, "lines": [1]}}})
         r = self.run_pr()
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("FAIL host_literal_baseline_new_row: deploy/owner_value_lint.json: adds a host_literal row "
-                      "for deploy/zerank/n.sh (1)", r.stdout)
-        self.body.write_text("Adds the bench target.\nowner-value-config-change: bench LAN target until 4.1\n")
+        self.assertIn("FAIL host_literal_total_raised: deploy/owner_value_lint.json: host_literal total raised "
+                      "2 -> 3", r.stdout)
+
+    def test_an_added_pattern_passes_and_its_hits_must_fit_the_head_total(self):
+        """Tightening is allowed; the head's own file must then hold on the head's tree (master green after merge)."""
+        pats = {**self.real["patterns"], "owner_identity": self.real["patterns"]["owner_identity"] + ["zz-new-zz"]}
+        cfg = {"patterns": pats, "allow_paths": {},
+               "baseline": {"host_literal": {"deploy/stack/a.py": {"count": 2, "lines": [1, 2]}}}}
+        (self.head / "deploy" / "owner_value_lint.json").write_text(json.dumps(cfg))
         r = self.run_pr()
-        self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("(accepted: owner-value-config-change: bench LAN target until 4.1)", r.stdout)
-        self.body.write_text("owner-value-config-change:\n")
-        self.assertEqual(self.run_pr().returncode, 1)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.plant('Z = "zz-new-zz"\n', rel="deploy/zerank/z.sh")
+        r = self.run_pr()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL owner_identity: head config: owner_identity total 1 hit(s), baseline total 0", r.stdout)
 
     def test_a_pr_cannot_drop_a_base_pattern(self):
         self.plant('A = "10.0.0.1"\nB = "10.0.0.2"\nC = "10.0.0.3"\n')
@@ -251,7 +267,7 @@ class BaseOwnsBaseline(unittest.TestCase):
         (self.head / "deploy" / "owner_value_lint.json").write_text(json.dumps(cfg))
         r = self.run_pr()
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("FAIL host_literal: deploy/stack/a.py:1 3 host_literal hit(s), baseline 2", r.stdout)
+        self.assertIn("FAIL host_literal: host_literal total 3 hit(s), baseline total 2", r.stdout)
 
     def test_dropping_a_base_pattern_fails_even_with_no_overage(self):
         """Prism 826895919a79: a removal must fail in the PR, not only be restored for this one scan."""
@@ -271,7 +287,8 @@ class BaseOwnsBaseline(unittest.TestCase):
         (self.head / "deploy" / "owner_value_lint.json").write_text(json.dumps(cfg))
         r = self.run_pr()
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("FAIL host_literal: deploy/zerank/n.sh:1 1 host_literal hit(s), baseline none", r.stdout)
+        self.assertIn("FAIL host_literal: host_literal total 3 hit(s), baseline total 2 (over its row: "
+                      "deploy/zerank/n.sh 1/0)", r.stdout)
         self.assertIn("allow_paths adds deploy/zerank/n.sh", r.stdout)
 
     def test_a_base_without_the_file_is_the_first_landing(self):

@@ -42,17 +42,14 @@ jobs:
         if: github.event_name != 'pull_request'
         run: python3 deploy/owner_value_lint.py
       # On a PR the BASE branch owns the whole config (card t_da464095): the head's tree is scanned with
-      # origin/<base>'s deploy/owner_value_lint.json; the head's file may only lower a count. The one reviewed
-      # escape is a PR body line `owner-value-config-change: <reason>`; the body goes through env and a file,
-      # never into the script text.
+      # origin/<base>'s deploy/owner_value_lint.json, gated per class on the total; the head's file may not loosen
+      # it (no dropped pattern, no added allow_paths entry, no raised class total). No escape.
       - name: Owner-value lint (PR; the base branch owns the config)
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
-          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr_body.txt"
-          python3 deploy/owner_value_lint.py --base-ref "origin/${BASE_REF}" --pr-body "$RUNNER_TEMP/pr_body.txt"
+          python3 deploy/owner_value_lint.py --base-ref "origin/${BASE_REF}"
       - name: Lint tests (a planted probe per class goes red)
         run: python3 -m unittest -v deploy/tests/test_owner_value_lint.py
