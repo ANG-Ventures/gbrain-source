@@ -143,8 +143,8 @@ function printedCode(r: { out: string; err: string }): string {
   if (typeof code === 'string') return code;
   return /\b([a-z]+(?:_[a-z]+)+)\b/.exec(r.err)?.[1] ?? 'unknown';
 }
-function put(b: Brain, slug: string, content: string, requestId: string) {
-  return b.spawnCli(['put', slug, '--source-id', SOURCE, '--force', '--request-id', requestId, '--wait-ms', '2000'], { stdin: content });
+function put(b: Brain, slug: string, content: string, requestId: string, waitMs = 2000) {
+  return b.spawnCli(['put', slug, '--source-id', SOURCE, '--force', '--request-id', requestId, '--wait-ms', String(waitMs)], { stdin: content });
 }
 /**
  * Waits for a stalled child to write its fault marker. A child that exits first, or never gets there, fails the
@@ -229,7 +229,10 @@ scenario('h', 'writes that reach a refreshing checkout wait for the refresh and 
       for (let k = 0; !done; k++) {
         const slug = noteSlug(b.between(0, half - 1)), marker = `Agent put ${k} of ${slug} (${randomUUID().slice(0, 8)})`;
         const requestId = randomUUID(), start = performance.now();
-        const r = await put(b, slug, `---\ntype: concept\ntitle: Agent ${k}\n---\n\n${marker}.\n`, requestId).result;
+        // The agent waits for its write to commit, as (i)'s agent does and as write_pending advises (pass wait_ms). With
+        // --wait-ms 2000 every put came back pending at 50 ms latency, the agent sent the next one 1.5 s later, and the
+        // queue grew tick over tick until a refresh's drain outlasted its 60 s wait (refresh_drain_timeout, from tick 2).
+        const r = await put(b, slug, `---\ntype: concept\ntitle: Agent ${k}\n---\n\n${marker}.\n`, requestId, 20_000).result;
         b.keepLog(`agent-put-${k}.log`, `exit ${r.code}\n${r.out}\n${r.err}`);
         if (r.code === 0) b.ledger.record({ kind: 'put', slug, marker, touches: ['db', 'file'], start, ack: performance.now() });
         else if (r.code === 10) b.pending.push({ write: { kind: 'put', slug, marker, touches: ['db', 'file'], start }, requestId });
