@@ -8,7 +8,7 @@
  * `rerank_budget`, with no reranker-failure audit row; with no deadline the
  * reranker runs as before. Serial: mutates the module-global gateway.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -103,14 +103,14 @@ function configure(): void {
 }
 
 /** A reranker that answers after `delayMs`, or rejects as soon as the caller aborts. */
-function slowReranker(delayMs: number, calls: { n: number }) {
+function slowReranker(delayMs: number, calls: { n: number; aborted?: number }) {
   return async (_url: unknown, init?: RequestInit) => {
     calls.n++;
     const body = JSON.parse(String(init?.body ?? '{}'));
     const n = Array.isArray(body.documents) ? body.documents.length : 0;
     await new Promise<void>((resolve, reject) => {
       const t = setTimeout(resolve, delayMs);
-      init?.signal?.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('aborted', 'AbortError')); });
+      init?.signal?.addEventListener('abort', () => { calls.aborted = (calls.aborted ?? 0) + 1; clearTimeout(t); reject(new DOMException('aborted', 'AbortError')); });
     });
     return new Response(
       JSON.stringify({ results: Array.from({ length: n }, (_, i) => ({ index: i, relevance_score: 0.9 - i * 0.1 })) }),
@@ -182,15 +182,22 @@ describe('hybridSearch with a caller deadline (t_b0ef077a)', () => {
 
   test('deadline shorter than the reranker: cut at the budget, RRF order back, stamped timeout, no failure audit', async () => {
     configure();
-    const calls = { n: 0 };
+    const calls: { n: number; aborted?: number } = { n: 0 };
     __setRerankTransportForTests(slowReranker(5_000, calls) as any);
     const before = failureAuditFiles().length;
-    const { results, meta, ms } = await run(Date.now() + 1_200);
+    // The system clock is held for the search, so retrieval on a slow runner cannot spend the 1200 ms before the rerank
+    // stage reads it: that stage always sees 1200 ms left and caps the call at 950 ms (timers run on real time).
+    const now = Date.now();
+    setSystemTime(new Date(now));
+    let got: Awaited<ReturnType<typeof run>>;
+    try { got = await run(now + 1_200); } finally { setSystemTime(); }
+    const { results, meta } = got;
     expect(calls.n).toBe(1);
     expect(results.length).toBeGreaterThan(0);
     expect(results.every((r) => r.rerank_score === undefined)).toBe(true);
     expect(meta.degraded ?? []).toContainEqual({ stage: 'rerank_budget', reason: 'timeout' });
-    expect(ms).toBeLessThan(3_000);
+    // Cut at the budget: the 5000 ms reranker was aborted, it did not answer.
+    expect(calls.aborted).toBe(1);
     expect(failureAuditFiles().length).toBe(before);
   });
 
