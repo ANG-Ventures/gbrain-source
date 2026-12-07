@@ -399,6 +399,7 @@ def test_nightly_gate_counts_every_import_extension(tmp_path, newfile, expect):
     old.write_text("x")
     stamp = st / "last-nightly-sync"
     stamp.write_text("")
+    (st / "last-nightly-sync.roots").write_text(f"{2_000_000 * 10**9} vault\n")  # the same root list, for this stamp
     os.utime(old, (1_000_000, 1_000_000))
     os.utime(stamp, (2_000_000, 2_000_000))
     if newfile:
@@ -409,6 +410,174 @@ def test_nightly_gate_counts_every_import_extension(tmp_path, newfile, expect):
                        text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert expect in r.stdout, r.stdout
+
+
+# ---- reviewer c4b01593a8e6 (t_39181985): the fast path holds only for the root list the last import covered ----------
+def _roots_night_env(tmp_path, roots):
+    """A full nightly run with fakes: the audit lock is free, ingest-chunked logs the root it was given, extract is a
+    no-op, and the brain is a git repo. Returns (env, brain, state dir, ingest log)."""
+    gb, st, lib = tmp_path / "gb", tmp_path / "state", tmp_path / "lib"
+    brain = gb / "brain"
+    for d in ("vault", "topics"):
+        (brain / d).mkdir(parents=True)
+        f = brain / d / "old.md"
+        f.write_text(d)
+        os.utime(f, (1_000_000, 1_000_000))                          # every file is older than the stamp
+    subprocess.run(["git", "init", "-q", str(brain)], check=True)
+    st.mkdir()
+    lib.mkdir()
+    shutil.copy(STACK / "cron" / "lib" / "import-exts.sh", lib)
+    (lib / "audit_lock.py").write_text("import sys; sys.exit(0)\n")
+    ingest_log = tmp_path / "ingested"
+    (lib / "ingest-chunked.sh").write_text(f'echo "$1" >> "{ingest_log}"\n')
+    fake_gbrain = tmp_path / "gbrain"
+    fake_gbrain.write_text("#!/bin/sh\nexit 0\n")
+    fake_gbrain.chmod(0o755)
+    stamp = st / "last-nightly-sync"
+    stamp.write_text("")
+    (st / "last-nightly-sync.roots").write_text(f"{2_000_000 * 10**9} vault\n")  # the last import covered vault only
+    os.utime(stamp, (2_000_000, 2_000_000))
+    env = {**os.environ, "GBRAIN_HOME": str(gb), "GBRAIN_STATE_DIR": str(st), "GBRAIN_CRON_LIB": str(lib),
+           "GBRAIN_IMPORT_ROOTS": roots, "GBRAIN_BIN": str(fake_gbrain)}
+    return env, brain, st, ingest_log
+
+
+def _roots_night(env):
+    return subprocess.run(["bash", str(STACK / "cron" / "jobs" / "nightly-sync.sh")], env=env, capture_output=True,
+                          text=True)
+
+
+def test_nightly_imports_an_added_root_of_only_old_files_then_takes_the_fast_path(tmp_path):
+    env, brain, st, ingest_log = _roots_night_env(tmp_path, "vault,topics")
+    r = _roots_night(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "nothing_new" not in r.stdout and '"roots_imported": 2' in r.stdout, r.stdout
+    assert ingest_log.read_text().split() == [str(brain / "vault"), str(brain / "topics")]
+    assert (st / "last-nightly-sync.roots").read_text().split() == [str((st / "last-nightly-sync").stat().st_mtime_ns),
+                                                                     "vault", "topics"]
+    ingest_log.unlink()
+    r = _roots_night(env)                                                   # same list, nothing new: the fast path
+    assert r.returncode == 0 and "nothing_new" in r.stdout, r.stdout + r.stderr
+    assert not ingest_log.exists()
+
+
+def test_nightly_unchanged_root_list_takes_the_fast_path(tmp_path):
+    env, _, st, ingest_log = _roots_night_env(tmp_path, "vault,absent")    # absent is configured, not present: not listed
+    r = _roots_night(env)
+    assert r.returncode == 0 and "nothing_new" in r.stdout, r.stdout + r.stderr
+    assert not ingest_log.exists()
+
+
+def test_nightly_stamp_without_a_root_record_is_a_full_pass(tmp_path):
+    env, brain, st, ingest_log = _roots_night_env(tmp_path, "vault")
+    (st / "last-nightly-sync.roots").unlink()                         # a stamp written before the record existed
+    r = _roots_night(env)
+    assert r.returncode == 0 and '"roots_imported": 1' in r.stdout, r.stdout + r.stderr
+    assert ingest_log.read_text().split() == [str(brain / "vault")]
+    assert (st / "last-nightly-sync.roots").read_text().split() == [str((st / "last-nightly-sync").stat().st_mtime_ns),
+                                                                     "vault"]
+
+
+def test_nightly_root_record_for_an_older_stamp_is_a_full_pass(tmp_path):
+    # reviewer 0d8f05b261a2: the patched job records vault+topics; a rolled-back job (or the cutover stamp copy) then
+    # moves the stamp past edits in both roots without touching the record. The record equals today's roots, but it
+    # belongs to another stamp value: a full pass, not nothing_new with the topics edit never imported.
+    env, brain, st, ingest_log = _roots_night_env(tmp_path, "vault,topics")
+    assert _roots_night(env).returncode == 0
+    record = (st / "last-nightly-sync.roots").read_text()
+    ingest_log.unlink()
+    for d in ("vault", "topics"):
+        f = brain / d / "edit.md"
+        f.write_text(d)
+        os.utime(f, (3_000_000, 3_000_000))
+    os.utime(st / "last-nightly-sync", (4_000_000, 4_000_000))         # the old job advanced the stamp, record kept
+    assert (st / "last-nightly-sync.roots").read_text() == record
+    r = _roots_night(env)
+    assert r.returncode == 0 and "nothing_new" not in r.stdout and '"roots_imported": 2' in r.stdout, r.stdout + r.stderr
+    assert ingest_log.read_text().split() == [str(brain / "vault"), str(brain / "topics")]
+    ingest_log.unlink()
+    r = _roots_night(env)                                                   # record rebound to the new stamp
+    assert r.returncode == 0 and "nothing_new" in r.stdout, r.stdout + r.stderr
+
+
+# ---- reviewer 6906e1951a27 (t_39181985): no loader reads a profile left in the pre-4.1 deploy/stack/hosts/ ---------
+# Every name-to-profile resolution reads site/hosts/: gbrainctl.load_host (render/compose/build/up/status/swap and
+# gbrain_standby.load, gbrain_swap.load_side), gbrain_standby.primary_revision, window_lib.load_host (gbrain-cutover,
+# gbrain-rollback), window_lib.drill_check, gbrain-stack-watch. A --host-file loads only the path it is given.
+# Measured on a copy of deploy/stack with an untracked profile in the old directory: every loader ignores it.
+_STRAY_MODS = ("gbrainctl_lib", "gbrain_standby", "gbrain_swap", "window_lib")
+
+
+def _load_copy(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    loader.exec_module(mod)
+    return mod
+
+
+def test_no_loader_reads_a_profile_left_in_the_old_hosts_dir(tmp_path):
+    copy = tmp_path / "stack"
+    base_ignore = shutil.ignore_patterns("tests", "__pycache__", ".env", "secrets")
+
+    def ignore(d, names):          # never read the checkout's own old hosts/ (reviewer 17de3b290c96): a scratch tree
+        return set(base_ignore(d, names)) | ({"hosts"} if Path(d) == STACK else set())
+
+    shutil.copytree(STACK, copy, ignore=ignore)
+    assert not (copy / "hosts").exists()
+    (copy / "hosts").mkdir()
+    site_rev = tomllib.loads((copy / "site" / "hosts" / "studio.toml").read_text())["revision"]
+    studio = tomllib.loads((copy / "site" / "hosts" / "studio.toml").read_text())
+    stray = ('name = "stray"\ncompose_project = "gbrain"\nrevision = "0000000000000000000000000000000000000000"\n'
+             'stack_dir = "/nonexistent"\npg_container = "stray-pg"\npg_volume = "stray-vol"\n[ports]\npg = 59999\n')
+    (copy / "hosts" / "stray.toml").write_text(stray)
+    # a stale copy of a site profile under its own name: name resolution must still read site/hosts/studio.toml
+    (copy / "hosts" / "studio.toml").write_text(stray.replace('"stray"', '"studio"', 1))
+    saved_mods = {k: sys.modules.get(k) for k in _STRAY_MODS}
+    saved_path = list(sys.path)
+    try:
+        for k in _STRAY_MODS:
+            sys.modules.pop(k, None)
+        sys.path.insert(0, str(copy))
+        ctl = _load_copy("gbrainctl_lib", copy / "gbrainctl")
+        sb = _load_copy("gbrain_standby", copy / "gbrain_standby.py")
+        sw = _load_copy("gbrain_swap", copy / "gbrain_swap.py")
+        wl = _load_copy("window_lib", copy / "window_lib.py")
+        watch = _load_copy("gbrain_stack_watch_copy", copy / "gbrain-stack-watch")
+        # every module under test is the copy's (not the checkout's, which has no old hosts/ directory)
+        assert sw.SB is sb and {Path(m.__file__).parent for m in (ctl, sb.G, sb, sw, wl, watch)} == {copy}
+        # gbrainctl verbs (and gbrain_standby.load, which calls it)
+        with pytest.raises(ctl.RenderError, match="not found"):
+            ctl.load_host("stray", None)
+        assert ctl.load_host("studio", None)["revision"] == site_rev
+        with pytest.raises(sb.RenderError, match="not found"):
+            sb.load("stray", None)
+        # the standby doctor's primary pin
+        assert sb.primary_revision({}, {"primary": "stray"}) is None
+        assert sb.primary_revision({}, {"primary": "studio"}) == site_rev
+        # gbrainctl swap
+        with pytest.raises(sw.Refused, match="not found"):
+            sw.load_side("stray", None)
+        # gbrain-cutover / gbrain-rollback
+        with pytest.raises(FileNotFoundError):
+            wl.load_host("stray", None, str(tmp_path))
+        assert wl.load_host("studio", None, str(tmp_path))["revision"] == site_rev
+        # the drill collision check: the stray "production" profile's targets are not compared
+        assert wl.drill_check({"pg_container": "stray-pg", "pg_volume": "stray-vol", "ports": {"pg": 59999}}) == \
+            ("safe", [])
+        assert wl.drill_check({"pg_container": studio["pg_container"]})[0] == "collision"
+        # gbrain-stack-watch: refuses before any docker call
+        with pytest.raises(FileNotFoundError):
+            watch.main(["--host", "stray", "--no-github", "--check"])
+    finally:
+        sys.path[:] = saved_path
+        for k, v in saved_mods.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+        sys.modules.pop("gbrain_stack_watch_copy", None)
 
 
 # ---- refactor 4.1 (t_f692ef58): the import roots are the site's, rendered comma-separated; no built-in default ----

@@ -19,6 +19,12 @@ LIB="${GBRAIN_CRON_LIB:-/opt/gbrain-cron/lib}"
 . "$LIB/import-exts.sh"
 LOG="$ST/nightly-sync.log"
 STAMP="$ST/last-nightly-sync"
+# the roots the last successful run imported (configured and present then), space-separated in config order, after
+# the stamp mtime (ns) that same run wrote: "<mtime_ns> <root> <root>...". The fast path below is taken only when the
+# stamp still carries that mtime AND the roots equal the roots configured and present now (reviewer c4b01593a8e6;
+# 0d8f05b261a2: an older job or the cutover stamp copy moves the stamp without the record, which is a full pass)
+STAMP_ROOTS="$STAMP.roots"
+mtime_ns() { python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$1" 2>/dev/null || true; }
 SKIPS_FILE="$ST/nightly-skips"
 AUDIT_LOCK="$ST/.audit-lock"
 # the import roots are a site value (site/site.toml nightly_roots, rendered comma-separated): no built-in default
@@ -34,9 +40,10 @@ fail() { echo "gbrain-nightly-sync FAILED: $1"; exit 1; }
 # A configured root that is not in the brain repo is named in the EFFECT; a night where NONE is found is a failure
 # (exit 1, stamp kept): otherwise it reads "nothing new" or imports nothing, and every later night does the same.
 MISSING=""
+PRESENT=""
 n_found=0
 for R in $ROOTS; do
-  if [ -d "$BRAIN/$R" ]; then n_found=$((n_found + 1)); else MISSING="${MISSING:+$MISSING, }\"$R\""; fi
+  if [ -d "$BRAIN/$R" ]; then n_found=$((n_found + 1)); PRESENT="${PRESENT:+$PRESENT }$R"; else MISSING="${MISSING:+$MISSING, }\"$R\""; fi
 done
 if [ "$n_found" = 0 ]; then
   echo "EFFECT {\"roots_imported\": 0, \"roots_missing\": [$MISSING]}"
@@ -51,6 +58,10 @@ release_audit_lock() {
 }
 
 # Anything new under an import root since the last successful run? Every extension the import takes counts.
+# The stamp is global, so it answers that only for the roots the last run imported: a root added since (or one
+# that reappeared) may hold only files older than the stamp. A root list that differs from the recorded one, a
+# record written for another stamp value (a rollback job or the cutover copy moved the stamp), or no record at all
+# (a stamp from before the record existed) means a full pass.
 NAMES=()
 for e in $GBRAIN_IMPORT_EXTS; do NAMES+=(${NAMES[@]:+-o} -name "*.$e"); done
 NEW=""
@@ -60,7 +71,8 @@ for R in $ROOTS; do
     [ -n "$NEW" ] && break
   fi
 done
-if [ "$DRY_RUN" = 0 ] && [ -f "$STAMP" ] && [ -z "$NEW" ]; then
+if [ "$DRY_RUN" = 0 ] && [ -f "$STAMP" ] && [ -z "$NEW" ] \
+   && [ "$(cat "$STAMP_ROOTS" 2>/dev/null || true)" = "$(mtime_ns "$STAMP") $PRESENT" ]; then
   skips_write 0
   echo "EFFECT {\"nothing_new\": 1, \"roots_missing\": [$MISSING]}"
   exit 0
@@ -87,6 +99,7 @@ trap 'forward TERM' TERM
 trap 'forward INT' INT
 
 n_roots=0
+IMPORTED=""
 for R in $ROOTS; do
   [ -d "$BRAIN/$R" ] || continue
   if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: would import $BRAIN/$R"; continue; fi
@@ -98,6 +111,7 @@ for R in $ROOTS; do
   INGEST_PID=""
   [ "$irc" = 0 ] || fail "import $R rc=$irc (see $LOG and $ST/ingest-chunk.log)"
   n_roots=$((n_roots + 1))
+  IMPORTED="${IMPORTED:+$IMPORTED }$R"
 done
 [ "$DRY_RUN" = 1 ] || [ "$n_roots" -gt 0 ] || fail "imported from no root (GBRAIN_IMPORT_ROOTS=$GBRAIN_IMPORT_ROOTS)"
 
@@ -142,5 +156,11 @@ case "$drc" in
      committed=1 ;;
   *) fail "git diff --cached in $BRAIN rc=$drc (see $LOG)" ;;
 esac
+# move the stamp, then record the imported roots under the stamp value just written (a crash between the two leaves
+# a record for the older stamp value: a full pass)
 touch "$STAMP"
+SNS=$(mtime_ns "$STAMP")
+[ -n "$SNS" ] || fail "could not read the mtime of $STAMP"
+{ echo "$SNS $IMPORTED" > "$STAMP_ROOTS.tmp.$$" && mv -f "$STAMP_ROOTS.tmp.$$" "$STAMP_ROOTS"; } \
+  || fail "could not record the imported roots at $STAMP_ROOTS"
 echo "EFFECT {\"roots_imported\": $n_roots, \"brain_committed\": $committed, \"extract\": \"$extract\", \"extract_rc\": $erc, \"roots_missing\": [$MISSING]}"
