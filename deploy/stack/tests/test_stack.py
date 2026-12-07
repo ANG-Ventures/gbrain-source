@@ -399,7 +399,7 @@ def test_nightly_gate_counts_every_import_extension(tmp_path, newfile, expect):
     old.write_text("x")
     stamp = st / "last-nightly-sync"
     stamp.write_text("")
-    (st / "last-nightly-sync.roots").write_text("vault\n")       # the last run imported the same root list
+    (st / "last-nightly-sync.roots").write_text(f"{2_000_000 * 10**9} vault\n")  # the same root list, for this stamp
     os.utime(old, (1_000_000, 1_000_000))
     os.utime(stamp, (2_000_000, 2_000_000))
     if newfile:
@@ -435,7 +435,7 @@ def _roots_night_env(tmp_path, roots):
     fake_gbrain.chmod(0o755)
     stamp = st / "last-nightly-sync"
     stamp.write_text("")
-    (st / "last-nightly-sync.roots").write_text("vault\n")       # the last import covered vault only
+    (st / "last-nightly-sync.roots").write_text(f"{2_000_000 * 10**9} vault\n")  # the last import covered vault only
     os.utime(stamp, (2_000_000, 2_000_000))
     env = {**os.environ, "GBRAIN_HOME": str(gb), "GBRAIN_STATE_DIR": str(st), "GBRAIN_CRON_LIB": str(lib),
            "GBRAIN_IMPORT_ROOTS": roots, "GBRAIN_BIN": str(fake_gbrain)}
@@ -453,7 +453,8 @@ def test_nightly_imports_an_added_root_of_only_old_files_then_takes_the_fast_pat
     assert r.returncode == 0, r.stdout + r.stderr
     assert "nothing_new" not in r.stdout and '"roots_imported": 2' in r.stdout, r.stdout
     assert ingest_log.read_text().split() == [str(brain / "vault"), str(brain / "topics")]
-    assert (st / "last-nightly-sync.roots").read_text().strip() == "vault topics"
+    assert (st / "last-nightly-sync.roots").read_text().split() == [str((st / "last-nightly-sync").stat().st_mtime_ns),
+                                                                     "vault", "topics"]
     ingest_log.unlink()
     r = _roots_night(env)                                                   # same list, nothing new: the fast path
     assert r.returncode == 0 and "nothing_new" in r.stdout, r.stdout + r.stderr
@@ -473,7 +474,30 @@ def test_nightly_stamp_without_a_root_record_is_a_full_pass(tmp_path):
     r = _roots_night(env)
     assert r.returncode == 0 and '"roots_imported": 1' in r.stdout, r.stdout + r.stderr
     assert ingest_log.read_text().split() == [str(brain / "vault")]
-    assert (st / "last-nightly-sync.roots").read_text().strip() == "vault"
+    assert (st / "last-nightly-sync.roots").read_text().split() == [str((st / "last-nightly-sync").stat().st_mtime_ns),
+                                                                     "vault"]
+
+
+def test_nightly_root_record_for_an_older_stamp_is_a_full_pass(tmp_path):
+    # reviewer 0d8f05b261a2: the patched job records vault+topics; a rolled-back job (or the cutover stamp copy) then
+    # moves the stamp past edits in both roots without touching the record. The record equals today's roots, but it
+    # belongs to another stamp value: a full pass, not nothing_new with the topics edit never imported.
+    env, brain, st, ingest_log = _roots_night_env(tmp_path, "vault,topics")
+    assert _roots_night(env).returncode == 0
+    record = (st / "last-nightly-sync.roots").read_text()
+    ingest_log.unlink()
+    for d in ("vault", "topics"):
+        f = brain / d / "edit.md"
+        f.write_text(d)
+        os.utime(f, (3_000_000, 3_000_000))
+    os.utime(st / "last-nightly-sync", (4_000_000, 4_000_000))         # the old job advanced the stamp, record kept
+    assert (st / "last-nightly-sync.roots").read_text() == record
+    r = _roots_night(env)
+    assert r.returncode == 0 and "nothing_new" not in r.stdout and '"roots_imported": 2' in r.stdout, r.stdout + r.stderr
+    assert ingest_log.read_text().split() == [str(brain / "vault"), str(brain / "topics")]
+    ingest_log.unlink()
+    r = _roots_night(env)                                                   # record rebound to the new stamp
+    assert r.returncode == 0 and "nothing_new" in r.stdout, r.stdout + r.stderr
 
 
 # ---- reviewer 6906e1951a27 (t_39181985): no loader reads a profile left in the pre-4.1 deploy/stack/hosts/ ---------
@@ -495,7 +519,12 @@ def _load_copy(name, path):
 
 def test_no_loader_reads_a_profile_left_in_the_old_hosts_dir(tmp_path):
     copy = tmp_path / "stack"
-    shutil.copytree(STACK, copy, ignore=shutil.ignore_patterns("tests", "__pycache__", ".env", "secrets"))
+    base_ignore = shutil.ignore_patterns("tests", "__pycache__", ".env", "secrets")
+
+    def ignore(d, names):          # never read the checkout's own old hosts/ (reviewer 17de3b290c96): a scratch tree
+        return set(base_ignore(d, names)) | ({"hosts"} if Path(d) == STACK else set())
+
+    shutil.copytree(STACK, copy, ignore=ignore)
     assert not (copy / "hosts").exists()
     (copy / "hosts").mkdir()
     site_rev = tomllib.loads((copy / "site" / "hosts" / "studio.toml").read_text())["revision"]

@@ -54,8 +54,10 @@ git checkout --no-overwrite-ignore --detach <sha>
 
 A profile file left behind in the old `deploy/stack/hosts/` is read by no loader: every `--host <name>` resolves
 under `site/hosts/` (gbrainctl, standby, swap, cutover, rollback, the drill collision check, gbrain-stack-watch;
-`tests/test_stack.py::test_no_loader_reads_a_profile_left_in_the_old_hosts_dir`). Delete it; `--host-file` still
-loads whatever path it is given.
+`tests/test_stack.py::test_no_loader_reads_a_profile_left_in_the_old_hosts_dir`). But `--host-file` still loads
+whatever path it is given, and that file may be the only copy of a local profile: do not delete it. Move it out of
+the checkout (outside `deploy/stack/hosts` and `deploy/stack/site`), repoint every `--host-file` use at the new path,
+and only then run the checkout.
 
 ## Operating
 
