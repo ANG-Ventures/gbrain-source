@@ -15,6 +15,7 @@
 # Never purges a page, never calls a chat model.
 # Exit 0: ran, not due, or skipped. Exit 1: a step failed, the CLI gave no outcome, or the upkeep record is older
 # than STALE_H (upkeep is not happening whatever each tick says); gbrainjob records it and the host watch pages.
+# A skip carries no record, so it is graded on the persisted one (gbrain maintain --status); unreadable = exit 1.
 set -uo pipefail
 ST="${GBRAIN_STATE_DIR:-/state}"
 GBRAIN_BIN="${GBRAIN_BIN:-/usr/local/bin/gbrain}"
@@ -30,22 +31,23 @@ try:
     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
     sys.exit(75)' "$ST/locks/nightly-sync.lock" || lrc=$?
+OUT="$ST/.upkeep-out.json"
+rc=0
 if [ "$lrc" = 75 ]; then
-  echo "gbrain upkeep skipped: nightly-sync is running ($ST/locks/nightly-sync.lock held)"
-  echo 'EFFECT {"skipped": "nightly_sync_running"}'
-  exit 0
+  # A skip still checks the persisted record below: an exit 0 here would write an ok receipt over an overdue or
+  # failed upkeep record (Prism 38f15d925ee1, round 2).
+  echo '{"status": "skipped", "code": "nightly_sync_running", "message": "gbrain upkeep skipped: nightly-sync is running (nightly-sync.lock held)"}' >"$OUT"
 elif [ "$lrc" != 0 ]; then
   echo "gbrain upkeep: could not check the nightly-sync lock (rc=$lrc)"
   exit 1
+else
+  "$GBRAIN_BIN" maintain --unattended --runner cron --json >"$OUT" 2>>"$LOG" || rc=$?
 fi
 
-OUT="$ST/.upkeep-out.json"
-rc=0
-"$GBRAIN_BIN" maintain --unattended --runner cron --json >"$OUT" 2>>"$LOG" || rc=$?
 prc=0
-python3 - "$OUT" "$rc" "$STALE_H" <<'PY' || prc=$?
-import datetime, json, sys
-path, rc, stale_h = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
+python3 - "$OUT" "$rc" "$STALE_H" "$GBRAIN_BIN" "$LOG" <<'PY' || prc=$?
+import datetime, json, subprocess, sys
+path, rc, stale_h, gbrain, log = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), sys.argv[4], sys.argv[5]
 try:
     text = open(path).read()
     o = json.loads(text[text.index("{"):])
@@ -54,9 +56,28 @@ except (OSError, ValueError) as e:
     print("EFFECT " + json.dumps({"status": "error", "rc": rc}))
     sys.exit(1)
 r = o.get("record") or {}
+if not r and o.get("status") == "skipped":
+    # Operational skips (write_capacity_backpressure, cycle_already_running, nightly_sync_running, ...) carry no
+    # record. Read the persisted one so a skip is graded on freshness and failed steps like any other tick; a skip
+    # that cannot be checked fails rather than writing an ok receipt.
+    try:
+        with open(log, "a") as err:
+            st = subprocess.run([gbrain, "maintain", "--status", "--json"], stdout=subprocess.PIPE, stderr=err,
+                                text=True, timeout=300)
+        s = json.loads(st.stdout[st.stdout.index("{"):])
+        if st.returncode != 0 or "state" not in s:     # an error body ({"error": ...}) is not a status
+            raise ValueError(f"maintain --status rc={st.returncode}: {s.get('code') or s.get('error') or 'no state'}")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        print(o.get("message", ""))
+        print(f"gbrain upkeep: skipped ({o.get('code')}) and could not read the upkeep record: {e}")
+        print("EFFECT " + json.dumps({"status": "skipped", "code": o.get("code"), "unchecked": True}))
+        sys.exit(1)
+    if s.get("last_run"):
+        r = {"at": s["last_run"], "runner": s.get("runner"), "steps": s.get("steps") or [],
+             "next_due_at": s.get("next_due_at")}
 steps = r.get("steps") or []
 eff = {"status": o.get("status"), "code": o.get("code"), "last_run_at": r.get("at"), "runner": r.get("runner"),
-       "record_status": r.get("status"), "round_open": (r.get("cursor") is not None) if r else None,
+       "record_status": r.get("status"), "round_open": (r.get("cursor") is not None) if "cursor" in r else None,
        "next_due_at": r.get("next_due_at"), "steps": len(steps),
        "steps_failed": sum(1 for s in steps if s.get("status") == "fail")}
 # A round with a failed step stays failed on every tick until a later round replaces the record: a not_due tick

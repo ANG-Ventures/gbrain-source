@@ -1335,13 +1335,16 @@ def test_upkeep_ticks_hourly_and_never_overlaps_the_nightly_sync():
     assert max(b - a for a, b in zip(gaps, gaps[1:])) <= 3, hours
 
 
-def _upkeep(tmp_path, outcome=None, gbrain_rc=0, hold_sync=False):
+def _upkeep(tmp_path, outcome=None, gbrain_rc=0, hold_sync=False, status=None):
     st, b = tmp_path / "state", tmp_path / "bin"
     (st / "locks").mkdir(parents=True)
     b.mkdir()
     fake = b / "gbrain"
     body = json.dumps(outcome) if outcome is not None else "not json"
-    fake.write_text(f"#!/bin/sh\necho \"$@\" >> {b / 'calls'}\ncat <<'J'\n{body}\nJ\nexit {gbrain_rc}\n")
+    sbody = json.dumps(status) if status is not None else "not json"
+    fake.write_text(f"#!/bin/sh\necho \"$@\" >> {b / 'calls'}\n"
+                    f"if [ \"$2\" = --status ]; then cat <<'J'\n{sbody}\nJ\nexit 0; fi\n"
+                    f"cat <<'J'\n{body}\nJ\nexit {gbrain_rc}\n")
     fake.chmod(0o755)
     env = {**os.environ, "GBRAIN_STATE_DIR": str(st), "GBRAIN_BIN": str(fake)}
     held = None
@@ -1393,10 +1396,18 @@ def test_upkeep_failed_step_and_missing_outcome_fail_the_job(tmp_path):
     assert r.returncode == 1 and _effect(r.stdout) == {"status": "error", "rc": 0}, r.stdout
 
 
+def _upkeep_status(rec):
+    """`gbrain maintain --status --json` for a persisted record (src/core/maintenance/status.ts base fields)."""
+    return {"state": "ok", "message": "m", "runner": rec["runner"], "last_run": rec["at"], "steps": rec["steps"],
+            "held": [], "next_due_at": rec["next_due_at"], "failing": None, "parked": []}
+
+
 def test_upkeep_skips_while_nightly_sync_runs(tmp_path):
-    r, calls = _upkeep(tmp_path, {"status": "ran", "exit": 0, "message": "x", "record": _rec()}, hold_sync=True)
-    assert r.returncode == 0 and _effect(r.stdout) == {"skipped": "nightly_sync_running"}, r.stdout
-    assert not calls.exists()
+    r, calls = _upkeep(tmp_path, {"status": "ran", "exit": 0, "message": "x", "record": _rec()}, hold_sync=True,
+                       status=_upkeep_status(_rec(age_h=2)))
+    eff = _effect(r.stdout)
+    assert r.returncode == 0 and (eff["status"], eff["code"]) == ("skipped", "nightly_sync_running"), r.stdout
+    assert calls.read_text().split() == ["maintain", "--status", "--json"]          # never `maintain --unattended`
 
 
 def test_watch_grades_the_upkeep_result():
@@ -1436,3 +1447,24 @@ def test_watch_pages_a_failed_upkeep_round_once_across_ticks(watch, capsys):
                                                 "effect": {"failed_round_at": "2026-12-08T11:00:01.000Z"}}))
     rc, out = _run_watch(mod, capsys)                                                       # a new failed round
     assert rc == 1 and "2026-12-08T11:00:05" in out, out
+
+
+def test_upkeep_skips_are_graded_on_the_persisted_record(tmp_path):
+    """Prism 38f15d925ee1 round 2: an operational skip carries no record, so it reads `maintain --status`; a stale or
+    failed persisted record fails the tick, and a skip whose record cannot be read is never an ok receipt."""
+    for code in ("write_capacity_backpressure", "cycle_already_running"):
+        skip = {"status": "skipped", "exit": 0, "code": code, "message": "skipped"}
+        ok, calls = _upkeep(tmp_path / code / "a", skip, status=_upkeep_status(_rec(age_h=2)))
+        assert ok.returncode == 0 and _effect(ok.stdout)["code"] == code, ok.stdout
+        assert calls.read_text().splitlines() == ["maintain --unattended --runner cron --json", "maintain --status --json"]
+        stale, _ = _upkeep(tmp_path / code / "b", skip, status=_upkeep_status(_rec(age_h=43)))
+        assert stale.returncode == 1 and "upkeep is not running" in stale.stdout, stale.stdout
+        frec = _rec(age_h=2, steps=[{"name": "extract", "scope": "default", "status": "fail", "code": "x"}])
+        failed, _ = _upkeep(tmp_path / code / "c", skip, status=_upkeep_status(frec))
+        assert failed.returncode == 1 and _effect(failed.stdout)["failed_round_at"] == frec["at"], failed.stdout
+        blind, _ = _upkeep(tmp_path / code / "d", skip, status=None)
+        assert blind.returncode == 1 and _effect(blind.stdout)["unchecked"] is True, blind.stdout
+        err, _ = _upkeep(tmp_path / code / "e", skip, status={"error": "postgres_tls_required", "code": "x"})
+        assert err.returncode == 1 and _effect(err.stdout)["unchecked"] is True, err.stdout
+    stale, _ = _upkeep(tmp_path / "sync", None, hold_sync=True, status=_upkeep_status(_rec(age_h=43)))
+    assert stale.returncode == 1 and "upkeep is not running" in stale.stdout, stale.stdout
