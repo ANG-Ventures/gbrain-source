@@ -900,7 +900,7 @@ check('an aborted sync returns promptly, before entry and while it waits on its 
   } as BrainEngine['transaction'];
   // The run's write wait is a minute, not 5 s: a wait that sits it out instead of stopping on the abort is then plain
   // (returned at 60 s), while a slow runner settling the one consumer tick a stopped wait allows stays far inside it.
-  const restoreWait = __setSyncReceiptWaitForTests({ pass: ABORTED_WAIT_MS, held: ABORTED_WAIT_MS });
+  const restoreWait = __setSyncReceiptWaitForTests({ pass: ABORTED_WAIT_MS, checkpoint: ABORTED_WAIT_MS, held: ABORTED_WAIT_MS, drain: ABORTED_WAIT_MS });
   try {
     const pending = await performSync(engine, { ...f.opts, signal: abort.signal });
     const returnedMs = performance.now() - abortedAt;
