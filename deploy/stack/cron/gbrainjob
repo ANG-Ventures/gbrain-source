@@ -45,6 +45,7 @@ JOBS = {
     "nightly-sync":  {"cron": "30 3 * * *", "timeout": 3600},
     "pg-backup":     {"cron": "15 4 * * *", "timeout": 4 * 3600 + 600},
     "deploy-parity": {"cron": "50 9 * * *", "timeout": 300},
+    "upkeep":        {"cron": "0 0-2,5-23 * * *", "timeout": 5100},
 }
 
 

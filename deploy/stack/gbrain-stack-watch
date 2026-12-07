@@ -50,7 +50,8 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PERIOD_GRACE_S = {"nightly-sync": 86400 + 6 * 3600, "pg-backup": 86400 + 6 * 3600, "deploy-parity": 86400 + 6 * 3600}
+PERIOD_GRACE_S = {"nightly-sync": 86400 + 6 * 3600, "pg-backup": 86400 + 6 * 3600, "deploy-parity": 86400 + 6 * 3600,
+                  "upkeep": 86400 + 6 * 3600}
 # A job whose ticks are skipped because /state/ARMED is missing (gbrainjob writes <job>.skipped.json, `since` = the
 # first skipped tick) pages "disarmed since" once the streak is older than this. A planned window (upgrade, swap) is
 # a few hours; 6 h pages the same day instead of 30 h later via the generic stale finding (t_42d153a5).

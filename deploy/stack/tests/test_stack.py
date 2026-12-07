@@ -1170,6 +1170,7 @@ def test_watch_pages_disarmed_since_in_place_of_stale(watch, capsys):
     os.utime(rd / "ARMED-AT", (old, old))
     _skip_receipt(rd, "pg-backup", 3600)                                 # inside a planned window: quiet
     _skip_receipt(rd, "nightly-sync", 3600)
+    _skip_receipt(rd, "upkeep", 3600)
     since = _skip_receipt(rd, "deploy-parity", mod.DISARMED_BOUND_S + 600)
     rc, out = _run_watch(mod, capsys)
     assert rc == 1 and f"cron job deploy-parity: stack DISARMED since {since}" in out, out
@@ -1308,3 +1309,96 @@ def test_break_glass_runs_in_a_checkout_without_site(tmp_path, fake_op, capsys):
     r = subprocess.run([sys.executable, str(co / "gbrainctl"), "render", "--host-file", str(hf), "--stack-dir",
                         str(run)], capture_output=True, text=True)
     assert r.returncode != 0 and "site/site.toml" in r.stderr, r.stdout + r.stderr   # render needs the site, by name
+
+
+# ---- t_83265297: scheduled upkeep (the serve's idle tick never comes under the agents' ~20 s recall traffic) --------
+def _cron_hours(expr: str) -> set[int]:
+    minute, hour = expr.split()[:2]
+    out: set[int] = set()
+    for part in hour.split(","):
+        a, _, b = part.partition("-")
+        out.update(range(int(a), int(b or a) + 1))
+    return out
+
+
+def test_upkeep_ticks_hourly_and_never_overlaps_the_nightly_sync():
+    up, ns = gbrainjob.JOBS["upkeep"], gbrainjob.JOBS["nightly-sync"]
+    hours = _cron_hours(up["cron"])
+    assert up["cron"].split()[0] == "0" and up["cron"].split()[2:] == ["*", "*", "*"]
+    ns_start = int(ns["cron"].split()[1]) * 60 + int(ns["cron"].split()[0])
+    ns_end = ns_start + ns["timeout"] // 60 + 1
+    for h in hours:                     # a run started at h:00 is killed (timeout + TERM grace) before the sync starts
+        start = h * 60
+        end = start + (up["timeout"] + gbrainjob.TERM_GRACE_S) / 60
+        assert end <= ns_start or start >= ns_end, (h, end, ns_start)
+    gaps = sorted(hours) + [min(hours) + 24]          # a round due at any minute waits at most this long for a tick
+    assert max(b - a for a, b in zip(gaps, gaps[1:])) <= 3, hours
+
+
+def _upkeep(tmp_path, outcome=None, gbrain_rc=0, hold_sync=False):
+    st, b = tmp_path / "state", tmp_path / "bin"
+    (st / "locks").mkdir(parents=True)
+    b.mkdir()
+    fake = b / "gbrain"
+    body = json.dumps(outcome) if outcome is not None else "not json"
+    fake.write_text(f"#!/bin/sh\necho \"$@\" >> {b / 'calls'}\ncat <<'J'\n{body}\nJ\nexit {gbrain_rc}\n")
+    fake.chmod(0o755)
+    env = {**os.environ, "GBRAIN_STATE_DIR": str(st), "GBRAIN_BIN": str(fake)}
+    held = None
+    if hold_sync:
+        import fcntl
+        held = open(st / "locks" / "nightly-sync.lock", "w")
+        fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        return subprocess.run(["bash", str(STACK / "cron" / "jobs" / "upkeep.sh")], env=env, capture_output=True,
+                              text=True, timeout=60), b / "calls"
+    finally:
+        if held:
+            held.close()
+
+
+def _rec(age_h=0.0, steps=(), cursor=None):
+    at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - age_h * 3600))
+    return {"at": at, "runner": "cron", "status": "ok", "steps": list(steps), "held": [], "cursor": cursor,
+            "next_due_at": at, "consecutive_failures": []}
+
+
+def test_upkeep_runs_maintain_unattended_as_runner_cron(tmp_path):
+    out = {"status": "ran", "exit": 0, "message": "Upkeep ran 2 step(s).",
+           "record": _rec(steps=[{"name": "extract", "scope": "default", "status": "ok"},
+                                 {"name": "lint", "scope": "default", "status": "ok"}])}
+    r, calls = _upkeep(tmp_path, out)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert calls.read_text().split() == ["maintain", "--unattended", "--runner", "cron", "--json"]
+    eff = _effect(r.stdout)
+    assert (eff["status"], eff["runner"], eff["steps"], eff["steps_failed"], eff["round_open"]) == ("ran", "cron", 2, 0, False)
+    assert eff["last_run_age_h"] < 0.1
+
+
+def test_upkeep_not_due_is_green_until_the_record_goes_stale(tmp_path):
+    ok, _ = _upkeep(tmp_path / "a", {"status": "not_due", "exit": 0, "message": "not due", "record": _rec(age_h=20)})
+    assert ok.returncode == 0 and _effect(ok.stdout)["status"] == "not_due", ok.stdout
+    stale, _ = _upkeep(tmp_path / "b", {"status": "not_due", "exit": 0, "message": "not due", "record": _rec(age_h=43.5)})
+    assert stale.returncode == 1 and "upkeep is not running" in stale.stdout, stale.stdout
+
+
+def test_upkeep_failed_step_and_missing_outcome_fail_the_job(tmp_path):
+    out = {"status": "ran", "exit": 1, "code": "extract_failed", "message": "Upkeep ran 1 step(s); 1 failed",
+           "record": {**_rec(steps=[{"name": "extract", "scope": "default", "status": "fail", "code": "extract_failed"}]),
+                      "status": "failed"}}
+    r, _ = _upkeep(tmp_path / "a", out, gbrain_rc=1)
+    assert r.returncode == 1 and "fail: extract (default) extract_failed" in r.stdout, r.stdout
+    assert _effect(r.stdout)["steps_failed"] == 1
+    r, _ = _upkeep(tmp_path / "b", None, gbrain_rc=0)
+    assert r.returncode == 1 and _effect(r.stdout) == {"status": "error", "rc": 0}, r.stdout
+
+
+def test_upkeep_skips_while_nightly_sync_runs(tmp_path):
+    r, calls = _upkeep(tmp_path, {"status": "ran", "exit": 0, "message": "x", "record": _rec()}, hold_sync=True)
+    assert r.returncode == 0 and _effect(r.stdout) == {"skipped": "nightly_sync_running"}, r.stdout
+    assert not calls.exists()
+
+
+def test_watch_grades_the_upkeep_result():
+    mod = load("gbrain_stack_watch_upkeep", STACK / "gbrain-stack-watch")
+    assert set(mod.PERIOD_GRACE_S) == set(gbrainjob.JOBS)

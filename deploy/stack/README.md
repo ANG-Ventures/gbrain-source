@@ -72,6 +72,13 @@ docker exec -u 502:20 gbrain-cron-1 gbrainjob show            # latest result li
 docker exec -u 502:20 gbrain-cron-1 gbrainjob run nightly-sync   # run a job now
 ```
 
+`upkeep` (t_83265297) runs `gbrain maintain --unattended --runner cron` every hour except 03:00-04:59; a tick
+that is not due exits in seconds, so upkeep runs once a day. The serve's own idle upkeep needs a 10 min tick with no
+POST /mcp, and the agents' recall calls /mcp about every 20 s, so it never ran here. The job fails (the watch pages)
+when `maintenance.last_run` is older than 30 h. After the first deploy that carries it, run
+`gbrainjob run upkeep` once: the watch grades the job from the stack's arm time and would otherwise page
+`no result since the stack was armed` until the first tick.
+
 Deploy a new gbrain version = PR that moves `hosts/studio.toml` `revision` + the three image tags to the new master
 sha, then `build`, `up`. No more `git -C ~/gbrain/app merge --ff-only` + `launchctl kickstart`.
 
