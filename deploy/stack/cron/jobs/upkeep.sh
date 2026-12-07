@@ -9,65 +9,57 @@
 # around that one owned-by-serve gate and nothing else: same runner core (src/core/maintenance/run.ts), same record
 # (maintenance.last_run), same gbrain-cycle and per-source leases as the serve's idle run (one of them skips).
 #
-# What one round runs and may write (run.ts unattendedPlan + the phase table src/core/cycle/phase-table.ts at this head,
-# on our keyed brain; soft deletes and page rewrites are real, nothing here is a dry run):
-#   global item: unindexed_files (schedules unindexed committed files for the next sync: op_checkpoints rows),
-#     resolve_symbol_edges (code-edge metadata on chunks), orphans (read-only report), bookkeeping_gc (DELETES
-#     bookkeeping rows and files past retention: checkpoints, receipts, audit files; never a page).
-#   per source: lint (repairs pages through the maintenance coordinator), backlinks (audit only), sync (imports the
-#     source checkout: page writes, renames and soft deletes), extract (link and timeline rows), extract_facts (facts
-#     rows; their embedding waits for the embed step), recompute_emotional_weight (a derived column on pages),
-#     consolidate (consolidated takes, facts AND pages), schema-suggest (suggestion rows). lint, backlinks and sync
-#     need the source's local_path; this job refuses to run while any live source has one (preflight below).
-#   transcript_archive: NOT run from here. The archive is not upkeep on our install (it ensures a `conversations` source,
-#     which a personal single-user brain searches by default, writes five transcripts.archive.* config rows, and an
-#     empty backfill marks history done for good). maintain has no flag that leaves one item out, so this job holds the
-#     archive's own switch, transcripts.archive.enabled, at false (site value upkeep_transcripts_archive, must be off)
-#     before anything runs, and refuses by name when it cannot (run.ts runUnattendedMaintenance: archiveOn).
-#   embed (keyed brain): the one metered step, under maintenance.embed_daily_usd per UTC day (run.ts
-#     embedWithinDailyCap). This job sets that key to GBRAIN_UPKEEP_EMBED_DAILY_USD (site value
-#     upkeep_embed_daily_usd, default 0 = the step skips with embed_cap_off and calls nothing) before anything runs,
-#     and refuses by name when it cannot. The cap is admitted by estimate: a budget, not a ceiling.
-#   held on a keyed brain: fence_repair, content_repair. Never: the page purge, a chat-model phase, a paid phase.
-#   Limit: on a MANAGED brain a consolidation can queue embedding effects outside the cap
-#   (src/core/maintenance/prepared-maintenance.ts:844-851). Ours is unmanaged.
-#
+# What a round writes is upstream's maintenance, unmodified (run.ts unattendedPlan; soft deletes, page repairs and
+# derived rows are real). This job does not argue a list of writes: it MEASURES them before each deploy with
+# deploy/stack/tools/upkeep-rehearsal on a copy of the brain (README). What it adds is scope, by refusal, before any
+# round may write:
+#   - only the site's own source (GBRAIN_UPKEEP_OWN_SOURCE, ours `default`): any other source, archived or not, refuses
+#     `archive_source_present` (a brain with a conversation archive is not supported by this job: the round would
+#     reconcile that archive's access policy even with its switch off, run.ts archiveOn / archive_rescope_pending);
+#   - no source local_path (the round would sync that checkout on its own slug scheme): `source_has_local_path`;
+#   - the archive switch transcripts.archive.enabled stored as exactly `false` (the job writes it, then compares the
+#     stored string, no trimming or case folding): `archive_not_off` / `archive_unchecked`; the site value
+#     upkeep_transcripts_archive must be `off`: `archive_site_value_not_off`;
+#   - spend: maintenance.embed_daily_usd = GBRAIN_UPKEEP_EMBED_DAILY_USD (site value upkeep_embed_daily_usd, default 0:
+#     the embed step skips with embed_cap_off and calls nothing): `embed_cap_not_set` / `embed_cap_unchecked`.
 # Locks: gbrainjob holds the shared brain-write lock for the whole run (JOBS brain_lock_wait 0): when the nightly
 # import holds it, gbrainjob runs this script with GBRAINJOB_BRAIN_LOCK_BUSY set and it runs nothing, only grades.
 #
-# Green (exit 0) only when the last round CLOSED within STALE_H hours and nothing in the record is failing. Every
-# tick, whatever it did, grades: the last closed round (the record's `at` when its cursor is null and it is ok; else
-# $ST/upkeep-closed-at, which this job writes only when it sees a closed ok round), an open round older than STALE_H,
-# failed steps, a step in back-off or at UPKEEP_BACKOFF_FAILURES consecutive failures, and `maintain --status`
-# (failing, overdue, off, or unreadable). Each fault has a key constant for the fault's life (one per failing step and
-# one per backed-off step, so a step that stays failed keeps its key whatever the other steps do); EFFECT `faults`
-# lists them, and gbrain-stack-watch pages once per key. Printed lines carry codes, phase names and counts only.
+# Grading: a round is CLEAN when the record's round is closed (cursor null), its status ok, and no step failed, backed
+# off or parked. The job keeps the time of the last clean round it saw in $ST/upkeep-closed-at, mirrored to
+# $GBRAIN_RECEIPTS_DIR/upkeep.closed-at, where gbrain-stack-watch reads it: upkeep pages for exactly two things, the
+# job not reporting in 30 h and no clean round in 30 h (README). The exit code says the same thing as that second page
+# (1 = no clean round within STALE_H h); a failed phase, a refusal, a skip or a cut round is in EFFECT only. Printed
+# lines carry codes and phase names from the fixed lists below (anything else prints `other`), times and counts.
 #
-# Time: `maintain` gets the time gbrainjob left this run (GBRAINJOB_DEADLINE, epoch s) minus GRADE_S, then a TERM; that
-# tick is graded like any other (outcome `out_of_time`, not a fault by itself, red only by the rules above).
-# gbrainjob's own kill at the job timeout stays the backstop only. A TERM'd run writes no record (measured on a copy of
-# the real brain: the cycle logs `aborted (SIGTERM)`, releases its lease, and the record does not move), so the next
-# tick starts the remaining work again; a round that never fits one tick goes stale and pages. On that copy (53,093
-# pages) a full round took 110-143 s, against a budget of about 4,500 s.
+# Time: `maintain` gets the time gbrainjob left this run (GBRAINJOB_DEADLINE, epoch s) minus GRADE_S, then a TERM. A
+# TERM'd run writes no record (measured on a copy of the real brain), so the next tick starts the remaining work again;
+# a round that never fits one tick never closes clean and pages at 30 h. On that copy (53,093 pages) a full round took
+# 110-143 s, against a budget of about 4,500 s.
 set -uo pipefail
 ST="${GBRAIN_STATE_DIR:-/state}"
 GBRAIN_BIN="${GBRAIN_BIN:-/usr/local/bin/gbrain}"
 PSQL="${GBRAIN_PSQL:-psql}"
 LOG="$ST/upkeep.log"
+LOG_MAX=1048576
 STALE_H="${GBRAIN_UPKEEP_STALE_H:-30}"
 EMBED_USD="${GBRAIN_UPKEEP_EMBED_DAILY_USD:-0}"
 ARCHIVE="${GBRAIN_UPKEEP_TRANSCRIPTS_ARCHIVE:-off}"
+OWN_SOURCE="${GBRAIN_UPKEEP_OWN_SOURCE:-default}"
 # Every call outside the round has its own timeout, so the script always ends its own run with time to grade:
-# preflight <= 4 SQL + 2 SET + 2 STATUS (540 s by default), the grader <= 1 SQL + 1 STATUS (180 s) inside GRADE_S,
-# which also covers maintain's 60 s kill grace; 540 + 600 < gbrainjob's 5100 s (tests/test_stack.py asserts it).
+# preflight <= 4 SQL + 2 SET + 2 STATUS (540 s by default), the grader <= 1 SQL (60 s) inside GRADE_S, which also
+# covers maintain's 60 s kill grace; 540 + 600 < gbrainjob's 5100 s (tests/test_stack.py asserts it).
 SQL_S="${GBRAIN_UPKEEP_SQL_TIMEOUT_S:-60}"
 STATUS_S="${GBRAIN_UPKEEP_STATUS_TIMEOUT_S:-120}"
 SET_S="${GBRAIN_UPKEEP_SET_TIMEOUT_S:-60}"
-GRADE_S="${GBRAIN_UPKEEP_GRADE_S:-600}"   # kept for grading: maintain's kill grace 60 s + SQL_S + STATUS_S + slack
+GRADE_S="${GBRAIN_UPKEEP_GRADE_S:-600}"   # kept for grading: maintain's kill grace 60 s + SQL_S + slack
 MIN_S="${GBRAIN_UPKEEP_MIN_S:-60}"        # less time left than this: do not start a round slice at all
 PREFLIGHT_S=$(( 4 * SQL_S + 2 * SET_S + 2 * STATUS_S ))
 OUT="$ST/.upkeep-out.json"
 mkdir -p "$ST"
+# The log: 0600 (a CLI error can carry brain text), cut to its last LOG_MAX bytes at the start of a run.
+( umask 077; : >>"$LOG"; chmod 600 "$LOG"
+  if [ "$(wc -c <"$LOG")" -gt "$LOG_MAX" ]; then tail -c "$LOG_MAX" "$LOG" >"$LOG.cut" && mv -f "$LOG.cut" "$LOG"; fi )
 exec 2>>"$LOG"   # stderr (CLI errors, a traceback) goes to the log, never to the receipt tail or a page
 : >"$OUT"
 
@@ -76,11 +68,12 @@ sql() { timeout -k 5 "$SQL_S" "$PSQL" -XqtA -v ON_ERROR_STOP=1 -c "$1" 2>>"$LOG"
 gset() { timeout -k 5 "$SET_S" "$GBRAIN_BIN" config set "$1" "$2" >>"$LOG" 2>&1; }
 # Outcome lines carry a code and fixed text only: no exception message, no setting value, no echoed input.
 refuse() { printf '{"status": "refused", "code": "%s"}\n' "$1" >"$OUT"; }
-archive_off() {   # 0 = transcripts.archive.enabled reads off, 1 = it does not, 2 = unreadable
+archive_off() {   # 0 = transcripts.archive.enabled is stored as exactly `false`, 1 = it is not, 2 = unreadable
   local v
-  v=$(sql "select coalesce((select value from config where key = 'transcripts.archive.enabled'), '')") || return 2
-  case "$(printf '%s' "$v" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in 0|false|off|no) return 0 ;; esac
-  return 1
+  v=$(sql "select coalesce((select value = 'false' from config where key = 'transcripts.archive.enabled'), false)") \
+    || return 2
+  case "$v" in t) return 0 ;; f) return 1 ;; esac
+  return 2
 }
 
 # The embed cap the runtime reads (maintenance.embed_daily_usd, run.ts readEmbedDailyCapUsd) as `maintain --status`
@@ -95,16 +88,14 @@ sys.exit(0 if c is None or float(c) == float(sys.argv[1]) else 3)' "$EMBED_USD" 
 
 # Everything that must hold before a round may write; a failure writes a refusal into $OUT and runs nothing.
 preflight() {
-  # A source with a local_path gets the per-source sync, lint and backlinks: sync imports that checkout on its own
-  # slug scheme (measured on a scratch stack: local_path = the brain repo added 16 duplicate pages, notes/note-1 beside
-  # the nightly import's note-1) and may soft-delete. The nightly import writes none of that, so upkeep refuses by
-  # name. Measured too: a missing local_path skips those phases (no_brain_dir), and an empty dir (an unmounted mount
-  # point) changed nothing. This brain's sources carry no local_path.
   local n arc=0 crc=0
-  n=$(sql "select count(*) from sources where local_path is not null and not archived") \
-    || { refuse sources_unchecked; return 1; }
+  case "$OWN_SOURCE" in ''|*[!a-z0-9_-]*) refuse own_source_invalid; return 1 ;; esac
+  n=$(sql "select count(*) from sources where id <> '$OWN_SOURCE'") || { refuse sources_unchecked; return 1; }
+  [ "$n" = 0 ] || { refuse archive_source_present; return 1; }
+  # A local_path gets the per-source sync, lint and backlinks: sync imports that checkout on its own slug scheme
+  # (measured on a scratch stack: the brain repo as local_path added 16 duplicate pages) and may soft-delete.
+  n=$(sql "select count(*) from sources where local_path is not null") || { refuse sources_unchecked; return 1; }
   [ "$n" = 0 ] || { refuse source_has_local_path; return 1; }
-  # The conversation archive is not upkeep here: its switch is held off (header). An `on` site value is refused.
   [ "$ARCHIVE" = off ] || { refuse archive_site_value_not_off; return 1; }
   archive_off || arc=$?
   if [ "$arc" = 1 ]; then
@@ -125,11 +116,13 @@ preflight() {
 }
 
 rc=0
+cap=""
 if [ -n "${GBRAINJOB_BRAIN_LOCK_BUSY:-}" ]; then
   printf '{"status": "skipped", "code": "brain_lock_busy"}\n' >"$OUT"
 elif [ -n "${GBRAINJOB_DEADLINE:-}" ] && [ $(( GBRAINJOB_DEADLINE - $(date +%s) )) -lt $(( PREFLIGHT_S + GRADE_S + MIN_S )) ]; then
   printf '{"status": "out_of_time", "code": "no_time_for_preflight"}\n' >"$OUT"
 elif preflight; then
+  cap="$EMBED_USD"
   if [ -z "${GBRAINJOB_DEADLINE:-}" ]; then        # run by hand, outside gbrainjob: no budget
     "$GBRAIN_BIN" maintain --unattended --runner cron --json >"$OUT" 2>>"$LOG" || rc=$?
   else
@@ -146,55 +139,58 @@ elif preflight; then
   fi
 fi
 
-prc=0
-python3 - "$OUT" "$rc" "$STALE_H" "$GBRAIN_BIN" "$LOG" "$PSQL" "$ST/upkeep-closed-at" "$SQL_S" "$STATUS_S" <<'PY' || prc=$?
-import datetime, json, os, re, subprocess, sys
-path, rc, stale_h, gbrain, log, psql, closed_path = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), *sys.argv[4:8]
-sql_s, status_s = float(sys.argv[8]), float(sys.argv[9])
-BACKOFF_FAILURES = 3          # run.ts UPKEEP_BACKOFF_FAILURES
+graded=$(python3 - "$OUT" "$rc" "$STALE_H" "$LOG" "$PSQL" "$ST/upkeep-closed-at" "$SQL_S" "${GBRAIN_RECEIPTS_DIR:-}" \
+  "$cap" <<'PY'
+import datetime, json, os, subprocess, sys
+path, rc, stale_h, log, psql, closed_path = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), *sys.argv[4:7]
+sql_s, receipts, cap = float(sys.argv[7]), sys.argv[8], sys.argv[9]
+# The only words this job prints. Phases: run.ts unattendedPlan's items and steps (MAINTAIN_SAFE_PHASES, bookkeeping_gc,
+# the held repairs, embed, cycle, checkpoint, transcript_archive). Codes: run.ts outcomes and skips, this job's own.
+PHASES = {"unindexed_files", "resolve_symbol_edges", "orphans", "bookkeeping_gc", "lint", "backlinks", "sync", "extract",
+          "extract_facts", "recompute_emotional_weight", "consolidate", "schema-suggest", "fence_repair",
+          "content_repair", "embed", "cycle", "checkpoint", "transcript_archive"}
+STATUSES = {"ran", "skipped", "not_due", "refused", "out_of_time"}
+CODES = {"maintenance_disabled", "engine_degraded", "migrations_pending", "maintenance_owned_by_autopilot",
+         "write_capacity_backpressure", "cycle_already_running", "maintenance_failed", "brain_lock_busy",
+         "no_time_for_preflight", "budget_exhausted", "own_source_invalid", "sources_unchecked", "archive_source_present",
+         "source_has_local_path", "archive_site_value_not_off", "archive_not_off", "archive_unchecked",
+         "embed_cap_invalid", "embed_cap_not_set", "embed_cap_unchecked"}
+RUNNERS = {"cron", "serve", "schedule", "autopilot", "cli"}
+RECORD_STATUSES = {"ok", "partial", "failed"}
 now = datetime.datetime.now(datetime.timezone.utc)
-# One key per fault, constant for that fault's life: one per failing step, one per backed-off step, one per class
-# otherwise. gbrain-stack-watch pages once per key, so a step that stays failed pages once whatever others do.
-faults: set[str] = set()
-classes: set[str] = set()
 
 
-def tok(v):
-    """A code, phase or source name as printed: [a-z0-9_.-], else `other` (never free text from the brain)."""
-    v = str(v if v is not None else "none")
-    return v if re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", v) else "other"
-
-
-def fault(cls, key):
-    classes.add(cls)
-    faults.add(f"{cls}:{key}")
+def word(v, allowed):
+    return v if isinstance(v, str) and v in allowed else "other"
 
 
 def ts(s):
-    return datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    """A time from the brain as printed: parsed and re-formatted (never the stored text). ValueError when not a time."""
+    if not isinstance(s, str):
+        raise ValueError
+    t = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError
+    return t.astimezone(datetime.timezone.utc)
 
 
-def age_h(s):
-    return (now - ts(s)).total_seconds() / 3600
+def iso(t):
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def first_json(text):
-    return json.loads(text[text.index("{"):])
-
-
+eff = {}
 try:
-    o = first_json(open(path).read())
+    o = json.loads((lambda t: t[t.index("{"):])(open(path).read()))
 except (OSError, ValueError):
     o = None
-    fault("unchecked", f"no_outcome_rc{rc}")
+    eff["unchecked"] = "no_outcome"
 o = o if isinstance(o, dict) else {}
-if o.get("status") == "refused":
-    fault("refused", tok(o.get("code")))
-elif o.get("status") == "ran" and not o.get("record"):     # run.ts: `Upkeep stopped` (an exception) carries no record
-    fault("failed", "run/" + tok(o.get("code") or "maintenance_failed"))
+eff["status"] = word(o.get("status"), STATUSES) if o else "other"
+if o.get("code"):
+    eff["code"] = word(o.get("code"), CODES)
 
 r = o.get("record")
-if not r:   # a skip, a refusal or a stopped run carries no record: read the persisted one
+if not isinstance(r, dict):   # a skip, a refusal or a stopped run carries no record: read the persisted one
     try:
         q = subprocess.run([psql, "-XqtA", "-v", "ON_ERROR_STOP=1", "-c",
                             "select value from config where key = 'maintenance.last_run'"],
@@ -202,78 +198,69 @@ if not r:   # a skip, a refusal or a stopped run carries no record: read the per
         if q.returncode != 0:
             raise ValueError
         r = json.loads(q.stdout) if q.stdout.strip() else None
+        if r is not None and not isinstance(r, dict):
+            raise ValueError
     except (OSError, ValueError, subprocess.SubprocessError):
         r = None
-        fault("unchecked", "record_unreadable")
-try:
-    with open(log, "a") as err:
-        st = subprocess.run([gbrain, "maintain", "--status", "--json"], stdout=subprocess.PIPE, stderr=err, text=True,
-                            timeout=status_s)
-    s = first_json(st.stdout)
-    if st.returncode != 0 or "state" not in s:   # an error body ({"error": ...}) is not a status
-        raise ValueError
-except (OSError, ValueError, subprocess.SubprocessError):
-    s = {}
-    fault("unchecked", "status_unreadable")
+        eff["unchecked"] = "record_unreadable"
+if isinstance(r, dict):
+    try:                  # a record that parses but whose `at` is not a time, or whose steps are not a list
+        at, cursor, steps = ts(r.get("at")), r.get("cursor"), r.get("steps") or []
+        if not isinstance(steps, list):
+            raise ValueError
+        steps = [x for x in steps if isinstance(x, dict)]
+    except ValueError:
+        r = None
+        eff["unchecked"] = "record_unreadable"
+if isinstance(r, dict):
+    bad = [x for x in steps if x.get("status") == "fail" or x.get("reason") in ("backed_off", "parked")]
+    phases = sorted({word(x.get("name"), PHASES) for x in bad})
+    eff.update(last_run_at=iso(at), runner=word(r.get("runner"), RUNNERS),
+               record_status=word(r.get("status"), RECORD_STATUSES), round_open=cursor is not None,
+               steps=len(steps), phases_failed=phases)
+    clean = cursor is None and r.get("status") == "ok" and not bad
+else:
+    clean = False
 
-r = r if isinstance(r, dict) else {}
-steps = [x for x in (r.get("steps") or []) if isinstance(x, dict)]
-cursor = r.get("cursor")
-failed = sorted({f"{tok(x.get('name'))}/{tok(x.get('scope'))}/{tok(x.get('code'))}" for x in steps
-                 if x.get("status") == "fail"})
-for f in failed:
-    fault("failed", f)
-backoff = {f"{tok(x.get('name'))}/{tok(x.get('scope'))}" for x in steps if x.get("reason") == "backed_off"}
-backoff |= {f"{tok(f.get('step'))}/{tok(f.get('scope'))}" for f in r.get("consecutive_failures") or []
-            if isinstance(f, dict) and (f.get("count") or 0) >= BACKOFF_FAILURES}
-if s.get("state") == "failing" and isinstance(s.get("failing"), dict):
-    backoff.add(f"{tok(s['failing'].get('step'))}/{tok(s['failing'].get('scope'))}")
-for b in sorted(backoff):
-    fault("backoff", b)
-if s.get("state") == "off":
-    fault("off", "maintenance_auto_false")
-
-# The last closed round: this record's when its round is closed and clean, else the job's own stamp of the last one.
+# The last clean round: this record's when it is clean and newer, else the job's own stamp of the last one.
 try:
-    closed = open(closed_path).read().strip() or None
-    ts(closed) if closed else None
+    closed = ts(open(closed_path).read().strip())
 except (OSError, ValueError):
     closed = None
-if r.get("at") and cursor is None and r.get("status") == "ok" and not failed and not backoff:
-    if not closed or ts(r["at"]) > ts(closed):
-        closed = r["at"]
-        tmp = closed_path + ".tmp"
-        with open(tmp, "w") as f:
-            f.write(closed + "\n")
-        os.replace(tmp, closed_path)
-if not closed or age_h(closed) > stale_h or s.get("state") == "overdue":
-    fault("stale", tok(closed or "none"))
-if isinstance(cursor, dict) and cursor.get("round_started_at") and age_h(cursor["round_started_at"]) > stale_h:
-    fault("open", tok(cursor["round_started_at"]))
-if rc != 0 and not faults:
-    fault("failed", f"maintain_rc{rc}")
+if clean and (closed is None or at > closed):
+    closed = at
+# Written every tick that knows one, so the watch's copy follows the job's own (the watch reads only the receipts dir).
+for p in ([closed_path] + ([os.path.join(receipts, "upkeep.closed-at")] if receipts else [])) if closed else []:
+    try:
+        with open(p + ".tmp", "w") as f:
+            f.write(iso(closed) + "\n")
+        os.replace(p + ".tmp", p)
+    except OSError:
+        eff["unchecked"] = "stamp_unwritable"
+if closed:
+    eff.update(closed_at=iso(closed), closed_age_h=round((now - closed).total_seconds() / 3600, 1))
+if cap:
+    eff["embed_cap_usd"] = float(cap)
+stale = closed is None or (now - closed).total_seconds() > stale_h * 3600
+if stale:
+    eff["no_clean_round_h"] = stale_h
 
-eff = {"status": tok(o.get("status")), "code": tok(o.get("code")) if o.get("code") else None,
-       "last_run_at": tok(r.get("at")) if r.get("at") else None, "runner": tok(r.get("runner")) if r.get("runner") else None,
-       "record_status": tok(r.get("status")) if r.get("status") else None, "round_open": cursor is not None if r else None,
-       "round_started_at": tok((cursor or {}).get("round_started_at")) if (cursor or {}).get("round_started_at") else None,
-       "closed_at": tok(closed) if closed else None, "closed_age_h": round(age_h(closed), 1) if closed else None,
-       "state": tok(s.get("state")) if s.get("state") else None, "steps": len(steps), "steps_failed": len(failed),
-       "embed_cap_usd": s.get("embed_daily_cap_usd") if isinstance(s.get("embed_daily_cap_usd"), (int, float)) else None,
-       "faults": sorted(faults) or None}
-print(f"gbrain upkeep: {eff['status']}" + (f" ({eff['code']})" if eff["code"] else ""))
-for x in steps:
-    if x.get("status") in ("fail", "warn") or x.get("reason") == "backed_off":
-        print(f"  {tok(x.get('status'))}: {tok(x.get('name'))} ({tok(x.get('scope'))}) {tok(x.get('code') or x.get('reason'))}")
-print("EFFECT " + json.dumps({k: v for k, v in eff.items() if v is not None}, sort_keys=True))
-why = {"stale": f"no round closed within {stale_h:g} h: upkeep is not happening",
-       "open": f"a round has been open for more than {stale_h:g} h",
-       "failed": f"{len(failed) or 1} step(s) failed", "backoff": f"{len(backoff)} step(s) backed off after repeated failures",
-       "off": "maintenance.auto is off", "refused": "refused before the round (see the refused: key)",
-       "unchecked": "the upkeep record could not be checked"}
-for k in sorted(classes):
-    print(f"gbrain upkeep: {why[k]}")
-sys.exit(1 if faults else 0)
+print(f"gbrain upkeep: {eff['status']}" + (f" ({eff['code']})" if eff.get("code") else ""))
+for p in eff.get("phases_failed") or []:
+    print(f"  not clean: {p}")
+print("EFFECT " + json.dumps(eff, sort_keys=True))
+if stale:
+    print(f"gbrain upkeep: no clean round closed within {stale_h:g} h; failed in the last round: "
+          + (", ".join(eff.get("phases_failed") or []) or "none recorded"))
+sys.exit(1 if stale else 0)
 PY
+)
+prc=$?
+if [ "$prc" -gt 1 ] || ! printf '%s\n' "$graded" | grep -q '^EFFECT '; then   # the grader itself broke: still one EFFECT
+  graded='gbrain upkeep: other
+EFFECT {"status": "other", "unchecked": "grader_failed"}'
+  prc=1
+fi
+printf '%s\n' "$graded"
 rm -f "$OUT"
 exit "$prc"

@@ -77,102 +77,95 @@ that is not due exits in seconds, so a round runs once a day. The serve's own id
 POST /mcp, and the agents' recall calls /mcp about every 20 s, so it never ran here. Runner `cron` steps around
 upstream's one owned-by-serve gate (runner `schedule` exits while a serve owns the brain) and nothing else.
 
-What a round runs and may write (src/core/maintenance/run.ts and src/core/cycle/phase-table.ts at this revision;
-soft deletes and page rewrites are real):
+What a round writes is upstream's maintenance, unmodified (`unattendedPlan` in src/core/maintenance/run.ts: soft
+deletes, page repairs and derived rows are real). This job does not argue a list of those writes; it MEASURES them
+before each deploy with `deploy/stack/tools/upkeep-rehearsal` (below). What the job adds is scope, by refusal, before
+a round may write (exit as graded below, nothing runs):
 
-| item | phase | writes |
-|---|---|---|
-| global | unindexed_files | op_checkpoints rows scheduling unindexed committed files for the next sync |
-| global | resolve_symbol_edges | code-edge metadata on chunks |
-| global | orphans | nothing (report) |
-| global | bookkeeping_gc | DELETES bookkeeping rows and files past retention; never a page |
-| per source | lint | page repairs through the maintenance coordinator (needs local_path) |
-| per source | backlinks | nothing (audit; needs local_path) |
-| per source | sync | imports the source checkout: page writes and soft deletes (needs local_path) |
-| per source | extract | link and timeline rows |
-| per source | extract_facts | facts rows (their embedding waits for the embed step) |
-| per source | recompute_emotional_weight | the derived emotional_weight column on pages |
-| per source | consolidate | consolidated takes, facts and pages |
-| per source | schema-suggest | suggestion rows |
-| global | transcript_archive | NOT run: the job holds `transcripts.archive.enabled` at false (below) |
-| global | embed | the one metered step: embedding calls, under maintenance.embed_daily_usd per UTC day |
+* `archive_source_present`: the brain has any source other than the site's own (`GBRAIN_UPKEEP_OWN_SOURCE`, ours
+  `default`). A brain with a conversation archive is not supported by this job: the round would reconcile that
+  archive's access policy even with its switch off.
+* `source_has_local_path`: a source has a `local_path` (the round would sync that checkout on its own slug scheme; on a
+  scratch stack that added 16 duplicate pages beside the nightly import's).
+* `archive_not_off` / `archive_unchecked`: the job sets `transcripts.archive.enabled` to `false`, then reads it back and
+  compares the exact stored string (no trimming, no case folding; `fa lse` refuses). The site value
+  `upkeep_transcripts_archive` (`GBRAIN_UPKEEP_TRANSCRIPTS_ARCHIVE`) must be `off`, else `archive_site_value_not_off`.
+* `embed_cap_not_set` / `embed_cap_unchecked`: the job sets `maintenance.embed_daily_usd` to the site value
+  `upkeep_embed_daily_usd` (`GBRAIN_UPKEEP_EMBED_DAILY_USD`, default 0: the embed step skips with `embed_cap_off` and
+  calls nothing). That cap is admitted by estimate, so it is a budget, not a ceiling. Nothing here caps the nightly
+  import's own embedding. On a MANAGED brain a consolidation can queue embedding effects the cap does not see
+  (src/core/maintenance/prepared-maintenance.ts:844-851); ours is unmanaged.
 
-Held on a keyed brain: fence_repair, content_repair. Never: the page purge, a chat-model or paid phase.
+Both switches are the brain's: they also govern the serve's own idle upkeep.
 
-Limit: on a MANAGED brain a consolidation can queue embedding effects that the upkeep cap does not see
-(src/core/maintenance/prepared-maintenance.ts:844-851). Our brain is unmanaged, so this does not apply here; a managed
-install must not read the cap as covering that spend.
+The rehearsal, run by the operator on the newest nightly dump before the first deploy and after every gbrain version
+change (read-only for production: it reads the dump file and nothing else; three throwaway containers on an internal
+network, removed at the end):
 
-The conversation archive is not upkeep on our install: on a personal single-user brain it would create a
-`conversations` source that unqualified searches read, write five `transcripts.archive.*` config rows, and an empty
-backfill marks history done for good. `maintain` has no flag that leaves one item out, so the job holds the archive's
-own switch off: before a round it sets `transcripts.archive.enabled` to `false` (site value
-`upkeep_transcripts_archive`, `GBRAIN_UPKEEP_TRANSCRIPTS_ARCHIVE`, which must be `off`; any other value is refused as
-`archive_site_value_not_off`) and refuses `archive_not_off` / `archive_unchecked` when it does not read off. That switch
-is the brain's: it also keeps the serve's idle upkeep from running the archive.
+```bash
+python3 deploy/stack/tools/upkeep-rehearsal --dump <pg-backup dump> --image <gbrain-cron image of the revision> --rounds 3
+```
 
-Config rows a round from this job writes, measured on a scratch stack (round 6): `maintenance.embed_daily_usd` and
-`transcripts.archive.enabled` (the job, only when they differ), `maintenance.last_run` (the round's record, also on a
-skip as `last_skip`). With the cap above 0 the embed step also writes `maintenance.embed_spend` and
-`embed.content_drift_sweep.*`. A control round with the switch unset wrote the four `transcripts.archive.*` rows and the
-`conversations` source; the job's rounds wrote neither.
-
-Before a round the job refuses by name (exit 1, nothing runs) when a live source has a `local_path` (the round would
-sync that checkout on its own slug scheme; on a scratch stack that added 16 duplicate pages beside the nightly
-import's) or when it cannot set `maintenance.embed_daily_usd` to the site value `upkeep_embed_daily_usd`
-(`GBRAIN_UPKEEP_EMBED_DAILY_USD`, default 0: the embed step skips with `embed_cap_off` and calls nothing). That cap is
-admitted by estimate, so it is a budget, not a ceiling. Nothing here caps the nightly import's own embedding.
+It restores the dump into a scratch Postgres, runs the real `jobs/upkeep.sh` N times with a counting stand-in for the
+embedding and chat APIs, and prints one JSON line per round: wall time, the job's rc and EFFECT codes, the row count
+delta of every table, the number of pages whose body hash changed (and added, removed), the config keys written, and
+the stand-in's call count. No row content and no page text. A unit test runs it against a five-page fixture.
 
 The job and the nightly import hold one lock (gbrainjob JOBS `brain_lock_wait`, `$STATE/locks/brain-write.lock` plus
 a DB advisory lock) for their whole run. Upkeep yields: a tick that finds it held runs nothing and only grades. The
 import waits up to 900 s for it, then fails naming the holder; its job timeout includes that wait.
 
-The job is green only when a round CLOSED within 30 h (the record's `at` when its round is closed and clean, else the
-job's own stamp `$STATE/upkeep-closed-at`) and nothing is failing: no failed step, no step in back-off or at three
-consecutive failures, no round open longer than 30 h, `maintain --status` readable and not failing, overdue or off.
-Each fault carries a key that stays the same for the life of the fault (`stale:<last closed>`, `open:<round start>`,
-`failed:<step/scope/code>` and `backoff:<step/scope>` one per step, `unchecked:<why>`, `refused:<code>`, `off:...`), the
-EFFECT `faults` lists them, and gbrain-stack-watch opens one finding per key: one page per fault, however the others
-come and go beside it (a step that stays failed pages once while other steps fail and recover). A fault-keyed page
-carries the key alone, never the receipt tail; the job prints codes, phase names and counts, no exception message and
-no setting value except the cap's dollar figure in EFFECT, and its stderr goes to `$STATE/upkeep.log`. The watch also
-pages when the last receipt, failed or ok, is older than 30 h. A failure gbrainjob writes itself carries a key too (`killed:timeout_5100s`, `unreachable:job_lock`,
-`unreachable:brain-write`, `lock_error:...`, `no_effect:rc<n>`; JOBS `fault_keys`, upkeep only: a daily job's failed
-run still pages every run). A backstop kill is a failure whatever the child exits with after it.
+Grading and pages. A round is clean when the record's round is closed, its status `ok`, and no step failed, backed off
+or parked. The job keeps the time of the last clean round it saw (`$STATE/upkeep-closed-at`, copied to
+`<receipts_dir>/upkeep.closed-at`) and exits 1 only when none closed within 30 h. Upkeep pages for exactly two things,
+each once per episode:
+
+* the job has not reported in 30 h (the watch's receipt rule, the same as every job);
+* no clean round has closed in 30 h. The page names the phases that failed in the last round, from a fixed list
+  (anything else prints `other`), and does not repeat until a clean round closes and a new 30 h pass.
+
+A failed phase, a refusal, a skip, a cut round, a backstop kill or a lock outage is not a page by itself: it keeps the
+round from closing clean, and it is in the receipt and EFFECT, where the nightly digest reads it. Printed lines carry
+codes and phase names from fixed lists in the script (anything else prints `other`), times and counts; a record that
+parses but whose `at` is not a time grades `unchecked:record_unreadable`; every path ends with one EFFECT line. The
+job's stderr goes to `$STATE/upkeep.log`, created 0600 and cut to its last 1 MB at the start of each run.
 
 Every call outside the round has its own timeout (SQL 60 s, `config set` 60 s, `maintain --status` 120 s): preflight
-is at most 540 s and grading at most 180 s inside the 600 s reserve, so with gbrainjob's 5100 s the script always ends
-its own run and grades (a tick that starts with less than preflight + reserve left grades without a round).
+is at most 540 s and grading fits inside the 600 s reserve, so with gbrainjob's 5100 s the script always ends its own
+run and grades (a tick that starts with less than preflight + reserve left grades without a round). Each tick gives
+`maintain` the time gbrainjob left it minus 600 s, then a TERM; gbrainjob's kill at 5100 s is only the backstop. A
+TERM'd run writes no record, so the next tick runs the remaining work again; a round that never fits one tick never
+closes clean and pages at 30 h.
 
-Each tick gives `maintain` the time gbrainjob left it minus 600 s, then a TERM. Such a tick ends `out_of_time` and is
-graded like any other (green while the last closed round is under 30 h old); gbrainjob's kill at 5100 s is only the
-backstop. A TERM'd run writes no record, so the next tick runs the remaining work again; a round that never fits one
-tick goes stale and pages.
+Accepted limits, not built:
+
+* The import's lock wait can exceed 900 s by one poll attempt.
+* When the receipt file (or `upkeep.closed-at`) is deleted, the watch falls back to the arm time (`ARMED-AT`).
 
 ### First deploy on an existing brain
 
 Production on 2026-12-07 (read through the cron container): one source, `default`, no `local_path`;
 `maintenance.last_run` at 2026-12-05T10:45:12Z, runner `serve`, its round OPEN since 2026-12-05T09:55:12Z with no step
-recorded; no `maintenance.embed_daily_usd` key. So:
+recorded; no `maintenance.embed_daily_usd` key; no `transcripts.archive.enabled` row.
 
-* The first tick WRITES `maintenance.embed_daily_usd` = the site value (0). That key is the brain's, not the job's: it
-  also caps the serve's own idle upkeep (which does not run here today). Undo:
-  `docker exec -u 502:20 gbrain-cron-1 gbrain config unset maintenance.embed_daily_usd` (back to upstream's $1/day).
-* The first tick also WRITES `transcripts.archive.enabled` = false (production has no such row, so the archive would
-  resolve on there). Undo: `docker exec -u 502:20 gbrain-cron-1 gbrain config unset transcripts.archive.enabled`.
-* The first ticks are red until a round closes: `stale:none` (no closed round seen yet) and `open:2026-12-05T09:55:12.408Z`
-  (the open round is older than 30 h), one page each, not one per tick.
+* Before the first live round: a pg dump of production, then the rehearsal on that dump.
+* The first tick WRITES `maintenance.embed_daily_usd` = 0 and `transcripts.archive.enabled` = false.
 * Rehearsal on a copy of this brain (card t_83265297, 2026-12-07: the nas-fleet standby copied into a scratch Postgres,
   embed cap 0, a counting stand-in for OpenAI and Anthropic). Resuming the 12-05 round: 112 s, round closed; 149 pages
   changed, only their `emotional_weight` (recompute_emotional_weight); no body, content_hash, slug or deleted_at
-  changed, none added or removed; 53,090 page_facts_reconcile rows written, a `conversations` source row
-  (transcript_archive; the job no longer runs that item, see above), no takes, no facts. A full fresh round: 111 s, no page changed, bookkeeping_gc deleted 0 rows.
-  0 embedding or chat calls in all of it.
-* Order: deploy just after the top of an hour (so no tick starts during the deploy), then run one round by hand under
-  the lock and read it:
+  changed, none added or removed; 53,090 page_facts_reconcile rows written. A full fresh round: 111 s, no page changed,
+  bookkeeping_gc deleted 0 rows. 0 embedding or chat calls in all of it.
+* Order: deploy just after the top of an hour (so no tick starts during the deploy), then run the first round by hand
+  at a quiet hour under the lock, with search latency watched:
   `docker exec -u 502:20 gbrain-cron-1 gbrainjob run upkeep` (gbrainjob takes the brain-write lock; a hand run gets the
   same 5100 s budget as a tick), then `gbrainjob show upkeep` and `gbrain maintain --status`. Until that run the watch
   also pages `no result since the stack was armed`.
+
+Undo. Stop the job (remove its crontab line, or disarm), then
+`docker exec -u 502:20 gbrain-cron-1 gbrain config unset maintenance.embed_daily_usd` (back to upstream's $1/day) and
+`... gbrain config unset transcripts.archive.enabled`. Unsetting the two controls does NOT undo the record
+(`maintenance.last_run`) or the derived rows the rounds that ran already wrote (salience, page_facts_reconcile, links,
+whatever upstream's maintenance changed). The way back from those is the pg backup taken before the first live round.
 
 Deploy a new gbrain version = PR that moves `hosts/studio.toml` `revision` + the three image tags to the new master
 sha, then `build`, `up`. No more `git -C ~/gbrain/app merge --ff-only` + `launchctl kickstart`.
