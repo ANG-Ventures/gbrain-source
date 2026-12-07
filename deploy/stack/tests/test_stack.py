@@ -1402,3 +1402,37 @@ def test_upkeep_skips_while_nightly_sync_runs(tmp_path):
 def test_watch_grades_the_upkeep_result():
     mod = load("gbrain_stack_watch_upkeep", STACK / "gbrain-stack-watch")
     assert set(mod.PERIOD_GRACE_S) == set(gbrainjob.JOBS)
+
+
+def test_upkeep_failed_round_stays_failed_on_not_due_ticks(tmp_path):
+    """Prism 38f15d925ee1: a failed round's record carries next_due_at +24 h, so the next hourly tick is not_due with
+    the same record; that tick must fail too (an ok receipt would hide the round from the watch), keyed on the
+    round's own `at` so the watch pages it once."""
+    rec = {**_rec(age_h=1, steps=[{"name": "extract", "scope": "default", "status": "fail", "code": "extract_failed"},
+                                  {"name": "lint", "scope": "default", "status": "ok"}]), "status": "partial"}
+    ran, _ = _upkeep(tmp_path / "a", {"status": "ran", "exit": 1, "code": "extract_failed", "message": "1 failed",
+                                      "record": rec}, gbrain_rc=1)
+    nd, _ = _upkeep(tmp_path / "b", {"status": "not_due", "exit": 0, "message": "not due", "record": rec})
+    assert nd.returncode == 1 and "1 failed step(s)" in nd.stdout, nd.stdout
+    assert _effect(ran.stdout)["failed_round_at"] == _effect(nd.stdout)["failed_round_at"] == rec["at"]
+    ok, _ = _upkeep(tmp_path / "c", {"status": "not_due", "exit": 0, "message": "not due", "record": _rec(age_h=1)})
+    assert ok.returncode == 0 and "failed_round_at" not in _effect(ok.stdout), ok.stdout
+
+
+def test_watch_pages_a_failed_upkeep_round_once_across_ticks(watch, capsys):
+    mod, _, rd = watch
+    rd.mkdir()
+    (rd / "ARMED-AT").write_text("")
+    for job in mod.PERIOD_GRACE_S:
+        (rd / f"{job}.json").write_text(json.dumps({"result": "ok"}))
+    fail = {"result": "fail", "rc": 1, "ended": "2026-12-07T10:20:00", "tail": ["boom"],
+            "effect": {"failed_round_at": "2026-12-07T10:00:01.000Z"}}
+    (rd / "upkeep.json").write_text(json.dumps(fail))
+    rc, out = _run_watch(mod, capsys)
+    assert rc == 1 and "cron job upkeep fail" in out, out
+    (rd / "upkeep.json").write_text(json.dumps({**fail, "ended": "2026-12-07T11:00:05"}))   # the not_due tick
+    assert _run_watch(mod, capsys) == (0, "")
+    (rd / "upkeep.json").write_text(json.dumps({**fail, "ended": "2026-12-08T11:00:05",
+                                                "effect": {"failed_round_at": "2026-12-08T11:00:01.000Z"}}))
+    rc, out = _run_watch(mod, capsys)                                                       # a new failed round
+    assert rc == 1 and "2026-12-08T11:00:05" in out, out

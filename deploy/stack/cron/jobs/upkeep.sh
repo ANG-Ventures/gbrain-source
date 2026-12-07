@@ -59,6 +59,12 @@ eff = {"status": o.get("status"), "code": o.get("code"), "last_run_at": r.get("a
        "record_status": r.get("status"), "round_open": (r.get("cursor") is not None) if r else None,
        "next_due_at": r.get("next_due_at"), "steps": len(steps),
        "steps_failed": sum(1 for s in steps if s.get("status") == "fail")}
+# A round with a failed step stays failed on every tick until a later round replaces the record: a not_due tick
+# re-reads that record, and exiting 0 there would write an ok receipt over the failure before the watch reads it.
+# failed_round_at (the record's own `at`) is the watch's episode key, so the same failed round pages once.
+failed_round = eff["steps_failed"] > 0
+if failed_round:
+    eff["failed_round_at"] = r.get("at")
 print(o.get("message", ""))
 for s in steps:
     if s.get("status") in ("fail", "warn"):
@@ -72,6 +78,9 @@ if r.get("at"):
 print("EFFECT " + json.dumps({k: v for k, v in eff.items() if v is not None}, sort_keys=True))
 if stale:
     print(f"gbrain upkeep: maintenance.last_run is {eff['last_run_age_h']} h old (> {stale_h:g} h): upkeep is not running")
+    sys.exit(1)
+if failed_round:
+    print(f"gbrain upkeep: the round recorded at {r.get('at')} has {eff['steps_failed']} failed step(s)")
     sys.exit(1)
 PY
 rm -f "$OUT"

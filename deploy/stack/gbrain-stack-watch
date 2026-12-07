@@ -298,7 +298,9 @@ def main(argv=None) -> int:
                 continue
             r = json.loads(p.read_text())
             if r.get("result") != "ok":
-                add(f"cron-fail:{job}:{r.get('ended')}",
+                # a job may name the failed thing in its EFFECT (upkeep: failed_round_at), so re-reads of it page once
+                ep = (r.get("effect") or {}).get("failed_round_at") or r.get("ended")
+                add(f"cron-fail:{job}:{ep}",
                     f"cron job {job} {r.get('result')} rc={r.get('rc')} at {r.get('ended')}: "
                     + " | ".join((r.get("tail") or [])[-3:])[:400])
             elif time.time() - p.stat().st_mtime > grace:
