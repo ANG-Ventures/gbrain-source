@@ -190,6 +190,8 @@ def resolve(schema: dict, h: dict, reader: OpReader | None, site: dict, refs: di
             raise RenderError(f"{name}: .env keys are const|host only (secrets are files)")
         if v == "" or PLACEHOLDER_RE.search(v) or not SAFE_VALUE_RE.fullmatch(v):
             raise RenderError(f"{name}: rendered value is empty, a <placeholder>, or not .env-safe ({v!r})")
+        if k.get("list") and not any(x.strip() for x in v.split(",")):
+            raise RenderError(f"{name}: the comma-separated list names no item ({v!r})")
         keys[name] = v
     files: dict[str, bytes] = {}
     off: list[str] = []

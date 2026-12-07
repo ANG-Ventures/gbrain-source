@@ -39,9 +39,9 @@ class OwnerValueLint(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name) / "r"
-        (self.repo / "deploy" / "stack" / "site" / "hosts").mkdir(parents=True)
+        (self.repo / "deploy" / "stack" / "hosts").mkdir(parents=True)
         (self.repo / "deploy" / "stack" / "a.py").write_text("PORT = 8199\n")
-        (self.repo / "deploy" / "stack" / "site" / "hosts" / "h.toml").write_text(
+        (self.repo / "deploy" / "stack" / "hosts" / "h.toml").write_text(
             'lan_ip = "10.37.10.18"\ngit_name = "x"\nop_reader = "~/.hermes/scripts/op-cached-read"\n')
         git(self.repo, "init", "-q")
         self.cfg = Path(self.tmp.name) / "c.json"
@@ -69,6 +69,18 @@ class OwnerValueLint(unittest.TestCase):
         r = self.run_lint()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("OWNER_VALUE_LINT=ok 0", r.stdout)
+
+    def test_site_dir_is_exempt_and_the_rest_of_stack_is_not(self):
+        # the site roots: deploy/stack/site/ (refactor 4.1) and deploy/stack/hosts/ (before the move)
+        self.plant(PROBES["host_literal"] + PROBES["secret_ref"], "deploy/stack/site/hosts/h.toml")
+        self.plant(PROBES["secret_ref"], "deploy/stack/site/secrets.toml")
+        r = self.run_lint()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OWNER_VALUE_LINT=ok 0", r.stdout)
+        self.plant(PROBES["secret_ref"], "deploy/stack/sitex/s.toml")
+        r = self.run_lint()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("secret_ref", r.stdout + r.stderr)
 
     def test_every_class_has_a_probe(self):
         self.assertEqual(set(PROBES), set(ovl.CLASSES))

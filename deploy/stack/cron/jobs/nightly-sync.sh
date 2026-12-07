@@ -24,6 +24,7 @@ AUDIT_LOCK="$ST/.audit-lock"
 # the import roots are a site value (site/site.toml nightly_roots, rendered comma-separated): no built-in default
 ROOTS="${GBRAIN_IMPORT_ROOTS:?GBRAIN_IMPORT_ROOTS unset (gbrainctl render writes it from site/site.toml)}"
 ROOTS="${ROOTS//,/ }"
+[ -n "${ROOTS//[[:space:]]/}" ] || { echo "GBRAIN_IMPORT_ROOTS names no import root (${GBRAIN_IMPORT_ROOTS})" >&2; exit 1; }
 DRY_RUN=0
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
 

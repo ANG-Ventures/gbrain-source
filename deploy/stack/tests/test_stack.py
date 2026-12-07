@@ -193,6 +193,63 @@ def test_compose_config_accepts_rendered_env(tmp_path, fake_op, capsys, host):
     assert r.returncode == 0, r.stderr[-400:]
 
 
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
+def test_compose_config_accepts_pre_site_render(tmp_path, fake_op, capsys):
+    # a .env rendered before refactor 4.1 has no GBRAIN_IMPORT_ROOTS; compose must still load it for EVERY service
+    # selection, or every compose verb (a swap's fence and its undo included) fails until a re-render. Only
+    # jobs/nightly-sync.sh refuses it.
+    stack = _pre_site_stack(tmp_path, capsys)
+    h = tomllib.loads((STACK / "site" / "hosts" / "studio-proof.toml").read_text())
+    argv = gbrainctl.compose_argv({**h, "_file": "studio-proof"}, stack)
+    r = subprocess.run(argv + ["config", "--services"], capture_output=True, text=True)
+    if _no_compose(r.stderr):
+        pytest.skip("docker compose plugin missing")
+    assert r.returncode == 0, r.stderr[-400:]
+    services = r.stdout.split()
+    assert "postgres" in services and "cron" in services, services
+    for sel in [[]] + [[s] for s in services]:
+        r = subprocess.run(argv + ["config", "-q", *sel], capture_output=True, text=True)
+        assert r.returncode == 0, (sel, r.stderr[-400:])
+
+
+def _no_compose(stderr: str) -> bool:
+    """docker without its compose plugin (e.g. a Mac whose plugin lives under the real HOME, which fake_op replaces)"""
+    return "not a docker command" in stderr or "unknown flag: --project-directory" in stderr
+
+
+def _pre_site_stack(tmp_path, capsys, drop=("GBRAIN_IMPORT_ROOTS",)):
+    """A stack dir rendered by this checkout, minus the keys a render of the previous release did not write."""
+    stack = tmp_path / "stack"
+    shutil.copytree(STACK, stack, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    render("studio-proof", stack, capsys)
+    env = stack / ".env"
+    lines = env.read_text().splitlines(keepends=True)
+    kept = [ln for ln in lines if ln.split("=", 1)[0] not in drop]
+    assert len(kept) == len(lines) - len(drop)
+    env.write_text("".join(kept))
+    return stack
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
+@pytest.mark.parametrize("drop,ok", [(("GBRAIN_IMPORT_ROOTS",), True), (("GBRAIN_PG_PORT",), False)])
+def test_swap_config_verb_refuses_an_env_compose_cannot_load(tmp_path, fake_op, capsys, drop, ok):
+    # the swap preflight's per-host check (gbrain_swap.v_config): read-only `compose config -q`
+    sys.path.insert(0, str(STACK))
+    import gbrain_swap as SW
+    stack = _pre_site_stack(tmp_path, capsys, drop)
+    h = gbrainctl.load_host(None, str(STACK / "site" / "hosts" / "studio-proof.toml"))
+    L = SW.Local({**h, "stack_dir": str(stack)})
+    r = subprocess.run(gbrainctl.compose_argv(L.host, stack) + ["version"], capture_output=True, text=True,
+                       env=gbrainctl.clean_env())
+    if _no_compose(r.stderr):
+        pytest.skip("docker compose plugin missing")
+    if ok:
+        assert SW.v_config(L, None) == {}
+    else:
+        with pytest.raises(SW.StepFail, match="compose config: .*GBRAIN_PG_PORT"):
+            SW.v_config(L, None)
+
+
 # ---- round 1 (Apollo send-back 2026-11-21): the prod guard covers every compose verb ---------------------------
 FAKE_DOCKER = """#!/bin/sh
 # gbrainctl runs docker with a clean env (PATH, HOME), so the fake reads its knobs from files beside it:
@@ -350,6 +407,23 @@ def test_nightly_without_import_roots_fails_and_imports_nothing(tmp_path):
     r, _ = _dry_night(tmp_path, None)
     assert r.returncode != 0 and "GBRAIN_IMPORT_ROOTS unset" in r.stderr, r.stdout + r.stderr
     assert "would import" not in r.stdout
+
+
+@pytest.mark.parametrize("roots,says", [("", "GBRAIN_IMPORT_ROOTS unset"), (",", "names no import root"),
+                                        (" , ,", "names no import root")])
+def test_nightly_with_an_import_root_list_of_no_root_fails_by_name(tmp_path, roots, says):
+    # compose passes an unset key through as "" (docker-compose.yaml has no `:?` for it), so "" must refuse too
+    r, _ = _dry_night(tmp_path, roots)
+    assert r.returncode != 0 and says in r.stderr, r.stdout + r.stderr
+    assert "would import" not in r.stdout
+
+
+def test_render_refuses_an_import_root_list_of_no_root():
+    schema = tomllib.loads((STACK / "env.schema.toml").read_text())
+    h = gbrainctl.load_host(None, str(STACK / "site" / "hosts" / "studio-proof.toml"))
+    site, refs = gbrainctl.load_site()
+    with pytest.raises(gbrainctl.RenderError, match="GBRAIN_IMPORT_ROOTS: the comma-separated list names no item"):
+        gbrainctl.resolve(schema, h, None, {**site, "nightly_roots": ",,"}, refs)
 
 
 def test_gate_and_import_share_one_extension_list():
@@ -934,3 +1008,29 @@ def test_watch_unknown_arm_state_falls_back_to_the_receipt(watch, capsys, monkey
     _armed_probe(mod, monkeypatch, lambda: "")                  # exec answered nothing usable
     rc, out = _run_watch(mod, capsys)
     assert rc == 1 and f"stack DISARMED since {since}" in out, out
+
+
+# ---- refactor 4.1 round 1 (operator 12-06 18:59): only render (and up, which renders) reads site.toml/secrets.toml;
+# the break-glass path (gbrain-rollback, gbrainctl compose/down with --host-file) works in a checkout with NO site/ ----
+def test_break_glass_runs_in_a_checkout_without_site(tmp_path, fake_op, capsys):
+    run = tmp_path / "run"
+    shutil.copytree(STACK, run, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    render("studio-proof", run, capsys)                       # a .env rendered while the site still existed
+    co = tmp_path / "co"
+    shutil.copytree(STACK, co, symlinks=True, ignore=shutil.ignore_patterns("tests", "__pycache__", "site", "hosts"))
+    assert not (co / "site").exists() and not (co / "hosts").exists()
+    hf = tmp_path / "h.toml"
+    shutil.copy(STACK / "site" / "hosts" / "studio-proof.toml", hf)
+    r = subprocess.run([sys.executable, str(co / "gbrain-rollback"), "--host-file", str(hf), "--stack-dir", str(run),
+                        "--drill"], capture_output=True, text=True, timeout=120)
+    out = r.stdout + r.stderr
+    assert "RESULT=" in r.stdout and "mode=dry-run" in r.stdout, out[-800:]
+    assert "Traceback" not in out and "site" not in out.replace(str(tmp_path), ""), out[-800:]
+    if shutil.which("docker"):
+        r = subprocess.run([sys.executable, str(co / "gbrainctl"), "compose", "--host-file", str(hf), "--stack-dir",
+                            str(run), "--", "config", "-q"], capture_output=True, text=True)
+        if not _no_compose(r.stderr):
+            assert r.returncode == 0, r.stderr[-400:]
+    r = subprocess.run([sys.executable, str(co / "gbrainctl"), "render", "--host-file", str(hf), "--stack-dir",
+                        str(run)], capture_output=True, text=True)
+    assert r.returncode != 0 and "site/site.toml" in r.stderr, r.stdout + r.stderr   # render needs the site, by name

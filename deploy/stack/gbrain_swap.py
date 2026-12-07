@@ -21,7 +21,8 @@ host-side verbs over ssh, refusals and resume/undo rules. What differs for gbrai
 from any box that reaches both; each host's own steps run ON that host as `gbrainctl swap _<verb>` (locally, or over
 its `[swap] ssh` in its stack_dir). Steps, each journaled:
   1 preflight   target doctor ELIGIBLE; the old primary answers and is not in recovery; the old host's [standby]
-                follows the target (else --no-reseed); the target's [link] keys_file is set
+                follows the target (else --no-reseed); the target's [link] keys_file is set; on both hosts
+                `compose config` loads with the rendered .env (a stale render is refused before anything stops)
   2 fence       old: FENCE records this swap's id (another swap's live fence is refused), ROLE=standby, server + cron
                 stopped, ARMED cleared (was_armed recorded), postgres stopped; proven: pg_controldata "shut down"
   3 catchup     target: replay LSN >= that checkpoint (zero loss)
@@ -252,6 +253,14 @@ def v_status(L: Local, _a) -> dict:
             "containers": {s: (c and {"running": c["running"], "state": c["state"], "n": c["running_count"]})
                            for s, c in cs.items()},
             "pg": pg, "pages": L.pages(), "health": health(L.host["ports"]["serve"])}
+
+
+def v_config(L: Local, _a) -> dict:
+    """Read-only: this checkout's compose files load with the host's rendered .env, so fence, start and undo can run."""
+    r = L.compose("config", "-q", timeout=120, check=False)
+    if r.returncode:
+        raise StepFail(f"compose config: {scrub((r.stderr or r.stdout).strip())[-300:]} (re-render: gbrainctl render)")
+    return {}
 
 
 def v_doctor(L: Local, _a) -> dict:
@@ -593,7 +602,8 @@ def v_reseed(L: Local, a) -> dict:
     return {"seconds": round(time.time() - t0), "tail": tail}
 
 
-VERBS = {"_status": v_status, "_doctor": v_doctor, "_fence": v_fence, "_unfence": v_unfence, "_catchup": v_catchup,
+VERBS = {"_config": v_config,
+         "_status": v_status, "_doctor": v_doctor, "_fence": v_fence, "_unfence": v_unfence, "_catchup": v_catchup,
          "_promote": v_promote, "_start": v_start, "_inputs": v_inputs, "_primary_enable": v_primary_enable,
          "_link_up": v_link_up, "_prove": v_prove, "_reseed": v_reseed}
 
@@ -756,6 +766,8 @@ class Swap:
         if not isinstance(o.host.get("standby"), dict):
             raise Refused(f"{o.host['_file']} has no [standby] table: after the swap its callers could not reach "
                           f"{t.name} (the flip is {o.name}'s primary-link)")
+        for side in (t, o):   # a stale render stops here, while the primary still serves, not after the fence
+            side.call("_config", timeout=180)
         return {"doctor": doc["last"], "old_pages": os_.get("pages"), "old_health": os_.get("health"),
                 "callers_host": self.callers.name}
 

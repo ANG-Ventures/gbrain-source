@@ -137,7 +137,9 @@ services:
       GBRAIN_RECEIPTS_DIR: /receipts
       GBRAIN_GIT_NAME: "${GBRAIN_GIT_NAME:?GBRAIN_GIT_NAME unset}"
       GBRAIN_GIT_EMAIL: "${GBRAIN_GIT_EMAIL:?GBRAIN_GIT_EMAIL unset}"
-      GBRAIN_IMPORT_ROOTS: "${GBRAIN_IMPORT_ROOTS:?GBRAIN_IMPORT_ROOTS unset}"
+      # no `:?` here: a .env rendered before this key existed must still load for every compose verb (a swap's fence and
+      # undo included); jobs/nightly-sync.sh refuses an unset or empty list by name
+      GBRAIN_IMPORT_ROOTS: "${GBRAIN_IMPORT_ROOTS:-}"
       GBRAIN_BACKUP_STAMP_DIR: /backup-stamps
     secrets:
       - openai-key
