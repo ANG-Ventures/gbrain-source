@@ -812,7 +812,7 @@ def cmd_repin(host: dict, sb: dict, stack: Path, no_render: bool) -> int:
     pin = primary_revision(host, sb)
     if pin != host.get("revision"):
         print(f"REPIN=refused host={name} reason=this host's revision {str(host.get('revision'))[:12]} != primary pin "
-              f"{(pin or '?')[:12]}: re-pin hosts/{name}.toml first")
+              f"{(pin or '?')[:12]}: re-pin site/hosts/{name}.toml first")
         return 3
     for img in (host["server_image"], host["cron_image"]):
         if run(["docker", "image", "inspect", img]).returncode:

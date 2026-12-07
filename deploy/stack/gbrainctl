@@ -320,8 +320,12 @@ def compose_files(h: dict, stack: Path) -> list[str]:
     """The host profile's compose_files, with the standby overlay added or dropped by <stack>/ROLE: a host the swap
     promoted composes WITHOUT it, a host it demoted composes WITH it (also the Studio, whose profile does not list
     it). No ROLE file = the profile exactly, so a host that was never swapped composes as before."""
+    return files_for_role(h, read_role(stack))
+
+
+def files_for_role(h: dict, role: str | None) -> list[str]:
+    """compose_files for a host whose ROLE is `role`: the swap preflight validates the role a host WILL have."""
     files = list(h.get("compose_files") or [])
-    role = read_role(stack)
     if role == "primary":
         files = [f for f in files if f != STANDBY_OVERLAY]
     elif role == "standby" and STANDBY_OVERLAY not in files:
@@ -354,10 +358,10 @@ def fence_guard_problem(h: dict, stack: Path) -> str | None:
     return None
 
 
-def compose_argv(h: dict, stack: Path) -> list[str]:
+def compose_argv(h: dict, stack: Path, files: list[str] | None = None) -> list[str]:
     argv = ["docker", "compose", "--project-directory", str(stack), "-p", h["compose_project"],
             "--env-file", str(stack / ".env")]
-    for f in compose_files(h, stack):
+    for f in compose_files(h, stack) if files is None else files:
         argv += ["-f", str(stack / f)]
     return argv
 

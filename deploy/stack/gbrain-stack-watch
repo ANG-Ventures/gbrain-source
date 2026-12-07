@@ -239,7 +239,7 @@ def main(argv=None) -> int:
                     f"drift is NOT being checked (last error rc={rc}: {err})")
         elif master != pin and not host_tooling_only(pin, master):
             add(f"parity:{master}", f"pin {pin[:12]} != gbrain-source master {master[:12]}: land a "
-                f"hosts/{a.host}.toml pin PR, gbrainctl build, gbrainctl up")
+                f"site/hosts/{a.host}.toml pin PR, gbrainctl build, gbrainctl up")
     try:
         hj = get_json(f"http://127.0.0.1:{h['ports']['serve']}/health")
         if hj.get("engine") != "postgres" or hj.get("status") != "ok":

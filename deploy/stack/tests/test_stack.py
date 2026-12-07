@@ -11,6 +11,7 @@ Pins what the proof relied on, so a later edit cannot silently break it:
 """
 from __future__ import annotations
 
+import argparse
 import importlib.machinery
 import importlib.util
 import json
@@ -244,10 +245,52 @@ def test_swap_config_verb_refuses_an_env_compose_cannot_load(tmp_path, fake_op, 
     if _no_compose(r.stderr):
         pytest.skip("docker compose plugin missing")
     if ok:
-        assert SW.v_config(L, None) == {}
+        assert SW.v_config(L, None) == {"roles": ["none"]}
     else:
-        with pytest.raises(SW.StepFail, match="compose config: .*GBRAIN_PG_PORT"):
+        with pytest.raises(SW.StepFail, match="compose config.*GBRAIN_PG_PORT"):
             SW.v_config(L, None)
+
+
+# ---- refactor 4.1 round 4 (independent read t_919f2531): the preflight validates the roles the hosts will HAVE --------
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
+def test_swap_config_refuses_old_primary_missing_the_standby_overlay(tmp_path, fake_op, capsys):
+    # the reader's case: the old primary's profile does not list docker-compose.standby.yaml, the fence adds it
+    # (ROLE=standby). With the file gone, the preflight passed and the fence then stopped server, cron and postgres
+    # before compose rejected the demotion. Now `_config --become standby` refuses first.
+    sys.path.insert(0, str(STACK))
+    import gbrain_swap as SW
+    stack = _pre_site_stack(tmp_path, capsys, ())
+    (stack / gbrainctl.STANDBY_OVERLAY).unlink()
+    h = gbrainctl.load_host(None, str(STACK / "site" / "hosts" / "studio-proof.toml"))
+    L = SW.Local({**h, "stack_dir": str(stack)})
+    r = subprocess.run(gbrainctl.compose_argv(L.host, stack) + ["version"], capture_output=True, text=True,
+                       env=gbrainctl.clean_env())
+    if _no_compose(r.stderr):
+        pytest.skip("docker compose plugin missing")
+    with pytest.raises(SW.StepFail, match=r"ROLE=standby .*docker-compose\.standby\.yaml"):
+        SW.v_config(L, argparse.Namespace(become="standby"))
+    assert SW.v_config(L, None) == {"roles": ["none"]}       # the role it has now still loads
+
+
+@pytest.mark.parametrize("now,become", [(None, "standby"), ("primary", "standby"), ("standby", "primary"),
+                                        (None, "primary")])
+def test_swap_config_validates_the_actuators_file_sets(tmp_path, monkeypatch, now, become):
+    # one source: v_config composes exactly G.files_for_role for the role now (the undo) and the role --become names,
+    # the same function compose_files (fence, promote, start, unfence) reads ROLE through
+    sys.path.insert(0, str(STACK))
+    import gbrain_swap as SW
+    h = gbrainctl.load_host(None, str(STACK / "site" / "hosts" / "studio-proof.toml"))
+    if now:
+        (tmp_path / "ROLE").write_text(now + "\n")
+    L = SW.Local({**h, "stack_dir": str(tmp_path)})
+    seen = []
+    monkeypatch.setattr(L, "compose", lambda *a, files=None, **k: seen.append(files) or
+                        subprocess.CompletedProcess(a, 0, "", ""))
+    SW.v_config(L, argparse.Namespace(become=become))
+    assert seen == [gbrainctl.files_for_role(h, now), gbrainctl.files_for_role(h, become)]
+    assert seen[0] == gbrainctl.compose_files(h, tmp_path)
+    (tmp_path / "ROLE").write_text(become + "\n")
+    assert seen[1] == gbrainctl.compose_files(h, tmp_path)   # what the actuator composes after it writes ROLE
 
 
 # ---- round 1 (Apollo send-back 2026-11-21): the prod guard covers every compose verb ---------------------------
@@ -444,6 +487,37 @@ def test_images_run_as_the_stack_uid(img):
         i for i, l in enumerate(lines) if l.startswith(("ENTRYPOINT", "CMD")))
 
 
+# ---- refactor 4.1 round 4 (independent read t_919f2531): no image built from the repo root carries the site ------
+def _root_context_dockerfiles() -> list[Path]:
+    """Every tracked Dockerfile whose build context is the repo root: a COPY/ADD source (other than `.`) that exists
+    from the repo root but not beside the Dockerfile."""
+    root = STACK.parents[1]
+    files = subprocess.run(["git", "-C", str(root), "ls-files"], capture_output=True, text=True, check=True).stdout
+    found = []
+    for rel in files.split():
+        if Path(rel).name != "Dockerfile":
+            continue
+        df = root / rel
+        srcs = []
+        for line in df.read_text().splitlines():
+            parts = line.split()
+            if parts and parts[0] in ("COPY", "ADD"):
+                srcs += [s for s in parts[1:-1] if not s.startswith("--") and s != "."]
+        if any((root / s).exists() and not (df.parent / s).exists() for s in srcs):
+            found.append(df)
+    return found
+
+
+def test_every_root_context_dockerfile_ignores_the_site():
+    found = _root_context_dockerfiles()
+    rels = sorted(str(p.relative_to(STACK.parents[1])) for p in found)
+    assert {"deploy/stack/server/Dockerfile", "tests/docker/Dockerfile"} <= set(rels), rels
+    for df in found:
+        ignore = df.with_name(df.name + ".dockerignore")
+        lines = ignore.read_text().splitlines() if ignore.exists() else []
+        assert "deploy/stack/site" in [l.strip() for l in lines], f"{ignore} does not name deploy/stack/site"
+
+
 # ---- Prism 79c5595441c1: a forwarded --project-name cannot retarget compose past the guard -------------------
 @pytest.mark.parametrize("args", [["up", "--project-name=gbrain", "--dry-run"], ["up", "--project-name", "gbrain"],
                                   ["down", "-p", "gbrain"], ["down", "-pgbrain"], ["up", "-dp", "gbrain"]])
@@ -533,7 +607,7 @@ def test_ingest_never_completes_on_readback_alone(tmp_path):
 
 
 # ---- Prism 5c4347a17373: a git failure fails the night and leaves the stamp where it was -----------------------
-def _night(tmp_path, lock_index, extract_rc=0):
+def _night(tmp_path, lock_index, extract_rc=0, roots="vault"):
     gb, st, lib, bindir = tmp_path / "gb", tmp_path / "state", tmp_path / "lib", tmp_path / "bin"
     for d in (gb / "brain" / "vault", st, lib, bindir):
         d.mkdir(parents=True)
@@ -553,7 +627,7 @@ def _night(tmp_path, lock_index, extract_rc=0):
     gbrain.write_text(f'#!/bin/sh\necho "$* budget_ms=$GBRAIN_EXTRACT_TIME_BUDGET_MS" >> "{bindir}/calls"\nexit {extract_rc}\n')
     gbrain.chmod(0o755)
     env = {**os.environ, "GBRAIN_HOME": str(gb), "GBRAIN_STATE_DIR": str(st), "GBRAIN_CRON_LIB": str(lib),
-           "GBRAIN_IMPORT_ROOTS": "vault", "GBRAIN_BIN": str(gbrain)}
+           "GBRAIN_IMPORT_ROOTS": roots, "GBRAIN_BIN": str(gbrain)}
     r = subprocess.run(["bash", str(STACK / "cron" / "jobs" / "nightly-sync.sh")], env=env, capture_output=True,
                        text=True)
     return r, stamp.stat().st_mtime
@@ -580,7 +654,8 @@ def _effect(stdout):
 def test_nightly_runs_extract_stale_within_the_job_timeout(tmp_path):
     r, _ = _night(tmp_path, lock_index=False)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert _effect(r.stdout) == {"roots_imported": 1, "brain_committed": 1, "extract": "ok", "extract_rc": 0}
+    assert _effect(r.stdout) == {"roots_imported": 1, "brain_committed": 1, "extract": "ok", "extract_rc": 0,
+                                 "roots_missing": []}
     assert (tmp_path / "bin" / "calls").read_text().splitlines() == ["extract --stale budget_ms=1800000"]
     code = [l for l in (STACK / "cron" / "jobs" / "nightly-sync.sh").read_text().splitlines() if not l.lstrip().startswith("#")]
     assert not [l for l in code if "extract-links" in l]
@@ -589,9 +664,26 @@ def test_nightly_runs_extract_stale_within_the_job_timeout(tmp_path):
 def test_nightly_extract_failure_shows_in_effect_and_keeps_the_import(tmp_path):
     r, mtime = _night(tmp_path, lock_index=False, extract_rc=3)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert _effect(r.stdout) == {"roots_imported": 1, "brain_committed": 1, "extract": "fail", "extract_rc": 3}
+    assert _effect(r.stdout) == {"roots_imported": 1, "brain_committed": 1, "extract": "fail", "extract_rc": 3,
+                                 "roots_missing": []}
     assert mtime > 1_000_000
     assert "extract --stale rc=3" in (tmp_path / "state" / "nightly-sync.log").read_text()
+
+
+# ---- refactor 4.1 round 4 (independent read t_919f2531): a night that finds no import root is a failure ----------
+@pytest.mark.parametrize("roots,rc,imported,missing", [
+    ("vaultt,nope", 1, 0, ["vaultt", "nope"]),          # zero found: fail (was "nothing new", rc 0), stamp kept
+    ("vault,nope", 0, 1, ["nope"]),                     # some: imports what exists, names the missing one
+    ("vault", 0, 1, []),                                # all
+])
+def test_nightly_names_missing_roots_and_fails_when_none_is_found(tmp_path, roots, rc, imported, missing):
+    r, mtime = _night(tmp_path, lock_index=False, roots=roots)
+    assert r.returncode == rc, r.stdout + r.stderr
+    eff = _effect(r.stdout)
+    assert (eff["roots_imported"], eff["roots_missing"]) == (imported, missing), r.stdout
+    assert (mtime > 1_000_000) == (rc == 0)
+    if rc:
+        assert "none of the import roots" in r.stdout and not (tmp_path / "bin" / "calls").exists()
 
 
 # ---- t_d3252f19 fix 1: a .env rendered for another host is refused (compose/up/down/status, and render over it) --

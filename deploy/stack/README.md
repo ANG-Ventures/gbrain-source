@@ -266,7 +266,7 @@ hermes-home (one PR, merged before the window; every row edit is a pause or a ne
 gbrain-ops skill (prose route, hermes-skills PR):
 
 * "GitHub landing lane": replace "`git merge --ff-only gh/master` in `~/gbrain/app` -> `launchctl kickstart -k
-  gui/$(id -u)/ai.gbrain.serve`" with "pin PR (`deploy/stack/hosts/studio.toml` revision + image tags) ->
+  gui/$(id -u)/ai.gbrain.serve`" with "pin PR (`deploy/stack/site/hosts/studio.toml` revision + image tags) ->
   `gbrainctl build --host studio` -> `gbrainctl up --host studio --allow-prod` -> `gbrainctl status`"; the
   `gbrain-deploy-parity` paragraph becomes the `gbrain-stack-watch` paragraph.
 * "Layout & invariants": the serve runs from the `gbrain-server` image, not `~/gbrain/app`; `~/gbrain/app` stays

@@ -31,6 +31,18 @@ DRY_RUN=0
 fail() { echo "gbrain-nightly-sync FAILED: $1"; exit 1; }
 [ -d "$BRAIN" ] || fail "brain repo not mounted at $BRAIN"
 
+# A configured root that is not in the brain repo is named in the EFFECT; a night where NONE is found is a failure
+# (exit 1, stamp kept): otherwise it reads "nothing new" or imports nothing, and every later night does the same.
+MISSING=""
+n_found=0
+for R in $ROOTS; do
+  if [ -d "$BRAIN/$R" ]; then n_found=$((n_found + 1)); else MISSING="${MISSING:+$MISSING, }\"$R\""; fi
+done
+if [ "$n_found" = 0 ]; then
+  echo "EFFECT {\"roots_imported\": 0, \"roots_missing\": [$MISSING]}"
+  fail "none of the import roots is in $BRAIN (GBRAIN_IMPORT_ROOTS=$GBRAIN_IMPORT_ROOTS)"
+fi
+
 skips_read() { local n; n=$(cat "$SKIPS_FILE" 2>/dev/null || true); case "$n" in ''|*[!0-9]*) n=0 ;; esac; echo "$n"; }
 skips_write() { echo "$1" > "$SKIPS_FILE.tmp.$$" && mv -f "$SKIPS_FILE.tmp.$$" "$SKIPS_FILE"; }
 AUDIT_LOCK_HELD=0
@@ -50,7 +62,7 @@ for R in $ROOTS; do
 done
 if [ "$DRY_RUN" = 0 ] && [ -f "$STAMP" ] && [ -z "$NEW" ]; then
   skips_write 0
-  echo 'EFFECT {"nothing_new": 1}'
+  echo "EFFECT {\"nothing_new\": 1, \"roots_missing\": [$MISSING]}"
   exit 0
 fi
 
@@ -87,6 +99,7 @@ for R in $ROOTS; do
   [ "$irc" = 0 ] || fail "import $R rc=$irc (see $LOG and $ST/ingest-chunk.log)"
   n_roots=$((n_roots + 1))
 done
+[ "$DRY_RUN" = 1 ] || [ "$n_roots" -gt 0 ] || fail "imported from no root (GBRAIN_IMPORT_ROOTS=$GBRAIN_IMPORT_ROOTS)"
 
 if [ "$DRY_RUN" = 1 ]; then
   echo "DRY-RUN: would run gbrain extract --stale, touch $STAMP, and commit the brain snapshot if changed"
@@ -130,4 +143,4 @@ case "$drc" in
   *) fail "git diff --cached in $BRAIN rc=$drc (see $LOG)" ;;
 esac
 touch "$STAMP"
-echo "EFFECT {\"roots_imported\": $n_roots, \"brain_committed\": $committed, \"extract\": \"$extract\", \"extract_rc\": $erc}"
+echo "EFFECT {\"roots_imported\": $n_roots, \"brain_committed\": $committed, \"extract\": \"$extract\", \"extract_rc\": $erc, \"roots_missing\": [$MISSING]}"
