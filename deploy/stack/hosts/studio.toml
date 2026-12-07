@@ -13,12 +13,12 @@ revision        = "31ff1219d22d7c6388683c68c067158864664b60"
 server_image    = "gbrain-server:31ff1219d22d-arm64"
 rerank_image    = "gbrain-rerank:31ff1219d22d-arm64"
 cron_image      = "gbrain-cron:31ff1219d22d-arm64"
-# Built on the Studio by `gbrainctl build --host studio` 2026-12-05 12:33 PT (t_42d153a5, BUILD=ok in 111 s), each
+# Built on the Studio by `gbrainctl build --host studio` 2026-12-06 16:40 PT (t_ac76b43a, BUILD=ok in 97 s), each
 # labelled org.opencontainers.image.revision=<revision>, User 502:20. Local image ids (config digests; these images
 # are never pushed, compose runs them with pull_policy: never, so the revision label is what status/watch check):
-#   server sha256:e23053132901a53100a5da5f4c25a3abdadef7d788881e26946982ccfbf68e53
-#   rerank sha256:abe9696aac576e82a863cea91cb539dc451d714f1e43ea268183a4021c08e00c
-#   cron   sha256:38ecdfcf7c577d5e4b437869fc909f75759393f9c5baf697e133d0bf8abc4eff
+#   server sha256:2f8ad40b6393ca8d9870f3a761529a9b68b536231ad161f7a72c020bf3f25d8d
+#   rerank sha256:5303cd403ba5bebecc5b595759cd4929ab957fcf9623deda38a0de9df3582e1e
+#   cron   sha256:06b6a89136db667c136438511e3cca68053f23c55339fb7851b7a45da806678a
 
 # compose (the checkout `gbrainctl` runs from is the deploy tree; compose files are relative to deploy/stack)
 compose_project = "gbrain"
