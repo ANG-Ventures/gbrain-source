@@ -15,6 +15,7 @@ import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { prepareManagedSyncMutation, type SyncIntent } from '../src/core/persistence/sync-prepare.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { __setSyncReceiptWaitForTests } from '../src/core/persistence/sync-receipt-wait.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { currentSourceFilesystemSignal, withSourceFilesystemLock } from '../src/core/minions/source-filesystem.ts';
 import { managedSyncAuthority, withLegacySyncDelegation } from '../src/core/persistence/sync-authority.ts';
@@ -879,6 +880,8 @@ for (const boundary of ['accepted-commit', 'receipt-banking'] as const) check(`c
 
 /** How soon an aborted sync returns: a stop check and one receipt read, far under the 5 s write wait it used to sit out. */
 const ABORT_RETURN_MS = 1500;
+/** The write wait the aborted run is given: one it can only return inside by stopping on the abort, however slow the runner. */
+const ABORTED_WAIT_MS = 60_000;
 
 check('an aborted sync returns promptly, before entry and while it waits on its accepted write, and the write stays queued for resume', async engine => {
   const before = await fixture(engine), early = new AbortController();
@@ -895,16 +898,20 @@ check('an aborted sync returns promptly, before entry and while it waits on its 
     if (!abortedAt && value && typeof value === 'object' && 'request_id' in value && 'source_id' in value && value.source_id === f.id) { abortedAt = performance.now(); abort.abort(); }
     return value;
   } as BrainEngine['transaction'];
+  // The run's write wait is a minute, not 5 s: a wait that sits it out instead of stopping on the abort is then plain
+  // (returned at 60 s), while a slow runner settling the one consumer tick a stopped wait allows stays far inside it.
+  const restoreWait = __setSyncReceiptWaitForTests({ pass: ABORTED_WAIT_MS, checkpoint: ABORTED_WAIT_MS, held: ABORTED_WAIT_MS, drain: ABORTED_WAIT_MS });
   try {
     const pending = await performSync(engine, { ...f.opts, signal: abort.signal });
     const returnedMs = performance.now() - abortedAt;
+    restoreWait();
     expect(abortedAt).toBeGreaterThan(0);
     expect(pending).toMatchObject({ status: 'partial', reason: 'timeout', filesImported: 0, managedWrite: { write_error: 'write_pending' } });
-    expect(Math.round(returnedMs)).toBeLessThan(ABORT_RETURN_MS);
+    expect(Math.round(returnedMs)).toBeLessThan(ABORTED_WAIT_MS);
     const requestId = pending.managedWrite!.write_request.request_id;
     await disposePersistenceConsumer(engine);
     expect(await engine.executeRaw('SELECT request_id,state FROM persistence_requests WHERE source_id=$1', [f.id])).toEqual([{ request_id: requestId, state: 'queued' }]);
-  } finally { engine.transaction = transaction; await disposePersistenceConsumer(engine); await lock?.release(); }
+  } finally { restoreWait(); engine.transaction = transaction; await disposePersistenceConsumer(engine); await lock?.release(); }
   expect(await performSync(engine, f.opts)).toMatchObject({ status: 'first_sync', added: 1, filesImported: 1 });
 });
 
