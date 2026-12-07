@@ -399,6 +399,7 @@ def test_nightly_gate_counts_every_import_extension(tmp_path, newfile, expect):
     old.write_text("x")
     stamp = st / "last-nightly-sync"
     stamp.write_text("")
+    (st / "last-nightly-sync.roots").write_text("vault\n")       # the last run imported the same root list
     os.utime(old, (1_000_000, 1_000_000))
     os.utime(stamp, (2_000_000, 2_000_000))
     if newfile:
@@ -409,6 +410,70 @@ def test_nightly_gate_counts_every_import_extension(tmp_path, newfile, expect):
                        text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert expect in r.stdout, r.stdout
+
+
+# ---- reviewer c4b01593a8e6 (t_39181985): the fast path holds only for the root list the last import covered ----------
+def _roots_night_env(tmp_path, roots):
+    """A full nightly run with fakes: the audit lock is free, ingest-chunked logs the root it was given, extract is a
+    no-op, and the brain is a git repo. Returns (env, brain, state dir, ingest log)."""
+    gb, st, lib = tmp_path / "gb", tmp_path / "state", tmp_path / "lib"
+    brain = gb / "brain"
+    for d in ("vault", "topics"):
+        (brain / d).mkdir(parents=True)
+        f = brain / d / "old.md"
+        f.write_text(d)
+        os.utime(f, (1_000_000, 1_000_000))                          # every file is older than the stamp
+    subprocess.run(["git", "init", "-q", str(brain)], check=True)
+    st.mkdir()
+    lib.mkdir()
+    shutil.copy(STACK / "cron" / "lib" / "import-exts.sh", lib)
+    (lib / "audit_lock.py").write_text("import sys; sys.exit(0)\n")
+    ingest_log = tmp_path / "ingested"
+    (lib / "ingest-chunked.sh").write_text(f'echo "$1" >> "{ingest_log}"\n')
+    fake_gbrain = tmp_path / "gbrain"
+    fake_gbrain.write_text("#!/bin/sh\nexit 0\n")
+    fake_gbrain.chmod(0o755)
+    stamp = st / "last-nightly-sync"
+    stamp.write_text("")
+    (st / "last-nightly-sync.roots").write_text("vault\n")       # the last import covered vault only
+    os.utime(stamp, (2_000_000, 2_000_000))
+    env = {**os.environ, "GBRAIN_HOME": str(gb), "GBRAIN_STATE_DIR": str(st), "GBRAIN_CRON_LIB": str(lib),
+           "GBRAIN_IMPORT_ROOTS": roots, "GBRAIN_BIN": str(fake_gbrain)}
+    return env, brain, st, ingest_log
+
+
+def _roots_night(env):
+    return subprocess.run(["bash", str(STACK / "cron" / "jobs" / "nightly-sync.sh")], env=env, capture_output=True,
+                          text=True)
+
+
+def test_nightly_imports_an_added_root_of_only_old_files_then_takes_the_fast_path(tmp_path):
+    env, brain, st, ingest_log = _roots_night_env(tmp_path, "vault,topics")
+    r = _roots_night(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "nothing_new" not in r.stdout and '"roots_imported": 2' in r.stdout, r.stdout
+    assert ingest_log.read_text().split() == [str(brain / "vault"), str(brain / "topics")]
+    assert (st / "last-nightly-sync.roots").read_text().strip() == "vault topics"
+    ingest_log.unlink()
+    r = _roots_night(env)                                                   # same list, nothing new: the fast path
+    assert r.returncode == 0 and "nothing_new" in r.stdout, r.stdout + r.stderr
+    assert not ingest_log.exists()
+
+
+def test_nightly_unchanged_root_list_takes_the_fast_path(tmp_path):
+    env, _, st, ingest_log = _roots_night_env(tmp_path, "vault,absent")    # absent is configured, not present: not listed
+    r = _roots_night(env)
+    assert r.returncode == 0 and "nothing_new" in r.stdout, r.stdout + r.stderr
+    assert not ingest_log.exists()
+
+
+def test_nightly_stamp_without_a_root_record_is_a_full_pass(tmp_path):
+    env, brain, st, ingest_log = _roots_night_env(tmp_path, "vault")
+    (st / "last-nightly-sync.roots").unlink()                         # a stamp written before the record existed
+    r = _roots_night(env)
+    assert r.returncode == 0 and '"roots_imported": 1' in r.stdout, r.stdout + r.stderr
+    assert ingest_log.read_text().split() == [str(brain / "vault")]
+    assert (st / "last-nightly-sync.roots").read_text().strip() == "vault"
 
 
 # ---- refactor 4.1 (t_f692ef58): the import roots are the site's, rendered comma-separated; no built-in default ----
