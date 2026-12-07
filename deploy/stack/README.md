@@ -40,6 +40,23 @@ Files (mem0-selfhost-deploy's shapes, read its `bin/mem0ctl`, `hosts/*.toml`, `s
   t_dd1e1edb: `hosts/nas-fleet.toml`, `docker-compose.{standby,nas-fleet}.yaml`, `standby/` (primary-enable.sh, the
   drill), `tests/test_standby.py`.
 
+### A checkout across the hosts/ to site/ move (refactor 4.1)
+
+The host profiles moved from `deploy/stack/hosts/` to `deploy/stack/site/hosts/` (PR 52). When a deploy checkout
+moves across that commit, in either direction, run the checkout with `--no-overwrite-ignore`. A plain checkout
+overwrites an IGNORED file (a local exclude, a global excludes file) at a path the other commit tracks, without a
+word; with the flag git refuses and names the file. Read-only preflight first; it must print nothing:
+
+```
+git status --porcelain --ignored -- deploy/stack/hosts deploy/stack/site
+git checkout --no-overwrite-ignore --detach <sha>
+```
+
+A profile file left behind in the old `deploy/stack/hosts/` is read by no loader: every `--host <name>` resolves
+under `site/hosts/` (gbrainctl, standby, swap, cutover, rollback, the drill collision check, gbrain-stack-watch;
+`tests/test_stack.py::test_no_loader_reads_a_profile_left_in_the_old_hosts_dir`). Delete it; `--host-file` still
+loads whatever path it is given.
+
 ## Operating
 
 ```
@@ -136,7 +153,7 @@ shared_buffers were colder).
    naming the key if step 2 is incomplete):
    ```
    git clone --reference ~/.hermes/mirrors/ANG-Ventures/gbrain-source.git https://github.com/ANG-Ventures/gbrain-source.git ~/gbrain-stack-live
-   git -C ~/gbrain-stack-live checkout --detach <P: the pin PR's merge sha>
+   git -C ~/gbrain-stack-live checkout --no-overwrite-ignore --detach <P: the pin PR's merge sha>
    cd ~/gbrain-stack-live/deploy/stack && python3.14 ./gbrainctl build --host studio && python3.14 ./gbrainctl render --host studio
    ```
 
@@ -194,6 +211,7 @@ python3.14 ./gbrainctl status --host studio                                # STA
 curl -s http://127.0.0.1:18085/health                                      # primary_ok true
 ~/gbrain/rail.sh search "somfy blinds" --limit 3                           # warm path answers
 docker exec -u 502:20 gbrain-cron-1 touch -d @$(stat -f %m ~/gbrain/.gbrain/last-nightly-sync) /state/last-nightly-sync
+#   no /state/last-nightly-sync.roots yet: the first container night is a full pass, then the fast path (t_39181985)
 docker exec -u 502:20 gbrain-cron-1 gbrainjob run deploy-parity           # result=ok
 docker exec -u 502:20 gbrain-cron-1 touch /state/ARMED && touch ~/.hermes/state/gbrain-stack/ARMED-AT
 python3.14 ./gbrain-stack-watch --host studio; echo rc=$?                   # rc=0

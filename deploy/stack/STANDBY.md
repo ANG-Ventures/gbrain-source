@@ -67,12 +67,17 @@ All of these run with the Studio serving; nothing on the primary is recreated or
    git -C ~/gbrain-stack-live bundle create /tmp/gbs.bundle origin/master
    scp /tmp/gbs.bundle ace@192.168.1.154:/tmp/ && shasum -a 256 /tmp/gbs.bundle
    ssh ace@192.168.1.154 'sha256sum /tmp/gbs.bundle; cd ~/gbrain-standby && git fetch -q /tmp/gbs.bundle refs/remotes/origin/master \
-     && git checkout -q --detach <M> && git log --oneline -1'
+     && git checkout -q --no-overwrite-ignore --detach <M> && git log --oneline -1'
    ssh ace@192.168.1.154 'cd ~/gbrain-standby/deploy/stack && python3 ./gbrainctl build --host nas-fleet'
    #   BUILD=ok revision=7969d968... arch=amd64 (the three images are already there from the drill: id check below)
    ```
    (`~/gbrain-standby` exists on nas-fleet since 11-24, a clone of the bundle; move it with `git checkout --detach`
    only while no standby runs, i.e. before step 4. It is not a stamped deploy tree.)
+   A move across the hosts/ to site/ commit (refactor 4.1, PR 52), either direction, uses
+   `git checkout --no-overwrite-ignore`: a plain checkout overwrites an ignored file at a path the other commit
+   tracks. Preflight (read-only, must print nothing):
+   `git -C ~/gbrain-standby status --porcelain --ignored -- deploy/stack/hosts deploy/stack/site`
+   (README.md, "A checkout across the hosts/ to site/ move".)
 2. **Render + init on nas-fleet** (render reads 1P with nas-fleet's read-only Engineering token; init prints the two
    NON-secret inputs of the primary step):
    ```sh
