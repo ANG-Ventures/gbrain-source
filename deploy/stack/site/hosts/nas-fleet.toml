@@ -42,8 +42,6 @@ stack_uid        = 1000
 stack_gid        = 1000
 gbrain_home      = "/srv/gbrain-standby/gbrain"
 brain_source     = "/srv/gbrain-standby/gbrain/brain"   # `gbrainctl standby init` makes it an empty git repo
-git_name         = "Kyzcreig"
-git_email        = "9063726+Kyzcreig@users.noreply.github.com"
 receipts_dir     = "~/.hermes/state/gbrain-stack"
 backup_stamp_dir = "~/.hermes/state/backup"
 restic           = { repo = "sftp:truenas_admin@192.168.1.159:/mnt/tank/backups/gbrain/pg-restic", host = "mac-studio-m3u", init_ok = 0 }

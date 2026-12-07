@@ -35,7 +35,7 @@ describe('fork: deploy stack and fleet config', () => {
   test('the live stack, standby and swap tooling are present', () => {
     for (const p of ['deploy/stack/docker-compose.yaml', 'deploy/stack/docker-compose.studio.yaml', 'deploy/stack/docker-compose.standby.yaml',
       'deploy/stack/STANDBY.md', 'deploy/stack/gbrainctl', 'deploy/stack/gbrain_standby.py', 'deploy/stack/gbrain_swap.py',
-      'deploy/stack/hosts/studio.toml', 'deploy/stack/hosts/nas-fleet.toml', 'deploy/stack/cron/jobs/nightly-sync.sh',
+      'deploy/stack/site/hosts/studio.toml', 'deploy/stack/site/hosts/nas-fleet.toml', 'deploy/stack/cron/jobs/nightly-sync.sh',
       'deploy/stack/cron/jobs/pg-backup.sh', 'deploy/stack/server/Dockerfile', 'deploy/stack/server/entrypoint.sh',
       'config/operator-approvers.json', 'config/prism-always-review.txt']) expect({ p, present: existsSync(join(root, p)) }).toEqual({ p, present: true });
   });

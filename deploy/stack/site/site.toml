@@ -1,0 +1,11 @@
+# deploy/stack/site/site.toml: this install's site (refactor plan 4.1). Owner values every host of this install shares;
+# `gbrainctl render` reads them as {site.<key>} in env.schema.toml. Host values stay in hosts/<name>.toml. NO secrets
+# (where each secret lives: secrets.toml beside this file).
+name          = "ang-ventures"
+
+# author of the nightly brain-repo commit (jobs/nightly-sync.sh, GBRAIN_GIT_NAME / GBRAIN_GIT_EMAIL)
+git_name      = "Kyzcreig"
+git_email     = "9063726+Kyzcreig@users.noreply.github.com"
+
+# the brain-repo directories the nightly sync imports, in import order, comma-separated (GBRAIN_IMPORT_ROOTS)
+nightly_roots = "vault,x-bookmarks,personal,entities,topics,media/by-channel,media/collections,media/non-video,media/by-creator,media/books"

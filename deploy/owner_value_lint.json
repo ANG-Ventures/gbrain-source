@@ -1,5 +1,5 @@
 {
- "_comment": "Owner-value lint for deploy/ (deploy/owner_value_lint.py, refactor plan step 4.2, card t_fa658abb). Same design as mem0-selfhost-deploy stack-tools/portability_lint.json. patterns: one list of regexes per class, counted per match. baseline: counts on master d4164586bc (2026-12-06); ratchet DOWN only: a file above its count, or a new file with any hit, fails. 'lines' is where the hits were when recorded (information, not enforced). The base branch owns this whole file (t_da464095): on a PR the base's copy is in force and this file may only lower a count; any other change fails unless the PR body carries a line 'owner-value-config-change: <reason>'. The 'noqa' row counts lines carrying the noqa marker. Every allow entry carries its reason. Fix no hit here: later steps (4.1) move the values into the site and lower the counts.",
+ "_comment": "Owner-value lint for deploy/ (deploy/owner_value_lint.py, refactor plan step 4.2, card t_fa658abb). Same design as mem0-selfhost-deploy stack-tools/portability_lint.json. patterns: one list of regexes per class, counted per match. baseline: counts on master d4164586bc (2026-12-06); ratchet DOWN only: a file above its count, or a new file with any hit, fails. 'lines' is where the hits were when recorded (information, not enforced). The base branch owns this whole file (t_da464095): on a PR the base's copy is in force and this file may only lower a count; any other change fails unless the PR body carries a line 'owner-value-config-change: <reason>'. The 'noqa' row counts lines carrying the noqa marker. Every allow entry carries its reason. Step 4.1 (t_f692ef58) moved the 9 secret references, the import roots and the commit author into deploy/stack/site/ and lowered secret_ref and nightly_import.",
  "patterns": {
   "host_literal": [
    "(?<![\\w.])(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(?![\\w.])",
@@ -32,6 +32,7 @@
   ],
   "nightly_import": [
    "\\bGBRAIN_NIGHTLY_ROOTS:-(?!\\})",
+   "\\bGBRAIN_IMPORT_ROOTS:-(?!\\})",
    "[\\w.+-]+@users\\.noreply\\.github\\.com",
    "(?<![\\w.])git_(?:name|email)\\s*=",
    "user\\.(?:name|email)=[\\\"']?(?![$\\\"'])",
@@ -65,7 +66,6 @@
    "deploy/zerank/zerank-native.service": {"count": 2, "lines": [9]}
   },
   "secret_ref": {
-   "deploy/stack/env.schema.toml": {"count": 9, "lines": [162, 169, 177, 184, 191, 198, 207, 217, 226]},
    "deploy/stack/rerank/proxy.py": {"count": 1, "lines": [73]}
   },
   "relay": {
@@ -93,8 +93,6 @@
    "deploy/stack/rerank/proxy.py": {"count": 2, "lines": [4, 165]},
    "deploy/stack/server/Dockerfile": {"count": 1, "lines": [52]}
   },
-  "nightly_import": {
-   "deploy/stack/cron/jobs/nightly-sync.sh": {"count": 1, "lines": [24]}
-  }
+  "nightly_import": {}
  }
 }

@@ -118,10 +118,12 @@ def page_new(findings: list[tuple[str, str]], state: Path, extra: dict | None = 
     return [t for k, t in findings if k not in prev]
 
 
-# Paths that never run inside a stack container: the operator's host tools, the host profiles, docs and tests.
+# Paths that never run inside a stack container: the operator's host tools, the site (host profiles, owner values and
+# secret references, read by render only; deploy/stack/hosts/ is where the profiles lived before refactor 4.1: a diff
+# from an older pin lists those paths when git does not pair the move as renames), docs and tests.
 # A master that moved past the pin ONLY in these still runs the pinned code (the pin PR itself is such a commit: the
 # pin names its parent M, so master == P != M by construction, card t_bb0e9194).
-HOST_TOOLING = ("deploy/stack/hosts/", "deploy/stack/tests/", "deploy/stack/README.md", "deploy/stack/STANDBY.md",
+HOST_TOOLING = ("deploy/stack/site/", "deploy/stack/hosts/", "deploy/stack/tests/", "deploy/stack/README.md", "deploy/stack/STANDBY.md",
                 "deploy/stack/gbrainctl",
                 "deploy/stack/gbrain-stack-watch", "deploy/stack/gbrain-cutover", "deploy/stack/gbrain-rollback",
                 "deploy/stack/window_lib.py", "deploy/stack/rollback-launchd.sh")
@@ -182,7 +184,7 @@ def main(argv=None) -> int:
     ap.add_argument("--no-github", action="store_true")
     ap.add_argument("--check", action="store_true", help="every current finding, no episode state (cutover C14)")
     a = ap.parse_args(argv)
-    h = tomllib.loads((HERE / "hosts" / f"{a.host}.toml").read_text())
+    h = tomllib.loads((HERE / "site" / "hosts" / f"{a.host}.toml").read_text())
     proj, pin = h["compose_project"], h["revision"]
     found: list[tuple[str, str]] = []
 
@@ -237,7 +239,7 @@ def main(argv=None) -> int:
                     f"drift is NOT being checked (last error rc={rc}: {err})")
         elif master != pin and not host_tooling_only(pin, master):
             add(f"parity:{master}", f"pin {pin[:12]} != gbrain-source master {master[:12]}: land a "
-                f"hosts/{a.host}.toml pin PR, gbrainctl build, gbrainctl up")
+                f"site/hosts/{a.host}.toml pin PR, gbrainctl build, gbrainctl up")
     try:
         hj = get_json(f"http://127.0.0.1:{h['ports']['serve']}/health")
         if hj.get("engine") != "postgres" or hj.get("status") != "ok":

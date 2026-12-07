@@ -159,7 +159,7 @@ def sh(*cmd: str, timeout: float = 60, input: str | None = None) -> tuple[int, s
 
 
 def load_host(host: str | None, host_file: str | None, stack_dir: str | None) -> dict:
-    p = Path(host_file) if host_file else HERE / "hosts" / f"{host}.toml"
+    p = Path(host_file) if host_file else HERE / "site" / "hosts" / f"{host}.toml"
     h = tomllib.loads(p.read_text())
     h["_stack"] = Path(os.path.expanduser(stack_dir or h["stack_dir"]))
     h["_hostargs"] = (["--host-file", str(p)] if host_file else ["--host", str(host)]) + \
@@ -167,15 +167,18 @@ def load_host(host: str | None, host_file: str | None, stack_dir: str | None) ->
     return h
 
 
-def drill_clashes(h: dict) -> list[str]:
-    """A --drill profile's docker targets that a production profile (hosts/*.toml with compose_project "gbrain")
+def drill_check(h: dict) -> tuple[str, list[str]]:
+    """A --drill profile's docker targets that a production profile (site/hosts/*.toml with compose_project "gbrain")
     also names: pg container, data volume, published ports. C4/C5 act on pg_container outside compose, so the
-    project-name guard alone let a scratch profile stop the live database (Prism e8731ada0c50)."""
-    out = []
-    for p in sorted((HERE / "hosts").glob("*.toml")):
+    project-name guard alone let a scratch profile stop the live database (Prism e8731ada0c50). Three answers:
+    ("safe", []), ("collision", [what]), ("not-checked", [why]): zero production profiles found compared nothing,
+    which is never "safe" (Prism ec87f37cfd89)."""
+    out, checked = [], 0
+    for p in sorted((HERE / "site" / "hosts").glob("*.toml")):
         prod = tomllib.loads(p.read_text())
         if prod.get("compose_project") != "gbrain":
             continue
+        checked += 1
         for k in ("pg_container", "pg_volume"):
             if h.get(k) and h.get(k) == prod.get(k):
                 out.append(f"{k}={h[k]} is {p.name}'s")
@@ -183,7 +186,24 @@ def drill_clashes(h: dict) -> list[str]:
         for k, v in sorted((h.get("ports") or {}).items()):
             if v in prod_ports:
                 out.append(f"ports.{k}={v} is a {p.name} port")
-    return out
+    if out:
+        return "collision", out
+    if not checked:
+        return "not-checked", [f"no production profile (compose_project \"gbrain\") under {HERE / 'site' / 'hosts'}"]
+    return "safe", []
+
+
+def drill_refusal(h: dict, apply: bool) -> str | None:
+    """Why a --drill run must not start, or None. A collision refuses always; NOT CHECKED refuses an applied drill
+    and is printed on a dry run (which changes nothing)."""
+    verdict, why = drill_check(h)
+    if verdict == "collision":
+        return "drill profile names production targets: " + "; ".join(why)
+    if verdict == "not-checked":
+        if apply:
+            return "drill collision check NOT CHECKED, refusing --apply: " + "; ".join(why)
+        print("DRILL-CHECK=not-checked " + "; ".join(why) + " (dry run continues; --apply refuses)", file=sys.stderr)
+    return None
 
 
 def gbrainctl(h: dict, *args: str) -> list[str]:

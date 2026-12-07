@@ -164,8 +164,8 @@ def main(argv=None) -> int:
         ap.error("--drill is for a scratch host profile, not the production project")
     if h["compose_project"] != "gbrain" and not a.drill:
         ap.error(f"project {h['compose_project']!r} is not production: add --drill")
-    if a.drill and (clash := W.drill_clashes(h)):
-        ap.error("drill profile names production targets: " + "; ".join(clash))
+    if a.drill and (why := W.drill_refusal(h, a.apply)):
+        ap.error(why)
     # a host a standby swap touched: its data volume may hold a fenced old primary (or a replica); restarting it as
     # the hand-run container would bypass the standby guard (STANDBY.md "Promoted but not serving")
     if swapped := [f for f in ("ROLE", "FENCE") if (h["_stack"] / f).exists()]:

@@ -266,7 +266,7 @@ def test_r4_enqueue_argv_is_accepted_by_the_real_detached_run(tmp_path):
 @pytest.mark.parametrize("script", ["gbrain-cutover", "gbrain-rollback"])
 def test_scripts_refuse_wrong_mode_pairing(script, tmp_path):
     hf = tmp_path / "d.toml"
-    hf.write_text((STACK / "hosts" / "studio.toml").read_text().replace('compose_project = "gbrain"',
+    hf.write_text((STACK / "site" / "hosts" / "studio.toml").read_text().replace('compose_project = "gbrain"',
                                                                          'compose_project = "gbrain-drill"'))
     run = lambda *a: subprocess.run([sys.executable, str(STACK / script), *a], capture_output=True, text=True)  # noqa
     assert run("--host-file", str(hf)).returncode == 2                      # scratch project without --drill
@@ -278,12 +278,24 @@ def test_drill_refuses_a_profile_naming_production_targets(script, tmp_path):
     """Prism e8731ada0c50: a scratch project whose pg container / volume / ports are production's is refused before
     any step runs (C4/C5 act on pg_container outside compose)."""
     hf = tmp_path / "d.toml"
-    hf.write_text((STACK / "hosts" / "studio.toml").read_text().replace('compose_project = "gbrain"',
+    hf.write_text((STACK / "site" / "hosts" / "studio.toml").read_text().replace('compose_project = "gbrain"',
                                                                          'compose_project = "gbrain-drill"'))
     r = subprocess.run([sys.executable, str(STACK / script), "--host-file", str(hf), "--drill"],
                        capture_output=True, text=True)
     assert r.returncode == 2 and "pg_container=gbrain-pg" in r.stderr and "ports.serve=8199" in r.stderr, r.stderr
-    assert W.drill_clashes(W.load_host("studio-proof", None, "/tmp/nowhere")) == []
+    assert W.drill_check(W.load_host("studio-proof", None, "/tmp/nowhere")) == ("safe", [])
+
+
+def test_drill_check_has_three_answers(tmp_path, monkeypatch):
+    """Operator 12-06 19:46 (Prism ec87f37cfd89): safe, collision, NOT CHECKED. No site/hosts means zero production
+    profiles were compared: not-checked, never safe."""
+    h = W.load_host("studio-proof", None, "/tmp/nowhere")
+    clash = {**h, "pg_container": W.load_host("studio", None, "/tmp/nowhere")["pg_container"]}
+    assert W.drill_check(clash)[0] == "collision"
+    monkeypatch.setattr(W, "HERE", tmp_path)                       # a checkout with no site/hosts
+    verdict, why = W.drill_check(h)
+    assert verdict == "not-checked" and "no production profile" in why[0], why
+    assert "NOT CHECKED" in W.drill_refusal(h, True) and W.drill_refusal(h, False) is None
 
 
 def test_c14_runs_the_watch_once_in_check_mode(monkeypatch, capsys):

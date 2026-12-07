@@ -49,16 +49,17 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def fake_values(schema: dict) -> dict[str, str]:
-    """One fixed value per 1p reference. A reference read with `field` gets a note body with one FIELD=<value> line
-    per field the schema reads from it (base64 when the file is base64-encoded)."""
+def fake_values(schema: dict, refs: dict[str, str]) -> dict[str, str]:
+    """One fixed value per 1p reference (`refs`: site/secrets.toml [refs], the schema's `secret` -> reference). A
+    reference read with `field` gets a note body with one FIELD=<value> line per field the schema reads from it
+    (base64 when the file is base64-encoded)."""
     import base64
     notes: dict[str, list[str]] = {}
     values: dict[str, str] = {}
     for f in schema.get("file", []):
         if f.get("source") != "1p":
             continue
-        ref = f["ref"]
+        ref = refs[f["secret"]]
         tag = sha(ref.encode())[:16]
         if f.get("field"):
             raw = f"fake-{f['field']}-{tag}\n".encode()
@@ -75,7 +76,8 @@ def render(host: str, work: Path) -> dict:
     """Render `host` into work/stack with the fake reader; return its digest record."""
     schema = tomllib.loads((STACK / "env.schema.toml").read_text())
     values_file, log_file, reader = work / "values.json", work / "reader.log", work / "fake-reader"
-    values_file.write_text(json.dumps(fake_values(schema)))
+    refs = tomllib.loads((STACK / "site" / "secrets.toml").read_text())["refs"]
+    values_file.write_text(json.dumps(fake_values(schema, refs)))
     log_file.write_text("")
     reader.write_text(FAKE_READER.format(python=sys.executable, values=str(values_file), log=str(log_file)))
     reader.chmod(0o755)

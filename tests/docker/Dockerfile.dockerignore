@@ -10,3 +10,4 @@ dist
 .claude
 **/*.log
 tmp
+deploy/stack/site

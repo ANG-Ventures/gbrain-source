@@ -5,6 +5,7 @@ test
 tests
 evals
 deploy/stack/hosts
+deploy/stack/site
 deploy/stack/.env
 deploy/stack/secrets
 **/__pycache__

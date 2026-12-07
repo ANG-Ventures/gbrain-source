@@ -23,8 +23,11 @@ Files (mem0-selfhost-deploy's shapes, read its `bin/mem0ctl`, `hosts/*.toml`, `s
 * All three images run as one non-root user, `hosts/<h>.toml` `stack_uid:stack_gid` (Studio 502:20: the owner of
   `~/gbrain/brain` and the user who renders the 0600 secrets), baked in by `gbrainctl build`. Nothing in the stack
   starts as root except the upstream postgres image. The cron's `<gbrain_home>/.gbrain` is a tmpfs owned by that uid.
-* `env.schema.toml` every `.env` key and every secret FILE, with its 1Password ref. `hosts/<name>.toml` the only
-  place a host IP, port or path lives. `stack/.env` and `secrets/*` are build outputs (0600, gitignored).
+* `env.schema.toml` every `.env` key and every secret FILE, with the name of its secret. `site/` this install's
+  values, always the checkout's own (no flag or env variable picks another): `site/hosts/<name>.toml` the only place
+  a host IP, port or path lives; `site/site.toml` the values every host shares (nightly commit author, import roots);
+  `site/secrets.toml` where each named secret lives in the secret store. `stack/.env` and `secrets/*` are build
+  outputs (0600, gitignored).
 * `docker-compose.yaml` + `docker-compose.studio.yaml` (arm64, limits = the live container's) +
   `docker-compose.proof.yaml` (the side-by-side proof only).
 * `server/`, `rerank/`, `cron/` the three images. `cron/jobs/*.sh` are container ports of the hermes-home scripts
@@ -263,7 +266,7 @@ hermes-home (one PR, merged before the window; every row edit is a pause or a ne
 gbrain-ops skill (prose route, hermes-skills PR):
 
 * "GitHub landing lane": replace "`git merge --ff-only gh/master` in `~/gbrain/app` -> `launchctl kickstart -k
-  gui/$(id -u)/ai.gbrain.serve`" with "pin PR (`deploy/stack/hosts/studio.toml` revision + image tags) ->
+  gui/$(id -u)/ai.gbrain.serve`" with "pin PR (`deploy/stack/site/hosts/studio.toml` revision + image tags) ->
   `gbrainctl build --host studio` -> `gbrainctl up --host studio --allow-prod` -> `gbrainctl status`"; the
   `gbrain-deploy-parity` paragraph becomes the `gbrain-stack-watch` paragraph.
 * "Layout & invariants": the serve runs from the `gbrain-server` image, not `~/gbrain/app`; `~/gbrain/app` stays

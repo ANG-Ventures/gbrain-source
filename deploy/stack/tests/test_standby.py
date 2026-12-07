@@ -655,3 +655,37 @@ def test_repin_brings_the_rerank_pair_to_the_pin_and_never_the_link(tmp_path, mo
     # a failed rerank up fails the repin (the operator reads REPIN=fail, not a silent drift)
     monkeypatch.setattr(SB, "compose", lambda hh, st, args, **k: CP(args, 1 if "rerank-proxy" in args else 0, "", "x"))
     assert SB.cmd_repin(h, {"lag_page_s": 60}, tmp_path, True) == 1
+
+
+# ---- refactor 4.1 round 1 (Prism afd9220b369e): a stale render on either host is refused before the fence ----------
+@pytest.mark.parametrize("bad", ["studio", "nas-fleet"])
+def test_preflight_refuses_when_either_host_cannot_load_compose_and_stops_nothing(tmp_path, bad):
+    def cfg(name):
+        def answer(_args):
+            if name == bad:
+                raise SW.StepFail(f"{name} _config: compose config: required variable GBRAIN_PG_PORT is missing")
+            return {}
+        return answer
+    target = _FakeSide("nas-fleet", {"_config": cfg("nas-fleet"), "_doctor": {
+        "eligible": True, "fresh": True, "primary_reachable": True, "last": "x", "reason": ""}})
+    target.host = {"name": "nas-fleet", "_file": "nas-fleet.toml", "link": {"keys_file": "k"}}
+    old = _FakeSide("studio", {"_config": cfg("studio"), "_status": {"pg": {"in_recovery": False}}})
+    old.host = {"name": "studio", "_file": "studio.toml", "standby": {"primary": "nas-fleet"}}
+    with pytest.raises(SW.Refused, match=f"{bad} _config: compose config"):
+        SW.Swap(SID, {"steps": {}}, target, old, old, tmp_path).s_preflight()
+    calls = [c[0] for c in target.calls + old.calls]
+    assert not any(v in calls for v in ("_fence", "_unfence", "_promote", "_start")), calls
+    assert "_config" in [c[0] for c in (old if bad == "studio" else target).calls]
+
+
+def test_preflight_checks_each_host_as_the_role_the_swap_gives_it(tmp_path):
+    # round 4 (independent read t_919f2531): the target is validated as the primary it becomes, the old primary as
+    # the standby it becomes (each side also checks its role now, the one an undo restores: v_config)
+    ok = {"eligible": True, "fresh": True, "primary_reachable": True, "last": "x", "reason": ""}
+    target = _FakeSide("nas-fleet", {"_config": {}, "_doctor": ok})
+    target.host = {"name": "nas-fleet", "_file": "nas-fleet.toml", "link": {"keys_file": "k"}}
+    old = _FakeSide("studio", {"_config": {}, "_status": {"pg": {"in_recovery": False}}})
+    old.host = {"name": "studio", "_file": "studio.toml", "standby": {"primary": "nas-fleet"}}
+    SW.Swap(SID, {"steps": {}}, target, old, old, tmp_path).s_preflight()
+    assert [c for c in target.calls if c[0] == "_config"] == [("_config", ("--become", "primary"))]
+    assert [c for c in old.calls if c[0] == "_config"] == [("_config", ("--become", "standby"))]
