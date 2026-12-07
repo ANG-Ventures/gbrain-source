@@ -72,9 +72,16 @@ if not r and o.get("status") == "skipped":
         print(f"gbrain upkeep: skipped ({o.get('code')}) and could not read the upkeep record: {e}")
         print("EFFECT " + json.dumps({"status": "skipped", "code": o.get("code"), "unchecked": True}))
         sys.exit(1)
-    if s.get("last_run"):
-        r = {"at": s["last_run"], "runner": s.get("runner"), "steps": s.get("steps") or [],
-             "next_due_at": s.get("next_due_at")}
+    if not s.get("last_run"):
+        # last_run null = never ran, or a record the CLI could not read: a skip proves nothing either way (Prism
+        # 38f15d925ee1, round 3), so it fails as unchecked rather than writing an ok receipt.
+        print(o.get("message", ""))
+        print(f"gbrain upkeep: skipped ({o.get('code')}) and maintain --status has no last_run (state={s.get('state')})")
+        print("EFFECT " + json.dumps({"status": "skipped", "code": o.get("code"), "unchecked": True,
+                                      "state": s.get("state")}))
+        sys.exit(1)
+    r = {"at": s["last_run"], "runner": s.get("runner"), "steps": s.get("steps") or [],
+         "next_due_at": s.get("next_due_at")}
 steps = r.get("steps") or []
 eff = {"status": o.get("status"), "code": o.get("code"), "last_run_at": r.get("at"), "runner": r.get("runner"),
        "record_status": r.get("status"), "round_open": (r.get("cursor") is not None) if "cursor" in r else None,

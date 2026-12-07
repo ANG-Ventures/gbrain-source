@@ -1466,5 +1466,8 @@ def test_upkeep_skips_are_graded_on_the_persisted_record(tmp_path):
         assert blind.returncode == 1 and _effect(blind.stdout)["unchecked"] is True, blind.stdout
         err, _ = _upkeep(tmp_path / code / "e", skip, status={"error": "postgres_tls_required", "code": "x"})
         assert err.returncode == 1 and _effect(err.stdout)["unchecked"] is True, err.stdout
+        none = {"state": "overdue", "message": "m", "last_run": None, "steps": []}       # Prism round 3
+        nul, _ = _upkeep(tmp_path / code / "f", skip, status=none)
+        assert nul.returncode == 1 and _effect(nul.stdout)["unchecked"] is True, nul.stdout
     stale, _ = _upkeep(tmp_path / "sync", None, hold_sync=True, status=_upkeep_status(_rec(age_h=43)))
     assert stale.returncode == 1 and "upkeep is not running" in stale.stdout, stale.stdout
