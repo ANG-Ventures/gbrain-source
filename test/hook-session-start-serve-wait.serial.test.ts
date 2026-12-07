@@ -153,7 +153,10 @@ describe('SessionStart waits for the serve a setup-wired Claude Code is starting
     expect(out).toContain(FACT);
     expect(ms).toBeGreaterThanOrEqual(SERVE_DELAY_MS);
     expect(ms).toBeLessThan(SESSION_START_SERVE_WAIT_DEADLINE_MS + 500);
-    expect((await lastSessionStartHeartbeat())?.outcome).toBe('ok');
+    // The wait succeeded: ok. The one degraded reason allowed is server_budget, the serve's own wall-clock backstop
+    // on building the pack (still delivered above), which a loaded runner can trip and this test does not exercise.
+    const hb = await lastSessionStartHeartbeat();
+    expect(hb?.outcome === 'ok' ? 'ok' : `${hb?.outcome}:${hb?.reason}`).toBeOneOf(['ok', 'degraded:server_budget']);
   }, 20_000);
 
   test('resume is a fresh harness process too: it waits', async () => {
