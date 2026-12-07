@@ -48,6 +48,23 @@ beforeAll(async () => {
   await engine.connect({});
   await engine.initSchema();
   await engine.insertFact({ fact: FACT, entity_slug: null, source: 'user told me, test', visibility: 'world', embedding: null } as never, { source_id: 'default' });
+  // One session-start pack before any test, so the first test's pack does not also pay the handler's one-time module
+  // loads (unloaded 330-390 ms -> 105-125 ms). The serve here shares this process, so under load that cold pack ran past
+  // the hook's 1000 ms request timeout and every retry queued behind it until the wait deadline: an empty SessionStart.
+  // Its own GBRAIN_HOME and session id, no first-session lane: nothing it writes is read by a test.
+  const home = process.env.GBRAIN_HOME;
+  process.env.GBRAIN_HOME = mkdtempSync(join(tmpdir(), 'gb-ssw-warm-'));
+  try {
+    await makeContextPackIpcHandler(engine, 'default')({
+      kind: 'context_pack', protocol: 2, secret: '', sessionId: 'warm-up', trigger: 'session-start:startup',
+      sections: ['first_session', 'nightly_learning', 'standing_rules'], harness: 'claude-code',
+    });
+  } finally {
+    rmSync(process.env.GBRAIN_HOME, { recursive: true, force: true });
+    if (home === undefined) delete process.env.GBRAIN_HOME;
+    else process.env.GBRAIN_HOME = home;
+    __resetHotMemoryCacheForTests();
+  }
 }, 120_000);
 
 afterAll(async () => {
