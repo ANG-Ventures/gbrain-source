@@ -19,7 +19,8 @@ The checks that need the docker socket or the host's GitHub credentials, i.e. wh
      to /bin/true in the stack): fallback-or-failed requests >= FALLBACK_MIN and >= FALLBACK_PCT % of all requests,
      and any DeepInfra 401/402 (key rejected / out of funds)
   6. rerank-tunnel runs when the host profile has rerank_tunnel = true
-  7. each cron job's latest result line in <receipts_dir>/<job>.json is ok and not older than its period + grace
+  7. each cron job's latest result line in <receipts_dir>/<job>.json is ok, and not older than its period + grace
+     whatever its result (a job that stops writing receipts pages even when its last one failed)
      (only once the stack is armed: <receipts_dir>/ARMED-AT exists, written by the cutover). A job whose ticks are
      skipped because /state/ARMED is missing (<job>.skipped.json) pages "disarmed since" past DISARMED_BOUND_S instead,
      but only while /state/ARMED is missing NOW (read in the cron container). The receipt outlives a re-arm until the
@@ -301,14 +302,14 @@ def main(argv=None) -> int:
                 # a job may list its faults in its EFFECT (upkeep: `faults`, each key constant for the life of one
                 # fault): one finding per key, so the hourly re-reads of one fault page once and a second fault that
                 # comes and goes beside it pages on its own; else each failed run is its own episode
-                keys = (r.get("effect") or {}).get("faults") or [r.get("ended")]
-                for ep in keys:
+                # A receipt that names its faults pages the key alone (codes, phase names, counts), never its tail.
+                faults = (r.get("effect") or {}).get("faults")
+                for ep in faults or [r.get("ended")]:
                     add(f"cron-fail:{job}:{ep}",
                         f"cron job {job} {r.get('result')} rc={r.get('rc')} at {r.get('ended')}"
-                        + (f" [{ep}]" if ep != r.get("ended") else "") + ": "
-                        + " | ".join((r.get("tail") or [])[-3:])[:400])
-            elif time.time() - p.stat().st_mtime > grace:
-                add(f"cron-stale:{job}", f"cron job {job}: last ok result is older than {grace // 3600} h")
+                        + (f" [{ep}]" if faults else ": " + " | ".join((r.get("tail") or [])[-3:])[:400]))
+            if time.time() - p.stat().st_mtime > grace:   # no receipt since: ages out any last one, failed or ok
+                add(f"cron-stale:{job}", f"cron job {job}: last result ({r.get('result')}) is older than {grace // 3600} h")
     # notes are not pages: the scheduler delivers only stdout and DROPS stderr on exit 0 (hermes-agent
     # cron/scheduler_script.py `_run_job_script`: `return True, stdout`), so each new note goes to stderr for a hand
     # run and is appended to <receipts_dir>/NOTES_FILE, once per episode like a finding

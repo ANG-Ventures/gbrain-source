@@ -13,3 +13,7 @@ nightly_roots = "vault,x-bookmarks,personal,entities,topics,media/by-channel,med
 # upkeep's daily dollar budget for embedding (jobs/upkeep.sh sets gbrain's maintenance.embed_daily_usd to it before every
 # round; GBRAIN_UPKEEP_EMBED_DAILY_USD). 0 = upkeep makes no metered call; the nightly import's embedding is separate
 upkeep_embed_daily_usd = "0"
+
+# the conversation archive's switch as upkeep holds it (jobs/upkeep.sh sets gbrain's transcripts.archive.enabled to
+# false before every round; GBRAIN_UPKEEP_TRANSCRIPTS_ARCHIVE). Must be off: any other value makes upkeep refuse
+upkeep_transcripts_archive = "off"

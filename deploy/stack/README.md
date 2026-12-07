@@ -94,10 +94,28 @@ soft deletes and page rewrites are real):
 | per source | recompute_emotional_weight | the derived emotional_weight column on pages |
 | per source | consolidate | consolidated takes, facts and pages |
 | per source | schema-suggest | suggestion rows |
-| global | transcript_archive | conversation pages, while the archive is on (no session store is mounted in cron) |
+| global | transcript_archive | NOT run: the job holds `transcripts.archive.enabled` at false (below) |
 | global | embed | the one metered step: embedding calls, under maintenance.embed_daily_usd per UTC day |
 
 Held on a keyed brain: fence_repair, content_repair. Never: the page purge, a chat-model or paid phase.
+
+Limit: on a MANAGED brain a consolidation can queue embedding effects that the upkeep cap does not see
+(src/core/maintenance/prepared-maintenance.ts:844-851). Our brain is unmanaged, so this does not apply here; a managed
+install must not read the cap as covering that spend.
+
+The conversation archive is not upkeep on our install: on a personal single-user brain it would create a
+`conversations` source that unqualified searches read, write five `transcripts.archive.*` config rows, and an empty
+backfill marks history done for good. `maintain` has no flag that leaves one item out, so the job holds the archive's
+own switch off: before a round it sets `transcripts.archive.enabled` to `false` (site value
+`upkeep_transcripts_archive`, `GBRAIN_UPKEEP_TRANSCRIPTS_ARCHIVE`, which must be `off`; any other value is refused as
+`archive_site_value_not_off`) and refuses `archive_not_off` / `archive_unchecked` when it does not read off. That switch
+is the brain's: it also keeps the serve's idle upkeep from running the archive.
+
+Config rows a round from this job writes, measured on a scratch stack (round 6): `maintenance.embed_daily_usd` and
+`transcripts.archive.enabled` (the job, only when they differ), `maintenance.last_run` (the round's record, also on a
+skip as `last_skip`). With the cap above 0 the embed step also writes `maintenance.embed_spend` and
+`embed.content_drift_sweep.*`. A control round with the switch unset wrote the four `transcripts.archive.*` rows and the
+`conversations` source; the job's rounds wrote neither.
 
 Before a round the job refuses by name (exit 1, nothing runs) when a live source has a `local_path` (the round would
 sync that checkout on its own slug scheme; on a scratch stack that added 16 duplicate pages beside the nightly
@@ -113,11 +131,18 @@ The job is green only when a round CLOSED within 30 h (the record's `at` when it
 job's own stamp `$STATE/upkeep-closed-at`) and nothing is failing: no failed step, no step in back-off or at three
 consecutive failures, no round open longer than 30 h, `maintain --status` readable and not failing, overdue or off.
 Each fault carries a key that stays the same for the life of the fault (`stale:<last closed>`, `open:<round start>`,
-`failed:<step/scope/code,...>`, `backoff:<step/scope,...>`, `unchecked:<why>`, `refused:<code>`, `off:...`), the EFFECT
-`faults` lists them, and gbrain-stack-watch opens one finding per key: one page per fault, however the others come and
-go beside it. A failure gbrainjob writes itself carries a key too (`killed:timeout_5100s`, `unreachable:job_lock`,
+`failed:<step/scope/code>` and `backoff:<step/scope>` one per step, `unchecked:<why>`, `refused:<code>`, `off:...`), the
+EFFECT `faults` lists them, and gbrain-stack-watch opens one finding per key: one page per fault, however the others
+come and go beside it (a step that stays failed pages once while other steps fail and recover). A fault-keyed page
+carries the key alone, never the receipt tail; the job prints codes, phase names and counts, no exception message and
+no setting value except the cap's dollar figure in EFFECT, and its stderr goes to `$STATE/upkeep.log`. The watch also
+pages when the last receipt, failed or ok, is older than 30 h. A failure gbrainjob writes itself carries a key too (`killed:timeout_5100s`, `unreachable:job_lock`,
 `unreachable:brain-write`, `lock_error:...`, `no_effect:rc<n>`; JOBS `fault_keys`, upkeep only: a daily job's failed
-run still pages every run).
+run still pages every run). A backstop kill is a failure whatever the child exits with after it.
+
+Every call outside the round has its own timeout (SQL 60 s, `config set` 60 s, `maintain --status` 120 s): preflight
+is at most 540 s and grading at most 180 s inside the 600 s reserve, so with gbrainjob's 5100 s the script always ends
+its own run and grades (a tick that starts with less than preflight + reserve left grades without a round).
 
 Each tick gives `maintain` the time gbrainjob left it minus 600 s, then a TERM. Such a tick ends `out_of_time` and is
 graded like any other (green while the last closed round is under 30 h old); gbrainjob's kill at 5100 s is only the
@@ -133,13 +158,15 @@ recorded; no `maintenance.embed_daily_usd` key. So:
 * The first tick WRITES `maintenance.embed_daily_usd` = the site value (0). That key is the brain's, not the job's: it
   also caps the serve's own idle upkeep (which does not run here today). Undo:
   `docker exec -u 502:20 gbrain-cron-1 gbrain config unset maintenance.embed_daily_usd` (back to upstream's $1/day).
+* The first tick also WRITES `transcripts.archive.enabled` = false (production has no such row, so the archive would
+  resolve on there). Undo: `docker exec -u 502:20 gbrain-cron-1 gbrain config unset transcripts.archive.enabled`.
 * The first ticks are red until a round closes: `stale:none` (no closed round seen yet) and `open:2026-12-05T09:55:12.408Z`
   (the open round is older than 30 h), one page each, not one per tick.
 * Rehearsal on a copy of this brain (card t_83265297, 2026-12-07: the nas-fleet standby copied into a scratch Postgres,
   embed cap 0, a counting stand-in for OpenAI and Anthropic). Resuming the 12-05 round: 112 s, round closed; 149 pages
   changed, only their `emotional_weight` (recompute_emotional_weight); no body, content_hash, slug or deleted_at
   changed, none added or removed; 53,090 page_facts_reconcile rows written, a `conversations` source row
-  (transcript_archive), no takes, no facts. A full fresh round: 111 s, no page changed, bookkeeping_gc deleted 0 rows.
+  (transcript_archive; the job no longer runs that item, see above), no takes, no facts. A full fresh round: 111 s, no page changed, bookkeeping_gc deleted 0 rows.
   0 embedding or chat calls in all of it.
 * Order: deploy just after the top of an hour (so no tick starts during the deploy), then run one round by hand under
   the lock and read it:

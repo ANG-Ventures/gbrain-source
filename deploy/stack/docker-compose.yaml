@@ -142,6 +142,8 @@ services:
       GBRAIN_IMPORT_ROOTS: "${GBRAIN_IMPORT_ROOTS:-}"
       # upkeep's embedding budget (site value); a .env rendered before this key gets 0: no metered call
       GBRAIN_UPKEEP_EMBED_DAILY_USD: "${GBRAIN_UPKEEP_EMBED_DAILY_USD:-0}"
+      # the archive switch as upkeep holds it (site value); a .env rendered before this key gets off
+      GBRAIN_UPKEEP_TRANSCRIPTS_ARCHIVE: "${GBRAIN_UPKEEP_TRANSCRIPTS_ARCHIVE:-off}"
       GBRAIN_BACKUP_STAMP_DIR: /backup-stamps
     secrets:
       - openai-key

@@ -1347,12 +1347,17 @@ a = sys.argv[1:]
 capf = d / "cap"
 cap = float(capf.read_text()) if capf.exists() else cfg.get("cap", 1)
 if a[:2] == ["maintain", "--status"]:
+    if cfg.get("status_sleep"):                # a hung status call
+        import time; time.sleep(cfg["status_sleep"])
     s = cfg.get("status")
     if s is None:
         print("not json"); sys.exit(0)
     print(json.dumps({**s, "embed_daily_cap_usd": cap if cfg.get("keyed") else None})); sys.exit(0)
 if a[:2] == ["config", "set"]:
-    if cfg.get("set_sticks", True):
+    if a[2] == "transcripts.archive.enabled":
+        if cfg.get("archive_sticks", True):
+            (d / "archive").write_text(a[3])
+    elif cfg.get("set_sticks", True):
         capf.write_text(a[3])
     sys.exit(0)
 if a[:2] == ["maintain", "--unattended"]:
@@ -1376,7 +1381,11 @@ if "-c" in sys.argv:
     if cfg.get("psql_rc"):
         sys.exit(cfg["psql_rc"])
     if "from sources" in sys.argv[-1]:
-        print(cfg.get("local_ids", "")); sys.exit(0)
+        print(len([i for i in cfg.get("local_ids", "").split(",") if i])); sys.exit(0)
+    if "transcripts.archive.enabled" in sys.argv[-1]:
+        if cfg.get("archive_psql_rc"):
+            sys.exit(cfg["archive_psql_rc"])
+        print((d / "archive").read_text() if (d / "archive").exists() else cfg.get("archive", "false")); sys.exit(0)
     if cfg.get("persisted") is not None:
         print(json.dumps(cfg["persisted"]))
     sys.exit(0)
@@ -1406,7 +1415,8 @@ _SAME = object()
 
 
 def _upkeep(tmp_path, outcome=None, gbrain_rc=0, status="ok", persisted=_SAME, busy=None, keyed=False, cap=0,
-            set_sticks=True, psql_rc=0, embed_usd=None, stale_h=None, closed_h=None, local_ids=""):
+            set_sticks=True, psql_rc=0, embed_usd=None, stale_h=None, closed_h=None, local_ids="", archive="false",
+            archive_sticks=True, archive_psql_rc=0, site_archive=None):
     """Run jobs/upkeep.sh against a fake gbrain + psql. status="ok" = a clean `maintain --status` for the record the
     run leaves (the outcome's, else `persisted`); None = unreadable; a dict = that status. `persisted` (the row psql
     reads) defaults to the outcome's record; closed_h seeds the job's own last-closed stamp that many hours ago."""
@@ -1421,10 +1431,14 @@ def _upkeep(tmp_path, outcome=None, gbrain_rc=0, status="ok", persisted=_SAME, b
         status = _upkeep_status(rec) if rec else {"state": "never", "last_run": None, "steps": []}
     b = _fake_bin(tmp_path / "bin", {"outcome": outcome, "rc": gbrain_rc, "status": status, "persisted": persisted,
                                      "keyed": keyed, "cap": cap, "set_sticks": set_sticks, "psql_rc": psql_rc,
-                                     "local_ids": local_ids})
+                                     "local_ids": local_ids, "archive": archive, "archive_sticks": archive_sticks,
+                                     "archive_psql_rc": archive_psql_rc})
     env = {**os.environ, "GBRAIN_STATE_DIR": str(st), "GBRAIN_BIN": str(b / "gbrain"), "GBRAIN_PSQL": str(b / "psql")}
-    for k in ("GBRAINJOB_BRAIN_LOCK_BUSY", "GBRAIN_UPKEEP_EMBED_DAILY_USD", "GBRAIN_UPKEEP_STALE_H"):
+    for k in ("GBRAINJOB_BRAIN_LOCK_BUSY", "GBRAIN_UPKEEP_EMBED_DAILY_USD", "GBRAIN_UPKEEP_STALE_H",
+              "GBRAIN_UPKEEP_TRANSCRIPTS_ARCHIVE", "GBRAINJOB_DEADLINE"):
         env.pop(k, None)
+    if site_archive is not None:
+        env["GBRAIN_UPKEEP_TRANSCRIPTS_ARCHIVE"] = site_archive
     if busy:
         env["GBRAINJOB_BRAIN_LOCK_BUSY"] = busy
     if embed_usd is not None:
@@ -1476,7 +1490,8 @@ def test_upkeep_runs_maintain_unattended_as_runner_cron(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert [c for c in calls if not c.startswith("psql")] == ["maintain --status --json", UNATTENDED,
                                                               "maintain --status --json"]
-    assert calls[0].startswith("psql select string_agg(id")                    # the sources check comes first
+    assert calls[0].startswith("psql select count(*) from sources")           # the sources check comes first
+    assert "transcripts.archive.enabled" in calls[1]                            # then the archive switch
     eff = _effect(r.stdout)
     assert (eff["status"], eff["runner"], eff["steps"], eff["steps_failed"], eff["round_open"]) == ("ran", "cron", 2, 0, False)
     assert eff["closed_at"] == rec["at"] and "faults" not in eff
@@ -1586,7 +1601,7 @@ def test_upkeep_sets_the_embed_cap_to_the_site_value_before_it_runs(tmp_path):
     rec = _rec()
     r, calls = _upkeep(tmp_path / "a", _ran(rec), keyed=True, cap=1)
     assert r.returncode == 0 and _effect(r.stdout)["embed_cap_usd"] == 0, r.stdout
-    assert calls[1:5] == ["maintain --status --json", "config set maintenance.embed_daily_usd 0",
+    assert calls[2:6] == ["maintain --status --json", "config set maintenance.embed_daily_usd 0",
                           "maintain --status --json", UNATTENDED], calls
     r, calls = _upkeep(tmp_path / "b", _ran(rec), keyed=True, cap=1, set_sticks=False)
     assert r.returncode == 1 and _ep(r.stdout) == "refused:embed_cap_not_set", r.stdout
@@ -1604,7 +1619,7 @@ def test_upkeep_refuses_when_a_source_has_a_local_path(tmp_path):
     duplicate pages beside the nightly import's); upkeep refuses by name and runs nothing."""
     r, calls = _upkeep(tmp_path / "a", _ran(_rec()), local_ids="default")
     assert r.returncode == 1 and _ep(r.stdout) == "refused:source_has_local_path", r.stdout
-    assert "source(s) default have a local_path" in r.stdout and UNATTENDED not in calls
+    assert UNATTENDED not in calls and "default" not in r.stdout                # the source id is not echoed
     r, calls = _upkeep(tmp_path / "b", _ran(_rec()), psql_rc=2)
     assert r.returncode == 1 and "refused:sources_unchecked" in _ep(r.stdout) and UNATTENDED not in calls
 
@@ -1758,8 +1773,10 @@ def _job_env_real_upkeep(tmp_path, cfg):
     (tmp_path / "run.py").write_text(RUN_GBRAINJOB)
     env = {**os.environ, "GBRAIN_STATE_DIR": str(tmp_path / "state"), "GBRAIN_JOBS_DIR": str(STACK / "cron" / "jobs"),
            "PATH": f"{b}:{os.environ['PATH']}", "GBRAIN_BIN": str(b / "gbrain"), "GBRAIN_PSQL": str(b / "psql"),
-           "GBRAIN_UPKEEP_GRADE_S": "4", "GBRAIN_UPKEEP_MIN_S": "1"}
-    for k in ("GBRAIN_RECEIPTS_DIR", "GBRAINJOB_BRAIN_LOCK_BUSY", "GBRAIN_UPKEEP_EMBED_DAILY_USD", "GBRAIN_UPKEEP_STALE_H"):
+           "GBRAIN_UPKEEP_GRADE_S": "4", "GBRAIN_UPKEEP_MIN_S": "1", "GBRAIN_UPKEEP_SQL_TIMEOUT_S": "1",
+           "GBRAIN_UPKEEP_SET_TIMEOUT_S": "1", "GBRAIN_UPKEEP_STATUS_TIMEOUT_S": "2"}       # preflight <= 10 s
+    for k in ("GBRAIN_RECEIPTS_DIR", "GBRAINJOB_BRAIN_LOCK_BUSY", "GBRAIN_UPKEEP_EMBED_DAILY_USD", "GBRAIN_UPKEEP_STALE_H",
+              "GBRAIN_UPKEEP_TRANSCRIPTS_ARCHIVE"):
         env.pop(k, None)
     return env
 
@@ -1778,11 +1795,11 @@ def test_upkeep_that_outlasts_its_budget_ends_itself_and_grades(tmp_path):
         st = _upkeep_status(persisted)
         env = _job_env_real_upkeep(t, {"outcome": _ran(_rec()), "sleep": 60, "status": st, "persisted": persisted})
         t0 = time.monotonic()
-        p, rec = _run_job(t, env, "upkeep", timeout=12)
+        p, rec = _run_job(t, env, "upkeep", timeout=20)
         took = time.monotonic() - t0
         assert rec["rc"] == want and rec["effect"]["status"] == "out_of_time", (p.stdout, rec)
         assert rec["effect"]["code"] == "budget_exhausted" and "killed" not in " ".join(rec["tail"]), rec
-        assert took < 12 and rec["secs"] < 12, (took, rec)              # ended itself, inside the job timeout
+        assert took < 20 and rec["secs"] < 20, (took, rec)              # ended itself, inside the job timeout
         if want:
             assert rec["effect"]["faults"] == [f"stale:{persisted['at']}"], rec
         else:
@@ -1838,3 +1855,121 @@ def test_watch_pages_once_per_fault_key_not_per_combination(watch, capsys, tmp_p
         out += _run_watch(mod, capsys)[1]
     assert out.count("[stale:") == 1 and out.count("[unchecked:") == 2, out
     assert out.count("cron job upkeep fail") == 3, out
+
+
+# ---- t_83265297 round 6 (independent read t_69a23107): archive out of upkeep, one page per fault, bounded preflight,
+# no free text printed ----
+def test_upkeep_holds_the_archive_switch_off_before_any_round(tmp_path):
+    """P2: the conversation archive never runs from upkeep. maintain has no flag that leaves an item out, so the job sets
+    the archive's own switch (transcripts.archive.enabled) to false first and refuses by name when it will not read off."""
+    rec = _rec()
+    r, calls = _upkeep(tmp_path / "unset", _ran(rec), archive="")              # unset: resolves on for a personal brain
+    assert r.returncode == 0, r.stdout
+    assert "config set transcripts.archive.enabled false" in calls
+    assert calls.index("config set transcripts.archive.enabled false") < calls.index(UNATTENDED)
+    r, calls = _upkeep(tmp_path / "off", _ran(rec), archive="off")             # already off: nothing written
+    assert r.returncode == 0 and not any("transcripts.archive" in c for c in calls if c.startswith("config")), calls
+    for sub, kw, key in (("on_sticky", {"archive": "true", "archive_sticks": False}, "refused:archive_not_off"),
+                         ("unreadable", {"archive_psql_rc": 2}, "refused:archive_unchecked"),
+                         ("site_on", {"site_archive": "on"}, "refused:archive_site_value_not_off")):
+        r, calls = _upkeep(tmp_path / sub, _ran(rec), **kw)
+        assert r.returncode == 1 and key in _effect(r.stdout)["faults"], (sub, r.stdout)
+        assert UNATTENDED not in calls, (sub, calls)
+
+
+def test_a_step_that_stays_failed_pages_once_whatever_other_steps_do(watch, capsys, tmp_path):
+    """P4 (the reader's A, A+B, A): one key per failing step; A pages once, B once, A alone again is no page."""
+    mod, _, rd = watch
+    rd.mkdir()
+    (rd / "ARMED-AT").write_text("")
+    for job in mod.PERIOD_GRACE_S:
+        (rd / f"{job}.json").write_text(json.dumps({"result": "ok"}))
+    pages = []
+    for h, names in enumerate((["extract"], ["extract", "lint"], ["extract"])):
+        rec = {**_rec(steps=[{"name": n, "scope": "default", "status": "fail", "code": "x"} for n in names]),
+               "status": "failed"}
+        r, _ = _upkeep(tmp_path / f"t{h}", _ran(rec, 1), gbrain_rc=1, closed_h=1)
+        assert _effect(r.stdout)["faults"] == [f"failed:{n}/default/x" for n in sorted(names)], r.stdout
+        _receipt(rd, f"2026-12-07T{h:02d}:00:05", r)
+        pages.append(_run_watch(mod, capsys)[1])
+    assert "[failed:extract/default/x]" in pages[0] and "[failed:lint/default/x]" in pages[1], pages
+    assert "extract" not in pages[1] and pages[2] == "", pages
+
+
+def test_a_backstop_kill_is_a_failure_whatever_the_child_exits_with(tmp_path):
+    """P4: the wrapper's alarm fired; a child that traps the TERM and exits 0 still writes a failed receipt."""
+    env = _job_env(tmp_path)
+    (tmp_path / "run.py").write_text(RUN_GBRAINJOB.replace("g.TERM_GRACE_S = 0", "g.TERM_GRACE_S = 1"))
+    (tmp_path / "jobs" / "upkeep.sh").write_text("#!/bin/bash\ntrap 'exit 0' TERM\nwhile :; do sleep 0.2; done\n")
+    p, rec = _run_job(tmp_path, env, "upkeep", 2)
+    assert rec["result"] == "fail" and rec["rc"] != 0, (p.stdout, rec)
+    assert rec["effect"] == {"faults": ["killed:timeout_2s"]}, rec
+
+
+def test_watch_ages_out_a_failed_receipt_too(watch, capsys):
+    """P4: no receipt for period + grace pages whatever the last one said (a job that stops after a failure)."""
+    mod, _, rd = watch
+    rd.mkdir()
+    (rd / "ARMED-AT").write_text("")
+    for job in mod.PERIOD_GRACE_S:
+        (rd / f"{job}.json").write_text(json.dumps({"result": "ok"}))
+    p = rd / "upkeep.json"
+    p.write_text(json.dumps({"job": "upkeep", "result": "fail", "rc": 1, "ended": "x",
+                             "effect": {"faults": ["failed:extract/default/x"]}, "tail": []}))
+    rc, out = _run_watch(mod, capsys)
+    assert rc == 1 and "cron job upkeep: last result" not in out, out            # fresh: the fault alone
+    old = time.time() - mod.PERIOD_GRACE_S["upkeep"] - 60
+    os.utime(p, (old, old))
+    rc, out = _run_watch(mod, capsys)
+    assert rc == 1 and "cron job upkeep: last result (fail) is older than 30 h" in out, out
+
+
+def test_preflight_and_grading_fit_inside_the_job_timeout():
+    """P5: every call outside the round has its own timeout; their sum plus the grading reserve fits the job's timeout."""
+    src = (STACK / "cron" / "jobs" / "upkeep.sh").read_text()
+    val = {k: int(re.search(rf'{k}="\$\{{GBRAIN_UPKEEP_\w+:-(\d+)\}}"', src).group(1))
+           for k in ("SQL_S", "STATUS_S", "SET_S", "GRADE_S", "MIN_S")}
+    assert "PREFLIGHT_S=$(( 4 * SQL_S + 2 * SET_S + 2 * STATUS_S ))" in src
+    preflight = 4 * val["SQL_S"] + 2 * val["SET_S"] + 2 * val["STATUS_S"]
+    assert val["GRADE_S"] >= 60 + val["SQL_S"] + val["STATUS_S"]            # kill grace + the grader's two calls
+    assert preflight + val["GRADE_S"] + val["MIN_S"] < gbrainjob.JOBS["upkeep"]["timeout"]
+    body = src.split("PY\nrm -f")[0]
+    for call in re.findall(r'^\s*(?:\w+=\$\()?"\$(?:PSQL|GBRAIN_BIN)"[^\n]*', body, re.M):   # bare calls outside the round
+        assert "maintain --unattended" in call, call
+
+
+def test_a_hung_status_call_ends_graded_not_killed(tmp_path):
+    """P5 (the reader's stub): a `maintain --status` that hangs is cut at its own timeout; the tick grades and writes
+    its own receipt before gbrainjob's backstop."""
+    rec = _rec()
+    env = _job_env_real_upkeep(tmp_path, {"outcome": _ran(rec), "status": _upkeep_status(rec), "persisted": rec,
+                                          "status_sleep": 60})
+    t0 = time.monotonic()
+    p, receipt = _run_job(tmp_path, env, "upkeep", 30)
+    assert time.monotonic() - t0 < 30, receipt
+    assert "killed" not in json.dumps(receipt), (p.stdout, receipt)
+    assert receipt["effect"]["faults"] == ["refused:embed_cap_unchecked", "unchecked:status_unreadable"], receipt
+
+
+def test_no_free_text_reaches_the_receipt_or_the_page(watch, capsys, tmp_path):
+    """P6: stdout, EFFECT and the page carry codes, phase names and counts: no exception message, no setting value,
+    no echoed input. The cap's dollar figure in EFFECT is allowed."""
+    mod, _, rd = watch
+    rd.mkdir()
+    (rd / "ARMED-AT").write_text("")
+    for job in mod.PERIOD_GRACE_S:
+        (rd / f"{job}.json").write_text(json.dumps({"result": "ok"}))
+    marker = "SYNTHETIC BODY MARKER"
+    stopped = {"status": "ran", "exit": 1, "code": "boom", "message": "Upkeep stopped: " + marker}
+    r, _ = _upkeep(tmp_path / "a", stopped, gbrain_rc=1, persisted=_rec(), keyed=True, cap=0)
+    assert marker not in r.stdout and _effect(r.stdout)["faults"] == ["failed:run/boom"], r.stdout
+    _receipt(rd, "2026-12-07T01:00:05", r)
+    rc, page = _run_watch(mod, capsys)
+    assert rc == 1 and marker not in page and "embed_cap_usd" not in page, page
+    frec = {**_rec(steps=[{"name": "extract", "scope": "default", "status": "fail", "code": "x " + marker}]),
+            "status": "failed"}
+    r, _ = _upkeep(tmp_path / "b", _ran(frec, 1), gbrain_rc=1, closed_h=1)
+    assert marker not in r.stdout and _effect(r.stdout)["faults"] == ["failed:extract/default/other"], r.stdout
+    for sub, kw in (("usd", {"embed_usd": "999" + marker.replace(" ", "")}), ("busy", {"busy": marker})):
+        r, _ = _upkeep(tmp_path / sub, _ran(_rec()), **kw)
+        assert marker.replace(" ", "") not in r.stdout.replace(" ", ""), (sub, r.stdout)

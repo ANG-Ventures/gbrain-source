@@ -206,7 +206,7 @@ def run(job: str, args: list[str]) -> int:
         print(f"gbrainjob: {job} already running here; skipped")
         return 0
     except OSError as e:
-        refused, fault = f"gbrainjob: lock error on the {job} job lock: {e}", "lock_error:job_lock"
+        refused, fault = f"gbrainjob: lock error on the {job} job lock ({type(e).__name__})", "lock_error:job_lock"
     db = DbLock(f"job:{job}")
     got = db.acquire() if refused is None else None
     if got is False:
@@ -227,7 +227,7 @@ def run(job: str, args: list[str]) -> int:
             brain, holder = take_brain_lock(job, wait)
         except OSError as e:
             brain, holder = None, None
-            refused, fault = f"gbrainjob: lock error on the {BRAIN_LOCK} lock: {e}", f"lock_error:{BRAIN_LOCK}"
+            refused, fault = f"gbrainjob: lock error on the {BRAIN_LOCK} lock ({type(e).__name__})", f"lock_error:{BRAIN_LOCK}"
         if refused is None and brain is None and holder is None:
             refused, fault = f"gbrainjob: database unreachable for the {BRAIN_LOCK} lock", f"unreachable:{BRAIN_LOCK}"
         elif refused is None and brain is None and wait > 0:
@@ -266,8 +266,9 @@ def run(job: str, args: list[str]) -> int:
             tail = (tail + [line])[-TAIL_LINES:]
         rc = proc.wait()
         signal.alarm(0)
-        if fault_box:
+        if fault_box:                 # the backstop fired: a failure whatever the child exits with after it
             fault = fault_box[0]
+            rc = rc or 124
             tail = (tail + [f"gbrainjob: {job} killed at its {JOBS[job]['timeout']} s timeout (rc={rc})"])[-TAIL_LINES:]
     if JOBS[job].get("fault_keys") and rc != 0:      # every failing receipt of this job names its fault(s)
         keys = set(effect.get("faults") or []) if isinstance(effect, dict) else set()
