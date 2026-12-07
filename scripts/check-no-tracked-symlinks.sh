@@ -28,8 +28,12 @@ set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$ROOT"
 
-# Paths permitted to be tracked symlinks. Empty by design.
-ALLOWLIST=()
+# Paths permitted to be tracked symlinks. Each is relative and resolves inside the repo.
+ALLOWLIST=(
+  # refactor 4.1 (t_f692ef58): the host profiles moved to deploy/stack/site/hosts; this link keeps the old path
+  # readable for one release (test/fork-features.test.ts and outside readers). Drop both together.
+  "deploy/stack/hosts"
+)
 
 # Git records symlinks with mode 120000. Field 4 of `ls-files -s` is the path
 # (tab-separated from the stage number), so cut on the tab to keep paths with
