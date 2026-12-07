@@ -71,6 +71,12 @@ function runScript(extraEnv: Record<string, string> = {}): { code: number; out: 
 const PASSING = `import { describe, it, expect } from 'bun:test';
 describe('passing', () => { it('works', () => { expect(1 + 1).toBe(2); }); });`;
 
+// The runner's clock ticks every 10 ms (/proc/uptime), so a file that runs in
+// under one tick records durationMs 0. This fixture outlasts two ticks, so a
+// recorded duration must read above 0.
+const TIMED = `import { describe, it, expect } from 'bun:test';
+describe('timed', () => { it('works', async () => { await Bun.sleep(25); expect(1 + 1).toBe(2); }); });`;
+
 const FAILING = `import { describe, it, expect } from 'bun:test';
 describe('failing', () => { it('POOL_SENTINEL_ASSERTION breaks', () => { expect(1).toBe(2); }); });`;
 
@@ -95,8 +101,8 @@ afterAll(() => {
 
 describe('pooled serial runner', () => {
   it('runs pooled files and passes with one-line summaries', () => {
-    writeFileSync(join(ROOT, 'test', 'a-ok.serial.test.ts'), PASSING);
-    writeFileSync(join(ROOT, 'test', 'b-ok.serial.test.ts'), PASSING);
+    writeFileSync(join(ROOT, 'test', 'a-ok.serial.test.ts'), TIMED);
+    writeFileSync(join(ROOT, 'test', 'b-ok.serial.test.ts'), TIMED);
     try {
       const r = runScript();
       expect(r.code).toBe(0);
