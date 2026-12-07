@@ -70,6 +70,18 @@ class OwnerValueLint(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("OWNER_VALUE_LINT=ok 0", r.stdout)
 
+    def test_site_dir_is_exempt_and_the_rest_of_stack_is_not(self):
+        # the site roots: deploy/stack/site/ (refactor 4.1) and deploy/stack/hosts/ (before the move)
+        self.plant(PROBES["host_literal"] + PROBES["secret_ref"], "deploy/stack/site/hosts/h.toml")
+        self.plant(PROBES["secret_ref"], "deploy/stack/site/secrets.toml")
+        r = self.run_lint()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OWNER_VALUE_LINT=ok 0", r.stdout)
+        self.plant(PROBES["secret_ref"], "deploy/stack/sitex/s.toml")
+        r = self.run_lint()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("secret_ref", r.stdout + r.stderr)
+
     def test_every_class_has_a_probe(self):
         self.assertEqual(set(PROBES), set(ovl.CLASSES))
 
