@@ -4,7 +4,7 @@
  * stay finite when the gate empties the first page (min_keep 0). Serial: the
  * decide transport is process-global.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -154,9 +154,13 @@ describe('keyless any-word fill under the System One gates', () => {
     });
 
     test('the fill rows get what is left of the one time budget, not a new one', async () => {
-      await setConfig({ ...evidenceOn('1'), 'decide.query_budget_ms': '600' });
-      const calls = counted(async () => { await new Promise(done => setTimeout(done, 570)); });
-      const { rows, meta } = await search();
+      await setConfig({ ...evidenceOn('1'), 'decide.query_budget_ms': '1500' });
+      // The page's check uses all but 30 ms of the budget on the clock the budget reads
+      // (the system clock, moved and held), not by sleeping: a slow runner cannot add to it.
+      const calls = counted(async () => { setSystemTime(new Date(Date.now() + 1470)); });
+      let result: Awaited<ReturnType<typeof search>>;
+      try { result = await search(); } finally { setSystemTime(); }
+      const { rows, meta } = result;
       expect(calls.n).toBe(1);
       expect(rows.map(r => r.slug).sort()).toEqual(['notes/plover-1', 'notes/plover-2']);
       expect(meta.degraded?.map(d => d.stage)).toContain('keyword_candidates_incomplete');
