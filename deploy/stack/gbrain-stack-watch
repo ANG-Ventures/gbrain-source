@@ -298,8 +298,9 @@ def main(argv=None) -> int:
                 continue
             r = json.loads(p.read_text())
             if r.get("result") != "ok":
-                # a job may name the failed thing in its EFFECT (upkeep: failed_round_at), so re-reads of it page once
-                ep = (r.get("effect") or {}).get("failed_round_at") or r.get("ended")
+                # a job may name its fault episode in its EFFECT (upkeep: `episode`, constant for the life of one
+                # fault), so the hourly re-reads of one fault page once; else each failed run is its own episode
+                ep = (r.get("effect") or {}).get("episode") or r.get("ended")
                 add(f"cron-fail:{job}:{ep}",
                     f"cron job {job} {r.get('result')} rc={r.get('rc')} at {r.get('ended')}: "
                     + " | ".join((r.get("tail") or [])[-3:])[:400])

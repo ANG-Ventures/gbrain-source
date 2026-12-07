@@ -73,11 +73,49 @@ docker exec -u 502:20 gbrain-cron-1 gbrainjob run nightly-sync   # run a job now
 ```
 
 `upkeep` (t_83265297) runs `gbrain maintain --unattended --runner cron` every hour except 03:00-04:59; a tick
-that is not due exits in seconds, so upkeep runs once a day. The serve's own idle upkeep needs a 10 min tick with no
-POST /mcp, and the agents' recall calls /mcp about every 20 s, so it never ran here. The job fails (the watch pages)
-when `maintenance.last_run` is older than 30 h. After the first deploy that carries it, run
-`gbrainjob run upkeep` once: the watch grades the job from the stack's arm time and would otherwise page
-`no result since the stack was armed` until the first tick.
+that is not due exits in seconds, so a round runs once a day. The serve's own idle upkeep needs a 10 min tick with no
+POST /mcp, and the agents' recall calls /mcp about every 20 s, so it never ran here. Runner `cron` steps around
+upstream's one owned-by-serve gate (runner `schedule` exits while a serve owns the brain) and nothing else.
+
+What a round runs and may write (src/core/maintenance/run.ts and src/core/cycle/phase-table.ts at this revision;
+soft deletes and page rewrites are real):
+
+| item | phase | writes |
+|---|---|---|
+| global | unindexed_files | op_checkpoints rows scheduling unindexed committed files for the next sync |
+| global | resolve_symbol_edges | code-edge metadata on chunks |
+| global | orphans | nothing (report) |
+| global | bookkeeping_gc | DELETES bookkeeping rows and files past retention; never a page |
+| per source | lint | page repairs through the maintenance coordinator (needs local_path) |
+| per source | backlinks | nothing (audit; needs local_path) |
+| per source | sync | imports the source checkout: page writes and soft deletes (needs local_path) |
+| per source | extract | link and timeline rows |
+| per source | extract_facts | facts rows (their embedding waits for the embed step) |
+| per source | recompute_emotional_weight | the derived emotional_weight column on pages |
+| per source | consolidate | consolidated takes, facts and pages |
+| per source | schema-suggest | suggestion rows |
+| global | transcript_archive | conversation pages, while the archive is on (no session store is mounted in cron) |
+| global | embed | the one metered step: embedding calls, under maintenance.embed_daily_usd per UTC day |
+
+Held on a keyed brain: fence_repair, content_repair. Never: the page purge, a chat-model or paid phase.
+
+Before a round the job refuses by name (exit 1, nothing runs) when a live source has a `local_path` (the round would
+sync that checkout on its own slug scheme; on a scratch stack that added 16 duplicate pages beside the nightly
+import's) or when it cannot set `maintenance.embed_daily_usd` to the site value `upkeep_embed_daily_usd`
+(`GBRAIN_UPKEEP_EMBED_DAILY_USD`, default 0: the embed step skips with `embed_cap_off` and calls nothing). That cap is
+admitted by estimate, so it is a budget, not a ceiling. Nothing here caps the nightly import's own embedding.
+
+The job and the nightly import hold one lock (gbrainjob JOBS `brain_lock_wait`, `$STATE/locks/brain-write.lock` plus
+a DB advisory lock) for their whole run. Upkeep yields: a tick that finds it held runs nothing and only grades. The
+import waits up to 900 s for it, then fails naming the holder; its job timeout includes that wait.
+
+The job is green only when a round CLOSED within 30 h (the record's `at` when its round is closed and clean, else the
+job's own stamp `$STATE/upkeep-closed-at`) and nothing is failing: no failed step, no step in back-off or at three
+consecutive failures, no round open longer than 30 h, `maintain --status` readable and not failing, overdue or off.
+Each fault class carries a key that stays the same for the life of the fault, and the EFFECT `episode` joins them;
+gbrain-stack-watch pages once per episode. After the first deploy that carries it, run `gbrainjob run upkeep` once:
+the watch grades the job from the stack's arm time and would otherwise page `no result since the stack was armed`
+until the first tick.
 
 Deploy a new gbrain version = PR that moves `hosts/studio.toml` `revision` + the three image tags to the new master
 sha, then `build`, `up`. No more `git -C ~/gbrain/app merge --ff-only` + `launchctl kickstart`.

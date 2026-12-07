@@ -5,7 +5,8 @@
 # upkeep (t_83265297): gbrain's free unattended upkeep, which the serve's idle tick never reaches under our recall
 # traffic. Hourly because a round is due 24 h after the last one STARTED (a daily slot races that and loses a day);
 # a tick that is not due exits in seconds. No tick 03:00-04:59, and an 85 min timeout (a 02:00 run is killed by
-# 03:26), so it never overlaps the 03:30 nightly-sync. Worst gap between rounds: 25 h, or 27 h when a round falls
+# 03:26), so it never overlaps the 03:30 nightly-sync; both also hold one lock (gbrainjob brain_lock_wait).
+# Worst gap between rounds: 25 h, or 27 h when a round falls
 # due in the 02:00-05:00 hole.
 0 0-2,5-23 * * *   gbrainjob tick upkeep
 30 3 * * *   gbrainjob tick nightly-sync
