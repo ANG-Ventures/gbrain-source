@@ -6,8 +6,9 @@
 
 Same design as ANG-Ventures/mem0-selfhost-deploy stack-tools/portability_lint.py: one value of ONE owner (our
 addresses, vault, relay, pager, name, corpus) must not sit in product code under deploy/. Every tracked file under
-deploy/ is scanned, except: *.md, *.lock, any tests/ or fixtures/ path component, test_*.py, the host-profile dir
-deploy/stack/hosts/ (the one place a host value belongs), this lint and its config, and `allow_paths` {path: reason}.
+deploy/ is scanned, except: *.md, *.lock, any tests/ or fixtures/ path component, test_*.py, the site roots
+deploy/stack/site/ and deploy/stack/hosts/ (the one place an owner value belongs; refactor 4.1 moves hosts/ into
+site/), this lint and its config, and `allow_paths` {path: reason}.
 A line carrying `noqa: owner-value` is not counted in any class; it is counted in its own ratchet row `noqa`
 (baseline["noqa"]), so a marker cannot be added unseen.
 
@@ -53,7 +54,7 @@ REPO = HERE.parents[1]
 CONFIG = HERE.with_suffix(".json")
 SCAN_ROOT = "deploy"
 SKIP_DIRS = ("tests", "fixtures")
-HOSTS_DIR = "deploy/stack/hosts/"
+SITE_DIRS = ("deploy/stack/site/", "deploy/stack/hosts/")
 SELF = ("deploy/owner_value_lint.py", "deploy/owner_value_lint.json")
 NOQA = "noqa: owner-value"
 CLASSES = ("host_literal", "secret_ref", "relay", "pager", "owner_identity", "nightly_import")
@@ -73,7 +74,7 @@ def tracked(repo: Path) -> list[str]:
 
 def scanned(rel: str) -> bool:
     parts = rel.split("/")
-    return not (rel.endswith((".md", ".lock")) or rel.startswith(HOSTS_DIR) or rel in SELF
+    return not (rel.endswith((".md", ".lock")) or rel.startswith(SITE_DIRS) or rel in SELF
                 or parts[-1].startswith("test_") or any(x in SKIP_DIRS for x in parts[:-1]))
 
 
