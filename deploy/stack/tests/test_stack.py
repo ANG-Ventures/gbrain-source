@@ -476,6 +476,81 @@ def test_nightly_stamp_without_a_root_record_is_a_full_pass(tmp_path):
     assert (st / "last-nightly-sync.roots").read_text().strip() == "vault"
 
 
+# ---- reviewer 6906e1951a27 (t_39181985): no loader reads a profile left in the pre-4.1 deploy/stack/hosts/ ---------
+# Every name-to-profile resolution reads site/hosts/: gbrainctl.load_host (render/compose/build/up/status/swap and
+# gbrain_standby.load, gbrain_swap.load_side), gbrain_standby.primary_revision, window_lib.load_host (gbrain-cutover,
+# gbrain-rollback), window_lib.drill_check, gbrain-stack-watch. A --host-file loads only the path it is given.
+# Measured on a copy of deploy/stack with an untracked profile in the old directory: every loader ignores it.
+_STRAY_MODS = ("gbrainctl_lib", "gbrain_standby", "gbrain_swap", "window_lib")
+
+
+def _load_copy(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    loader.exec_module(mod)
+    return mod
+
+
+def test_no_loader_reads_a_profile_left_in_the_old_hosts_dir(tmp_path):
+    copy = tmp_path / "stack"
+    shutil.copytree(STACK, copy, ignore=shutil.ignore_patterns("tests", "__pycache__", ".env", "secrets"))
+    assert not (copy / "hosts").exists()
+    (copy / "hosts").mkdir()
+    site_rev = tomllib.loads((copy / "site" / "hosts" / "studio.toml").read_text())["revision"]
+    studio = tomllib.loads((copy / "site" / "hosts" / "studio.toml").read_text())
+    stray = ('name = "stray"\ncompose_project = "gbrain"\nrevision = "0000000000000000000000000000000000000000"\n'
+             'stack_dir = "/nonexistent"\npg_container = "stray-pg"\npg_volume = "stray-vol"\n[ports]\npg = 59999\n')
+    (copy / "hosts" / "stray.toml").write_text(stray)
+    # a stale copy of a site profile under its own name: name resolution must still read site/hosts/studio.toml
+    (copy / "hosts" / "studio.toml").write_text(stray.replace('"stray"', '"studio"', 1))
+    saved_mods = {k: sys.modules.get(k) for k in _STRAY_MODS}
+    saved_path = list(sys.path)
+    try:
+        for k in _STRAY_MODS:
+            sys.modules.pop(k, None)
+        sys.path.insert(0, str(copy))
+        ctl = _load_copy("gbrainctl_lib", copy / "gbrainctl")
+        sb = _load_copy("gbrain_standby", copy / "gbrain_standby.py")
+        sw = _load_copy("gbrain_swap", copy / "gbrain_swap.py")
+        wl = _load_copy("window_lib", copy / "window_lib.py")
+        watch = _load_copy("gbrain_stack_watch_copy", copy / "gbrain-stack-watch")
+        # every module under test is the copy's (not the checkout's, which has no old hosts/ directory)
+        assert sw.SB is sb and {Path(m.__file__).parent for m in (ctl, sb.G, sb, sw, wl, watch)} == {copy}
+        # gbrainctl verbs (and gbrain_standby.load, which calls it)
+        with pytest.raises(ctl.RenderError, match="not found"):
+            ctl.load_host("stray", None)
+        assert ctl.load_host("studio", None)["revision"] == site_rev
+        with pytest.raises(sb.RenderError, match="not found"):
+            sb.load("stray", None)
+        # the standby doctor's primary pin
+        assert sb.primary_revision({}, {"primary": "stray"}) is None
+        assert sb.primary_revision({}, {"primary": "studio"}) == site_rev
+        # gbrainctl swap
+        with pytest.raises(sw.Refused, match="not found"):
+            sw.load_side("stray", None)
+        # gbrain-cutover / gbrain-rollback
+        with pytest.raises(FileNotFoundError):
+            wl.load_host("stray", None, str(tmp_path))
+        assert wl.load_host("studio", None, str(tmp_path))["revision"] == site_rev
+        # the drill collision check: the stray "production" profile's targets are not compared
+        assert wl.drill_check({"pg_container": "stray-pg", "pg_volume": "stray-vol", "ports": {"pg": 59999}}) == \
+            ("safe", [])
+        assert wl.drill_check({"pg_container": studio["pg_container"]})[0] == "collision"
+        # gbrain-stack-watch: refuses before any docker call
+        with pytest.raises(FileNotFoundError):
+            watch.main(["--host", "stray", "--no-github", "--check"])
+    finally:
+        sys.path[:] = saved_path
+        for k, v in saved_mods.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+        sys.modules.pop("gbrain_stack_watch_copy", None)
+
+
 # ---- refactor 4.1 (t_f692ef58): the import roots are the site's, rendered comma-separated; no built-in default ----
 # The list nightly-sync.sh carried as its default before 4.1; the site's value must be the same roots in the same order.
 PRE_SITE_ROOTS = ("vault x-bookmarks personal entities topics media/by-channel media/collections media/non-video "
