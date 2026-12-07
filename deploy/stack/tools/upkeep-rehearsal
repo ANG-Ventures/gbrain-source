@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""upkeep-rehearsal: measure what N upkeep rounds write, on a scratch copy of a brain (card t_83265297).
+
+    deploy/stack/tools/upkeep-rehearsal --dump <pg dump> --image <gbrain-cron image> [--rounds 3]
+
+Read-only for production: it reads the dump FILE and nothing else. It starts three throwaway containers on an
+--internal docker network (no route out, so no real provider can be called): Postgres from --pg-image with the dump
+restored (plain SQL as the nightly pg-backup writes it, or pg_dump -Fc), the cron image with its entrypoint replaced,
+and a counting stand-in for the embedding and chat APIs (OPENAI_BASE_URL / ANTHROPIC_BASE_URL point at it). Each round
+runs the REAL job, jobs/upkeep.sh, as a hand run (no gbrainjob budget), with the site defaults (embed cap 0, archive
+off). Round 1 is what the next live tick would do with this brain; before each later round the tool moves
+maintenance.last_run.next_due_at into the past so the round is due (printed as `forced_due`; that write is outside
+the measured window).
+
+A first JSON line gives the tables and pages restored and the number of restore errors (a count, never the text);
+then one JSON line per round on stdout: the wall time; the job's exit code and its EFFECT codes; the row count delta of every
+table in the public schema (non-zero only); the number of pages whose body hash (compiled_truth, timeline) changed,
+were added or were removed; the config keys added, changed or removed (key names only); and the stand-in's call count.
+No row content and no page text is printed. All containers and the network are removed at the end (--keep keeps them).
+
+When to run it (README): on the newest nightly dump before the first deploy and after every gbrain version change.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import secrets
+import subprocess
+import sys
+import time
+
+STANDIN = r'''
+import http.server, json, threading
+lock, seen = threading.Lock(), {"calls": 0}
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _send(self, obj, code=200):
+        b = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        with lock:
+            out = dict(seen)
+            if self.path == "/reset": seen["calls"] = 0
+        self._send(out)
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
+        with lock: seen["calls"] += 1
+        if self.path.endswith("/embeddings"):
+            inp = body.get("input"); inp = inp if isinstance(inp, list) else [inp]
+            dims = body.get("dimensions") or 1536
+            self._send({"object": "list", "model": body.get("model"), "usage": {"prompt_tokens": 1, "total_tokens": 1},
+                        "data": [{"object": "embedding", "index": i, "embedding": [0.01] * dims} for i in range(len(inp))]})
+        else:
+            self._send({"error": {"message": "stand-in: no chat"}}, 400)
+http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+'''
+
+# Every table in the public schema with its exact row count (one query; no row content).
+COUNTS = ("select table_name, (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from public.%I', "
+          "table_name), false, true, '')))[1]::text from information_schema.tables "
+          "where table_schema = 'public' and table_type = 'BASE TABLE' order by 1")
+PAGES = ("select id, md5(coalesce(compiled_truth, '') || chr(31) || coalesce(timeline, '')) from pages")
+CONFIG = "select key, md5(coalesce(value, '')) from config"
+FORCE_DUE = ("update config set value = jsonb_set(value::jsonb, '{next_due_at}', to_jsonb('2000-01-01T00:00:00.000Z'::text))"
+             "::text where key = 'maintenance.last_run' and value::jsonb ->> 'cursor' is null")
+
+
+def sh(*argv, stdin=None, check=True, timeout=None) -> str:
+    r = subprocess.run(argv, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
+    if check and r.returncode != 0:
+        # the command and its rc only: a psql error can quote a row
+        raise SystemExit(f"upkeep-rehearsal: {' '.join(argv[:4])} ... failed rc={r.returncode}")
+    return r.stdout
+
+
+class Scratch:
+    def __init__(self, a):
+        self.a, self.name = a, a.name
+        self.net, self.pg, self.cron, self.standin = (f"{a.name}-net", f"{a.name}-pg", f"{a.name}-cron",
+                                                      f"{a.name}-standin")
+        self.pw = secrets.token_hex(16)
+        self.restore_errors = 0
+
+    def psql(self, q: str) -> list[list[str]]:
+        out = sh("docker", "exec", self.pg, "psql", "-U", "gbrain", "-d", "gbrain", "-XqtA", "-F", "\t",
+                 "-v", "ON_ERROR_STOP=1", "-c", q)
+        return [line.split("\t") for line in out.splitlines() if line]
+
+    def up(self) -> None:
+        sh("docker", "network", "create", "--internal", self.net)
+        sh("docker", "run", "-d", "--name", self.pg, "--network", self.net, "-e", "POSTGRES_USER=gbrain",
+           "-e", f"POSTGRES_PASSWORD={self.pw}", "-e", "POSTGRES_DB=gbrain", self.a.pg_image)
+        for _ in range(120):
+            if subprocess.run(["docker", "exec", self.pg, "pg_isready", "-U", "gbrain", "-d", "gbrain"],
+                              capture_output=True).returncode == 0 and self.psql("select 1") == [["1"]]:
+                break
+            time.sleep(1)
+        else:
+            raise SystemExit("upkeep-rehearsal: scratch postgres never became ready")
+        with open(self.a.dump, "rb") as f:
+            custom = f.read(5) == b"PGDMP"
+        with open(self.a.dump, "rb") as f:
+            if custom:
+                r = subprocess.run(["docker", "exec", "-i", self.pg, "pg_restore", "-U", "gbrain", "-d", "gbrain",
+                                    "--no-owner"], stdin=f, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                self.restore_errors = sum(1 for x in r.stderr.decode(errors="replace").splitlines() if "error:" in x)
+            else:
+                r = subprocess.run(["docker", "exec", "-i", self.pg, "psql", "-U", "gbrain", "-d", "gbrain", "-Xq",
+                                    "-v", "ON_ERROR_STOP=0"], stdin=f, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.PIPE)
+                if r.returncode != 0:
+                    raise SystemExit(f"upkeep-rehearsal: restore failed rc={r.returncode}")
+                # the count only: an error line can quote a row
+                self.restore_errors = sum(1 for x in r.stderr.decode(errors="replace").splitlines() if "ERROR:" in x)
+        sh("docker", "run", "-d", "--name", self.standin, "--network", self.net, "--entrypoint", "python3",
+           self.a.standin_image or self.a.image, "-c", STANDIN)
+        url = f"http://{self.standin}:8080"
+        env = {"PGHOST": self.pg, "PGPORT": "5432", "PGUSER": "gbrain", "PGDATABASE": "gbrain", "GBRAIN_PG_HOST": self.pg,
+               "GBRAIN_PG_PORT": "5432", "GBRAIN_STATE_DIR": "/tmp/upkeep-rehearsal/state",
+               "GBRAIN_SECRETS_DIR": "/tmp/upkeep-rehearsal/secrets", "GBRAIN_HOME": "/tmp/upkeep-rehearsal/gbhome",
+               "PGPASSFILE": "/tmp/upkeep-rehearsal/pgpass", "OPENAI_BASE_URL": f"{url}/v1", "ANTHROPIC_BASE_URL": url,
+               "GBRAIN_UPKEEP_EMBED_DAILY_USD": "0", "GBRAIN_UPKEEP_TRANSCRIPTS_ARCHIVE": "off", "STANDIN_URL": url}
+        envs = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
+        sh("docker", "run", "-d", "--name", self.cron, "--network", self.net, *envs, "--entrypoint", "tail",
+           self.a.image, "-f", "/dev/null")
+        setup = ("set -e; umask 077; d=/tmp/upkeep-rehearsal; mkdir -p $d/state $d/secrets $d/gbhome/.gbrain; "
+                 "printf '%s' stand-in-key > $d/secrets/openai-key; printf '%s' stand-in-key > $d/secrets/anthropic-key; "
+                 "printf '%s' \"$PW\" > $d/secrets/pg-password; printf '%s' \"$CFG\" > $d/secrets/config.json; "
+                 "printf '%s:5432:gbrain:gbrain:%s\\n' \"$PGHOST\" \"$PW\" > $d/pgpass")
+        sh("docker", "exec", "-e", f"PW={self.pw}", "-e", f"CFG={self.a.config_json}", self.cron, "sh", "-c", setup)
+
+    def standin_calls(self, reset: bool) -> int:
+        q = ("import json, urllib.request; print(json.load(urllib.request.urlopen('http://127.0.0.1:8080/"
+             + ("reset" if reset else "count") + "'))['calls'])")
+        return int(sh("docker", "exec", self.standin, "python3", "-c", q).strip())
+
+    def snap(self) -> tuple[dict, dict, dict]:
+        return ({t: int(c) for t, c in self.psql(COUNTS)}, dict(map(tuple, self.psql(PAGES))),
+                dict(map(tuple, self.psql(CONFIG))))
+
+    def round(self, i: int) -> dict:
+        forced = False
+        if i > 1:
+            forced = bool(self.psql(FORCE_DUE + " returning key"))
+        tables0, pages0, config0 = self.snap()
+        self.standin_calls(reset=True)
+        t0 = time.monotonic()
+        r = subprocess.run(["docker", "exec", self.cron, "bash", "-c", self.a.round_cmd], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True)
+        secs = round(time.monotonic() - t0, 1)
+        calls = self.standin_calls(reset=False)
+        tables1, pages1, config1 = self.snap()
+        effect = {}
+        for line in r.stdout.splitlines():
+            if line.startswith("EFFECT "):
+                try:
+                    effect = json.loads(line[7:])
+                except ValueError:
+                    effect = {"unreadable": True}
+        keep = ("status", "code", "phases_failed", "record_status", "round_open", "no_clean_round_h", "unchecked")
+        return {"round": i, "forced_due": forced, "secs": secs, "rc": r.returncode,
+                "effect": {k: effect[k] for k in keep if k in effect},
+                "tables": {t: tables1.get(t, 0) - tables0.get(t, 0) for t in sorted(set(tables0) | set(tables1))
+                           if tables1.get(t, 0) != tables0.get(t, 0)},
+                "pages_body_changed": sum(1 for k, h in pages1.items() if k in pages0 and pages0[k] != h),
+                "pages_added": len(set(pages1) - set(pages0)), "pages_removed": len(set(pages0) - set(pages1)),
+                "config_added": sorted(set(config1) - set(config0)),
+                "config_changed": sorted(k for k in set(config0) & set(config1) if config0[k] != config1[k]),
+                "config_removed": sorted(set(config0) - set(config1)), "standin_calls": calls}
+
+    def down(self) -> None:
+        for c in (self.cron, self.standin, self.pg):
+            subprocess.run(["docker", "rm", "-f", c], capture_output=True)
+        subprocess.run(["docker", "network", "rm", self.net], capture_output=True)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--dump", required=True, help="pg dump file (plain SQL or -Fc)")
+    ap.add_argument("--image", required=True, help="the gbrain-cron image of the revision to rehearse")
+    ap.add_argument("--rounds", type=int, default=3)
+    ap.add_argument("--pg-image", default="pgvector/pgvector:pg16")
+    ap.add_argument("--standin-image", default=None, help="image with python3 for the stand-in (default --image)")
+    ap.add_argument("--config-json", default='{"engine":"postgres","embedding_model":"openai:text-embedding-3-small",'
+                    '"embedding_dimensions":1536}', help="gbrain config.json for the scratch brain (no secrets)")
+    ap.add_argument("--round-cmd", default="bash /opt/gbrain-cron/jobs/upkeep.sh",
+                    help="one round, run in the cron container (default: the real job, by hand)")
+    ap.add_argument("--name", default="upkeep-rehearsal", help="container/network name prefix")
+    ap.add_argument("--keep", action="store_true", help="leave the scratch containers running")
+    a = ap.parse_args(argv)
+    s = Scratch(a)
+    try:
+        s.up()
+        print(json.dumps({"restored_tables": len(s.psql(COUNTS)), "pages": len(s.psql(PAGES)),
+                          "restore_errors": s.restore_errors}), flush=True)
+        for i in range(1, a.rounds + 1):
+            print(json.dumps(s.round(i), sort_keys=True), flush=True)
+    finally:
+        if not a.keep:
+            s.down()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

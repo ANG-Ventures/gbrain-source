@@ -19,7 +19,9 @@ The checks that need the docker socket or the host's GitHub credentials, i.e. wh
      to /bin/true in the stack): fallback-or-failed requests >= FALLBACK_MIN and >= FALLBACK_PCT % of all requests,
      and any DeepInfra 401/402 (key rejected / out of funds)
   6. rerank-tunnel runs when the host profile has rerank_tunnel = true
-  7. each cron job's latest result line in <receipts_dir>/<job>.json is ok and not older than its period + grace
+  7. each cron job's latest result line in <receipts_dir>/<job>.json is ok, and not older than its period + grace
+     whatever its result (a job that stops writing receipts pages even when its last one failed)
+     upkeep: a failed tick is not a page; it pages when no clean round closed in 30 h (upkeep_unclean)
      (only once the stack is armed: <receipts_dir>/ARMED-AT exists, written by the cutover). A job whose ticks are
      skipped because /state/ARMED is missing (<job>.skipped.json) pages "disarmed since" past DISARMED_BOUND_S instead,
      but only while /state/ARMED is missing NOW (read in the cron container). The receipt outlives a re-arm until the
@@ -50,7 +52,34 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PERIOD_GRACE_S = {"nightly-sync": 86400 + 6 * 3600, "pg-backup": 86400 + 6 * 3600, "deploy-parity": 86400 + 6 * 3600}
+PERIOD_GRACE_S = {"nightly-sync": 86400 + 6 * 3600, "pg-backup": 86400 + 6 * 3600, "deploy-parity": 86400 + 6 * 3600,
+                  "upkeep": 86400 + 6 * 3600}
+# Upkeep pages for exactly two things (t_83265297): the job not reporting in 30 h (the receipt rule every job has) and
+# no clean round in 30 h, here. jobs/upkeep.sh writes the time of the last clean round it saw to
+# <receipts_dir>/upkeep.closed-at; no file (never closed, or deleted) counts from ARMED-AT. The finding's key is that
+# time, so it pages once and again only after a clean round and a new 30 h. Its text names the phases that failed in
+# the last graded round, from this fixed list (jobs/upkeep.sh PHASES; anything else prints `other`).
+UPKEEP_CLEAN_S = 30 * 3600
+UPKEEP_PHASES = {"unindexed_files", "resolve_symbol_edges", "orphans", "bookkeeping_gc", "lint", "backlinks", "sync",
+                 "extract", "extract_facts", "recompute_emotional_weight", "consolidate", "schema-suggest",
+                 "fence_repair", "content_repair", "embed", "cycle", "checkpoint", "transcript_archive"}
+
+
+def upkeep_unclean(rd: Path, armed: float, add) -> None:
+    try:
+        t = datetime.datetime.fromisoformat((rd / "upkeep.closed-at").read_text().strip().replace("Z", "+00:00"))
+        since, key = t.timestamp(), t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OSError, ValueError):
+        since, key = armed, "none"
+    if time.time() - since <= UPKEEP_CLEAN_S:
+        return
+    try:
+        phases = (json.loads((rd / "upkeep.json").read_text()).get("effect") or {}).get("phases_failed") or []
+        phases = sorted({x if x in UPKEEP_PHASES else "other" for x in phases}) if isinstance(phases, list) else ["other"]
+    except (OSError, ValueError, AttributeError):
+        phases = []
+    add(f"upkeep-unclean:{key}", f"gbrain upkeep: no clean round closed in {UPKEEP_CLEAN_S // 3600} h (last clean "
+        f"{key}); failed in the last round: {', '.join(phases) or 'none recorded'}")
 # A job whose ticks are skipped because /state/ARMED is missing (gbrainjob writes <job>.skipped.json, `since` = the
 # first skipped tick) pages "disarmed since" once the streak is older than this. A planned window (upgrade, swap) is
 # a few hours; 6 h pages the same day instead of 30 h later via the generic stale finding (t_42d153a5).
@@ -291,17 +320,19 @@ def main(argv=None) -> int:
                     add(f"disarmed:{job}:{since}", f"cron job {job}: stack DISARMED since {since} (/state/ARMED "
                         f"missing; {n} tick(s) skipped, last {at}): re-arm, or close the window that removed it")
                 continue
+            if job == "upkeep":
+                upkeep_unclean(rd, armed, add)
             if not p.exists():
                 if time.time() - armed > grace:
                     add(f"cron-none:{job}", f"cron job {job}: no result since the stack was armed")
                 continue
             r = json.loads(p.read_text())
-            if r.get("result") != "ok":
+            if r.get("result") != "ok" and job != "upkeep":   # upkeep: a failed tick is no page (upkeep_unclean)
                 add(f"cron-fail:{job}:{r.get('ended')}",
                     f"cron job {job} {r.get('result')} rc={r.get('rc')} at {r.get('ended')}: "
                     + " | ".join((r.get("tail") or [])[-3:])[:400])
-            elif time.time() - p.stat().st_mtime > grace:
-                add(f"cron-stale:{job}", f"cron job {job}: last ok result is older than {grace // 3600} h")
+            if time.time() - p.stat().st_mtime > grace:   # no receipt since: ages out any last one, failed or ok
+                add(f"cron-stale:{job}", f"cron job {job}: last result ({r.get('result')}) is older than {grace // 3600} h")
     # notes are not pages: the scheduler delivers only stdout and DROPS stderr on exit 0 (hermes-agent
     # cron/scheduler_script.py `_run_job_script`: `return True, stdout`), so each new note goes to stderr for a hand
     # run and is appended to <receipts_dir>/NOTES_FILE, once per episode like a finding

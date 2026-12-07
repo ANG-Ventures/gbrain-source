@@ -12,7 +12,9 @@
   gbrainjob show [<job>]          the latest result line(s)
 
 Each job is jobs/<job>.sh. It logs normally and may end with one stdout line `EFFECT {json}`. The dispatcher holds
-a per-job flock (a tick that fires during a run is skipped) and a per-job DB advisory lock for the run, then writes
+a per-job flock (a tick that fires during a run is skipped) and a per-job DB advisory lock for the run, and a job with
+brain_lock_wait in JOBS also the one shared BRAIN_LOCK (the nightly import and upkeep never run at the same time),
+then writes
 $STATE/results/<job>.json and appends $STATE/results/<job>.jsonl, and mirrors both into $GBRAIN_RECEIPTS_DIR (a
 host bind mount) when it is set, where the host watch reads them:
 
@@ -40,11 +42,19 @@ TAIL_LINES = 12
 TERM_GRACE_S = 60
 INSTANCE_LOCK = "gbrain-cron-instance"
 
-# job -> schedule (must equal the crontab line; tests/test_stack.py asserts it), timeout seconds.
+# job -> schedule (must equal the crontab line; tests/test_stack.py asserts it), timeout seconds, and the optional
+# brain_lock_wait: the job holds BRAIN_LOCK (one lock the brain's write-heavy jobs share) for its whole run. It waits up
+# to that many seconds for it, then fails by name; 0 = it yields: the script still runs, with GBRAINJOB_BRAIN_LOCK_BUSY
+# set to the holder, and must do no work (upkeep grades its record and exits). The timeout clock covers the wait.
+# The script also gets GBRAINJOB_DEADLINE (epoch s): its own end of the clock.
+BRAIN_LOCK = "brain-write"
+BRAIN_LOCK_POLL_S = 5
 JOBS = {
-    "nightly-sync":  {"cron": "30 3 * * *", "timeout": 3600},
+    # timeout = the import's own 3600 s (jobs/nightly-sync.sh budgets against it) + its brain_lock_wait
+    "nightly-sync":  {"cron": "30 3 * * *", "timeout": 3600 + 900, "brain_lock_wait": 900},
     "pg-backup":     {"cron": "15 4 * * *", "timeout": 4 * 3600 + 600},
     "deploy-parity": {"cron": "50 9 * * *", "timeout": 300},
+    "upkeep":        {"cron": "0 0-2,5-23 * * *", "timeout": 5100, "brain_lock_wait": 0},
 }
 
 
@@ -112,6 +122,51 @@ class DbLock:
         self.proc = None
 
 
+class BrainLock:
+    """BRAIN_LOCK held: the flock on $STATE/locks/<BRAIN_LOCK>.lock (this container) and a DB advisory lock (a job
+    started from another container against the same database)."""
+
+    def __init__(self, f, db: DbLock):
+        self.f, self.db = f, db
+
+    def release(self) -> None:
+        self.db.release()
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        self.f.close()
+
+
+def take_brain_lock(job: str, wait: float):
+    """(BrainLock, None) held; (None, holder) still busy after `wait` seconds; (None, None) database unreachable.
+    The holder writes `<job> pid <pid> since <time>` into the lock file, which is what a waiter names."""
+    path = STATE / "locks" / f"{BRAIN_LOCK}.lock"
+    end = time.monotonic() + wait
+    while True:
+        f = open(path, "a+")
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            f.seek(0)
+            holder = f.read().strip() or "another job"
+            f.close()
+        else:
+            db = DbLock(f"lock:{BRAIN_LOCK}")
+            got = db.acquire()
+            if got is True:
+                f.seek(0)
+                f.truncate()
+                f.write(f"{job} pid {os.getpid()} since {now_iso()}\n")
+                f.flush()
+                return BrainLock(f, db), None
+            fcntl.flock(f, fcntl.LOCK_UN)
+            f.close()
+            if got is None:
+                return None, None
+            holder = "a job in another container"
+        if time.monotonic() >= end:
+            return None, holder
+        time.sleep(min(BRAIN_LOCK_POLL_S, max(0.1, end - time.monotonic())))
+
+
 def result_dirs() -> list[Path]:
     dirs = [STATE / "results"]
     if os.environ.get("GBRAIN_RECEIPTS_DIR"):
@@ -139,30 +194,54 @@ def run(job: str, args: list[str]) -> int:
         print(f"gbrainjob: unknown job {job!r} (jobs: {', '.join(JOBS)})", file=sys.stderr)
         return 64
     script = JOBS_DIR / f"{job}.sh"
-    (STATE / "locks").mkdir(parents=True, exist_ok=True)
-    lf = open(STATE / "locks" / f"{job}.lock", "w")
+    refused = None
     try:
+        (STATE / "locks").mkdir(parents=True, exist_ok=True)
+        lf = open(STATE / "locks" / f"{job}.lock", "w")
         fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         print(f"gbrainjob: {job} already running here; skipped")
         return 0
+    except OSError as e:
+        refused = f"gbrainjob: lock error on the {job} job lock ({type(e).__name__})"
     db = DbLock(f"job:{job}")
-    got = db.acquire()
+    got = db.acquire() if refused is None else None
     if got is False:
         print(f"gbrainjob: {job} is running against this database from another container; skipped")
         return 0
     started = now_iso()
     t0 = time.monotonic()
+    deadline = t0 + JOBS[job]["timeout"]          # one clock for the brain-lock wait and the run
     tail: list[str] = []
     effect: dict = {}
-    if got is None:
-        rc, tail = 1, ["gbrainjob: database unreachable for the job lock"]
+    env = dict(os.environ)
+    brain = None
+    if refused is None and got is None:
+        refused = "gbrainjob: database unreachable for the job lock"
+    if refused is None and "brain_lock_wait" in JOBS[job]:
+        wait = JOBS[job]["brain_lock_wait"]
+        try:
+            brain, holder = take_brain_lock(job, wait)
+        except OSError as e:
+            brain, holder = None, None
+            refused = f"gbrainjob: lock error on the {BRAIN_LOCK} lock ({type(e).__name__})"
+        if refused is None and brain is None and holder is None:
+            refused = f"gbrainjob: database unreachable for the {BRAIN_LOCK} lock"
+        elif refused is None and brain is None and wait > 0:
+            refused = f"gbrainjob: {job} waited {wait} s for the {BRAIN_LOCK} lock, held by {holder}; not run"
+        elif refused is None and brain is None:
+            env["GBRAINJOB_BRAIN_LOCK_BUSY"] = holder
+    env["GBRAINJOB_DEADLINE"] = str(int(time.time() + deadline - time.monotonic()))
+    if refused:
+        rc, tail = 1, [refused]
+        print(refused, flush=True)
     else:
+        killed: list[bool] = []
         proc = subprocess.Popen(["bash", str(script), *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, start_new_session=True)
-        deadline = time.monotonic() + JOBS[job]["timeout"]
+                                text=True, start_new_session=True, env=env)
 
         def on_alarm(*_):
+            killed.append(True)
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
                 time.sleep(TERM_GRACE_S)
@@ -183,6 +262,11 @@ def run(job: str, args: list[str]) -> int:
             tail = (tail + [line])[-TAIL_LINES:]
         rc = proc.wait()
         signal.alarm(0)
+        if killed:                    # the backstop fired: a failure whatever the child exits with after it
+            rc = rc or 124
+            tail = (tail + [f"gbrainjob: {job} killed at its {JOBS[job]['timeout']} s timeout (rc={rc})"])[-TAIL_LINES:]
+    if brain:
+        brain.release()
     db.release()
     rec = {"job": job, "started": started, "ended": now_iso(), "secs": round(time.monotonic() - t0, 1), "rc": rc,
            "result": "ok" if rc == 0 else "fail", "effect": effect, "tail": tail,
