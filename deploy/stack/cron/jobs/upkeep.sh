@@ -35,8 +35,15 @@
 # tick, whatever it did, grades: the last closed round (the record's `at` when its cursor is null and it is ok; else
 # $ST/upkeep-closed-at, which this job writes only when it sees a closed ok round), an open round older than STALE_H,
 # failed steps, a step in back-off or at UPKEEP_BACKOFF_FAILURES consecutive failures, and `maintain --status`
-# (failing, overdue, off, or unreadable). Each fault class has a key constant for the fault's life; EFFECT `episode`
-# joins them, and gbrain-stack-watch pages once per episode.
+# (failing, overdue, off, or unreadable). Each fault has a key constant for the fault's life; EFFECT `faults` lists
+# them, and gbrain-stack-watch pages once per key.
+#
+# Time: `maintain` gets the time gbrainjob left this run (GBRAINJOB_DEADLINE, epoch s) minus GRADE_S, then a TERM; that
+# tick is graded like any other (outcome `out_of_time`, not a fault by itself, red only by the rules above).
+# gbrainjob's own kill at the job timeout stays the backstop only. A TERM'd run writes no record (measured on a copy of
+# the real brain: the cycle logs `aborted (SIGTERM)`, releases its lease, and the record does not move), so the next
+# tick starts the remaining work again; a round that never fits one tick goes stale and pages. On that copy (53,093
+# pages) a full round took 110-143 s, against a budget of about 4,500 s.
 set -uo pipefail
 ST="${GBRAIN_STATE_DIR:-/state}"
 GBRAIN_BIN="${GBRAIN_BIN:-/usr/local/bin/gbrain}"
@@ -44,6 +51,8 @@ PSQL="${GBRAIN_PSQL:-psql}"
 LOG="$ST/upkeep.log"
 STALE_H="${GBRAIN_UPKEEP_STALE_H:-30}"
 EMBED_USD="${GBRAIN_UPKEEP_EMBED_DAILY_USD:-0}"
+GRADE_S="${GBRAIN_UPKEEP_GRADE_S:-600}"   # kept for grading: psql 120 s + status 300 s (the grader's timeouts) + slack
+MIN_S="${GBRAIN_UPKEEP_MIN_S:-60}"        # less time left than this: do not start a round slice at all
 OUT="$ST/.upkeep-out.json"
 mkdir -p "$ST"
 : >"$OUT"
@@ -92,7 +101,21 @@ if [ -n "${GBRAINJOB_BRAIN_LOCK_BUSY:-}" ]; then
   printf '{"status": "skipped", "code": "brain_lock_busy", "message": "gbrain upkeep skipped: the brain-write lock is held (%s)"}\n' \
     "${GBRAINJOB_BRAIN_LOCK_BUSY//\"/}" >"$OUT"
 elif preflight; then
-  "$GBRAIN_BIN" maintain --unattended --runner cron --json >"$OUT" 2>>"$LOG" || rc=$?
+  if [ -z "${GBRAINJOB_DEADLINE:-}" ]; then        # run by hand, outside gbrainjob: no budget
+    "$GBRAIN_BIN" maintain --unattended --runner cron --json >"$OUT" 2>>"$LOG" || rc=$?
+  else
+    left=$(( GBRAINJOB_DEADLINE - $(date +%s) - GRADE_S ))
+    if [ "$left" -lt "$MIN_S" ]; then
+      rc=124
+    else
+      timeout -s TERM -k 60 "$left" "$GBRAIN_BIN" maintain --unattended --runner cron --json >"$OUT" 2>>"$LOG" || rc=$?
+    fi
+    if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then   # timeout's TERM (124) or its KILL after the grace (137)
+      printf '{"status": "out_of_time", "code": "budget_exhausted", "message": "gbrain upkeep: out of time after a %s s budget; the next tick runs the round again"}\n' \
+        "$left" >"$OUT"
+      rc=0
+    fi
+  fi
 fi
 
 prc=0
@@ -195,7 +218,7 @@ eff = {"status": o.get("status"), "code": o.get("code"), "last_run_at": r.get("a
        "round_started_at": (cursor or {}).get("round_started_at"), "closed_at": closed,
        "closed_age_h": round(age_h(closed), 1) if closed else None, "state": s.get("state"),
        "steps": len(steps), "steps_failed": len(failed), "embed_cap_usd": s.get("embed_daily_cap_usd"),
-       "faults": sorted(faults) or None, "episode": "|".join(sorted(faults.values())) or None}
+       "faults": sorted(faults.values()) or None}
 print(o.get("message", ""))
 for x in steps:
     if x.get("status") in ("fail", "warn") or x.get("reason") == "backed_off":

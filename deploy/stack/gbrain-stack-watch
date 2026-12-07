@@ -298,12 +298,15 @@ def main(argv=None) -> int:
                 continue
             r = json.loads(p.read_text())
             if r.get("result") != "ok":
-                # a job may name its fault episode in its EFFECT (upkeep: `episode`, constant for the life of one
-                # fault), so the hourly re-reads of one fault page once; else each failed run is its own episode
-                ep = (r.get("effect") or {}).get("episode") or r.get("ended")
-                add(f"cron-fail:{job}:{ep}",
-                    f"cron job {job} {r.get('result')} rc={r.get('rc')} at {r.get('ended')}: "
-                    + " | ".join((r.get("tail") or [])[-3:])[:400])
+                # a job may list its faults in its EFFECT (upkeep: `faults`, each key constant for the life of one
+                # fault): one finding per key, so the hourly re-reads of one fault page once and a second fault that
+                # comes and goes beside it pages on its own; else each failed run is its own episode
+                keys = (r.get("effect") or {}).get("faults") or [r.get("ended")]
+                for ep in keys:
+                    add(f"cron-fail:{job}:{ep}",
+                        f"cron job {job} {r.get('result')} rc={r.get('rc')} at {r.get('ended')}"
+                        + (f" [{ep}]" if ep != r.get("ended") else "") + ": "
+                        + " | ".join((r.get("tail") or [])[-3:])[:400])
             elif time.time() - p.stat().st_mtime > grace:
                 add(f"cron-stale:{job}", f"cron job {job}: last ok result is older than {grace // 3600} h")
     # notes are not pages: the scheduler delivers only stdout and DROPS stderr on exit 0 (hermes-agent

@@ -112,10 +112,40 @@ import waits up to 900 s for it, then fails naming the holder; its job timeout i
 The job is green only when a round CLOSED within 30 h (the record's `at` when its round is closed and clean, else the
 job's own stamp `$STATE/upkeep-closed-at`) and nothing is failing: no failed step, no step in back-off or at three
 consecutive failures, no round open longer than 30 h, `maintain --status` readable and not failing, overdue or off.
-Each fault class carries a key that stays the same for the life of the fault, and the EFFECT `episode` joins them;
-gbrain-stack-watch pages once per episode. After the first deploy that carries it, run `gbrainjob run upkeep` once:
-the watch grades the job from the stack's arm time and would otherwise page `no result since the stack was armed`
-until the first tick.
+Each fault carries a key that stays the same for the life of the fault (`stale:<last closed>`, `open:<round start>`,
+`failed:<step/scope/code,...>`, `backoff:<step/scope,...>`, `unchecked:<why>`, `refused:<code>`, `off:...`), the EFFECT
+`faults` lists them, and gbrain-stack-watch opens one finding per key: one page per fault, however the others come and
+go beside it. A failure gbrainjob writes itself carries a key too (`killed:timeout_5100s`, `unreachable:job_lock`,
+`unreachable:brain-write`, `lock_error:...`, `no_effect:rc<n>`; JOBS `fault_keys`, upkeep only: a daily job's failed
+run still pages every run).
+
+Each tick gives `maintain` the time gbrainjob left it minus 600 s, then a TERM. Such a tick ends `out_of_time` and is
+graded like any other (green while the last closed round is under 30 h old); gbrainjob's kill at 5100 s is only the
+backstop. A TERM'd run writes no record, so the next tick runs the remaining work again; a round that never fits one
+tick goes stale and pages.
+
+### First deploy on an existing brain
+
+Production on 2026-12-07 (read through the cron container): one source, `default`, no `local_path`;
+`maintenance.last_run` at 2026-12-05T10:45:12Z, runner `serve`, its round OPEN since 2026-12-05T09:55:12Z with no step
+recorded; no `maintenance.embed_daily_usd` key. So:
+
+* The first tick WRITES `maintenance.embed_daily_usd` = the site value (0). That key is the brain's, not the job's: it
+  also caps the serve's own idle upkeep (which does not run here today). Undo:
+  `docker exec -u 502:20 gbrain-cron-1 gbrain config unset maintenance.embed_daily_usd` (back to upstream's $1/day).
+* The first ticks are red until a round closes: `stale:none` (no closed round seen yet) and `open:2026-12-05T09:55:12.408Z`
+  (the open round is older than 30 h), one page each, not one per tick.
+* Rehearsal on a copy of this brain (card t_83265297, 2026-12-07: the nas-fleet standby copied into a scratch Postgres,
+  embed cap 0, a counting stand-in for OpenAI and Anthropic). Resuming the 12-05 round: 112 s, round closed; 149 pages
+  changed, only their `emotional_weight` (recompute_emotional_weight); no body, content_hash, slug or deleted_at
+  changed, none added or removed; 53,090 page_facts_reconcile rows written, a `conversations` source row
+  (transcript_archive), no takes, no facts. A full fresh round: 111 s, no page changed, bookkeeping_gc deleted 0 rows.
+  0 embedding or chat calls in all of it.
+* Order: deploy just after the top of an hour (so no tick starts during the deploy), then run one round by hand under
+  the lock and read it:
+  `docker exec -u 502:20 gbrain-cron-1 gbrainjob run upkeep` (gbrainjob takes the brain-write lock; a hand run gets the
+  same 5100 s budget as a tick), then `gbrainjob show upkeep` and `gbrain maintain --status`. Until that run the watch
+  also pages `no result since the stack was armed`.
 
 Deploy a new gbrain version = PR that moves `hosts/studio.toml` `revision` + the three image tags to the new master
 sha, then `build`, `up`. No more `git -C ~/gbrain/app merge --ff-only` + `launchctl kickstart`.
