@@ -283,7 +283,19 @@ def test_drill_refuses_a_profile_naming_production_targets(script, tmp_path):
     r = subprocess.run([sys.executable, str(STACK / script), "--host-file", str(hf), "--drill"],
                        capture_output=True, text=True)
     assert r.returncode == 2 and "pg_container=gbrain-pg" in r.stderr and "ports.serve=8199" in r.stderr, r.stderr
-    assert W.drill_clashes(W.load_host("studio-proof", None, "/tmp/nowhere")) == []
+    assert W.drill_check(W.load_host("studio-proof", None, "/tmp/nowhere")) == ("safe", [])
+
+
+def test_drill_check_has_three_answers(tmp_path, monkeypatch):
+    """Operator 12-06 19:46 (Prism ec87f37cfd89): safe, collision, NOT CHECKED. No site/hosts means zero production
+    profiles were compared: not-checked, never safe."""
+    h = W.load_host("studio-proof", None, "/tmp/nowhere")
+    clash = {**h, "pg_container": W.load_host("studio", None, "/tmp/nowhere")["pg_container"]}
+    assert W.drill_check(clash)[0] == "collision"
+    monkeypatch.setattr(W, "HERE", tmp_path)                       # a checkout with no site/hosts
+    verdict, why = W.drill_check(h)
+    assert verdict == "not-checked" and "no production profile" in why[0], why
+    assert "NOT CHECKED" in W.drill_refusal(h, True) and W.drill_refusal(h, False) is None
 
 
 def test_c14_runs_the_watch_once_in_check_mode(monkeypatch, capsys):

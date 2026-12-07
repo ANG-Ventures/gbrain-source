@@ -266,8 +266,8 @@ def main(argv=None) -> int:
         ap.error("--drill is for a scratch host profile, not the production project")
     if h["compose_project"] != "gbrain" and not a.drill:
         ap.error(f"project {h['compose_project']!r} is not production: add --drill")
-    if a.drill and (clash := W.drill_clashes(h)):
-        ap.error("drill profile names production targets: " + "; ".join(clash))
+    if a.drill and (why := W.drill_refusal(h, a.apply)):
+        ap.error(why)
     w = W.Window("gbrain-cutover", a.apply, a.drill)
     rc = w.run_steps(steps(h, a.drill))
     if rc == 0 and a.apply and not a.drill:

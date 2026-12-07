@@ -119,10 +119,11 @@ def page_new(findings: list[tuple[str, str]], state: Path, extra: dict | None = 
 
 
 # Paths that never run inside a stack container: the operator's host tools, the site (host profiles, owner values and
-# secret references, read by render only; `hosts` is the one-release symlink to site/hosts), docs and tests.
+# secret references, read by render only; deploy/stack/hosts/ is where the profiles lived before refactor 4.1: a diff
+# from an older pin lists those paths when git does not pair the move as renames), docs and tests.
 # A master that moved past the pin ONLY in these still runs the pinned code (the pin PR itself is such a commit: the
 # pin names its parent M, so master == P != M by construction, card t_bb0e9194).
-HOST_TOOLING = ("deploy/stack/site/", "deploy/stack/hosts", "deploy/stack/tests/", "deploy/stack/README.md", "deploy/stack/STANDBY.md",
+HOST_TOOLING = ("deploy/stack/site/", "deploy/stack/hosts/", "deploy/stack/tests/", "deploy/stack/README.md", "deploy/stack/STANDBY.md",
                 "deploy/stack/gbrainctl",
                 "deploy/stack/gbrain-stack-watch", "deploy/stack/gbrain-cutover", "deploy/stack/gbrain-rollback",
                 "deploy/stack/window_lib.py", "deploy/stack/rollback-launchd.sh")

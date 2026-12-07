@@ -167,10 +167,12 @@ def load_host(host: str | None, host_file: str | None, stack_dir: str | None) ->
     return h
 
 
-def drill_clashes(h: dict) -> list[str]:
-    """A --drill profile's docker targets that a production profile (hosts/*.toml with compose_project "gbrain")
+def drill_check(h: dict) -> tuple[str, list[str]]:
+    """A --drill profile's docker targets that a production profile (site/hosts/*.toml with compose_project "gbrain")
     also names: pg container, data volume, published ports. C4/C5 act on pg_container outside compose, so the
-    project-name guard alone let a scratch profile stop the live database (Prism e8731ada0c50)."""
+    project-name guard alone let a scratch profile stop the live database (Prism e8731ada0c50). Three answers:
+    ("safe", []), ("collision", [what]), ("not-checked", [why]): zero production profiles found compared nothing,
+    which is never "safe" (Prism ec87f37cfd89)."""
     out, checked = [], 0
     for p in sorted((HERE / "site" / "hosts").glob("*.toml")):
         prod = tomllib.loads(p.read_text())
@@ -184,9 +186,24 @@ def drill_clashes(h: dict) -> list[str]:
         for k, v in sorted((h.get("ports") or {}).items()):
             if v in prod_ports:
                 out.append(f"ports.{k}={v} is a {p.name} port")
-    if not checked:   # nothing checked is not "no clash": a drill needs the production profiles to compare against
-        out.append(f"no production profile (compose_project \"gbrain\") under {HERE / 'site' / 'hosts'} to check against")
-    return out
+    if out:
+        return "collision", out
+    if not checked:
+        return "not-checked", [f"no production profile (compose_project \"gbrain\") under {HERE / 'site' / 'hosts'}"]
+    return "safe", []
+
+
+def drill_refusal(h: dict, apply: bool) -> str | None:
+    """Why a --drill run must not start, or None. A collision refuses always; NOT CHECKED refuses an applied drill
+    and is printed on a dry run (which changes nothing)."""
+    verdict, why = drill_check(h)
+    if verdict == "collision":
+        return "drill profile names production targets: " + "; ".join(why)
+    if verdict == "not-checked":
+        if apply:
+            return "drill collision check NOT CHECKED, refusing --apply: " + "; ".join(why)
+        print("DRILL-CHECK=not-checked " + "; ".join(why) + " (dry run continues; --apply refuses)", file=sys.stderr)
+    return None
 
 
 def gbrainctl(h: dict, *args: str) -> list[str]:

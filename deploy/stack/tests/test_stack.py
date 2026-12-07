@@ -1028,10 +1028,17 @@ def test_break_glass_runs_in_a_checkout_without_site(tmp_path, fake_op, capsys):
     out = r.stdout + r.stderr
     assert "RESULT=" in r.stdout and "mode=dry-run" in r.stdout, out[-800:]
     assert "Traceback" not in out and "site" not in out.replace(str(tmp_path), ""), out[-800:]
-    # a drill without the site cannot prove it names no production target: refused, not waved through (Prism ec87f37cfd89)
-    r = subprocess.run([sys.executable, str(co / "gbrain-rollback"), "--host-file", str(hf), "--stack-dir", str(run),
-                        "--drill"], capture_output=True, text=True, timeout=120)
-    assert r.returncode == 2 and "no production profile" in r.stderr, r.stdout[-400:] + r.stderr[-400:]
+    # a drill without site/hosts compared nothing: NOT CHECKED, never "safe" (Prism ec87f37cfd89, operator 12-06 19:46).
+    # The applied drill refuses before any step (PATH holds no docker, so a regression cannot reach one); the dry run
+    # says NOT CHECKED and runs.
+    nobin = tmp_path / "nobin"
+    nobin.mkdir()
+    drill = [sys.executable, str(co / "gbrain-rollback"), "--host-file", str(hf), "--stack-dir", str(run), "--drill"]
+    r = subprocess.run([*drill, "--apply"], capture_output=True, text=True, timeout=120,
+                       env={**os.environ, "PATH": str(nobin)})
+    assert r.returncode == 2 and "NOT CHECKED" in r.stderr and "RESULT=" not in r.stdout, r.stdout[-400:] + r.stderr[-400:]
+    r = subprocess.run(drill, capture_output=True, text=True, timeout=120)
+    assert "DRILL-CHECK=not-checked" in r.stderr and "mode=dry-run" in r.stdout, r.stdout[-400:] + r.stderr[-400:]
     if shutil.which("docker"):
         r = subprocess.run([sys.executable, str(co / "gbrainctl"), "compose", "--host-file", str(hf), "--stack-dir",
                             str(run), "--", "config", "-q"], capture_output=True, text=True)
