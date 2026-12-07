@@ -159,7 +159,7 @@ def sh(*cmd: str, timeout: float = 60, input: str | None = None) -> tuple[int, s
 
 
 def load_host(host: str | None, host_file: str | None, stack_dir: str | None) -> dict:
-    p = Path(host_file) if host_file else HERE / "hosts" / f"{host}.toml"
+    p = Path(host_file) if host_file else HERE / "site" / "hosts" / f"{host}.toml"
     h = tomllib.loads(p.read_text())
     h["_stack"] = Path(os.path.expanduser(stack_dir or h["stack_dir"]))
     h["_hostargs"] = (["--host-file", str(p)] if host_file else ["--host", str(host)]) + \
@@ -172,7 +172,7 @@ def drill_clashes(h: dict) -> list[str]:
     also names: pg container, data volume, published ports. C4/C5 act on pg_container outside compose, so the
     project-name guard alone let a scratch profile stop the live database (Prism e8731ada0c50)."""
     out = []
-    for p in sorted((HERE / "hosts").glob("*.toml")):
+    for p in sorted((HERE / "site" / "hosts").glob("*.toml")):
         prod = tomllib.loads(p.read_text())
         if prod.get("compose_project") != "gbrain":
             continue

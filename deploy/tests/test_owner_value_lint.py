@@ -39,9 +39,9 @@ class OwnerValueLint(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name) / "r"
-        (self.repo / "deploy" / "stack" / "hosts").mkdir(parents=True)
+        (self.repo / "deploy" / "stack" / "site" / "hosts").mkdir(parents=True)
         (self.repo / "deploy" / "stack" / "a.py").write_text("PORT = 8199\n")
-        (self.repo / "deploy" / "stack" / "hosts" / "h.toml").write_text(
+        (self.repo / "deploy" / "stack" / "site" / "hosts" / "h.toml").write_text(
             'lan_ip = "10.37.10.18"\ngit_name = "x"\nop_reader = "~/.hermes/scripts/op-cached-read"\n')
         git(self.repo, "init", "-q")
         self.cfg = Path(self.tmp.name) / "c.json"

@@ -21,7 +21,9 @@ LOG="$ST/nightly-sync.log"
 STAMP="$ST/last-nightly-sync"
 SKIPS_FILE="$ST/nightly-skips"
 AUDIT_LOCK="$ST/.audit-lock"
-ROOTS="${GBRAIN_NIGHTLY_ROOTS:-vault x-bookmarks personal entities topics media/by-channel media/collections media/non-video media/by-creator media/books}"
+# the import roots are a site value (site/site.toml nightly_roots, rendered comma-separated): no built-in default
+ROOTS="${GBRAIN_IMPORT_ROOTS:?GBRAIN_IMPORT_ROOTS unset (gbrainctl render writes it from site/site.toml)}"
+ROOTS="${ROOTS//,/ }"
 DRY_RUN=0
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
 

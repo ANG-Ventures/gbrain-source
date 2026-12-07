@@ -2,8 +2,9 @@
 """gbrainctl: the gbrain stack operator CLI (card t_ab2fcba3). mem0ctl's shapes (mem0-selfhost-deploy bin/mem0ctl,
 lib/mem0ctl/{render,compose,up}.py), one stdlib-only file (python >= 3.11 for tomllib):
 
-  gbrainctl render  --host H              write <stack>/.env + <stack>/secrets/* from env.schema.toml, hosts/H.toml
-                                          and 1Password (op-cached-read). Deterministic: no timestamp in the header.
+  gbrainctl render  --host H              write <stack>/.env + <stack>/secrets/* from env.schema.toml, site/hosts/H.toml,
+                                          site/site.toml and the references in site/secrets.toml (op-cached-read).
+                                          Deterministic: no timestamp in the header.
   gbrainctl compose --host H -- ARGS      the ONLY sanctioned docker compose entrypoint: clean env (PATH, HOME,
                                           DOCKER_HOST), the rendered --env-file, -p and every -f from the host file
   gbrainctl up      --host H [--allow-prod] [-- SERVICES]   render, then compose up -d
@@ -41,7 +42,8 @@ import tomllib  # noqa: E402
 
 STACK_REPO = Path(__file__).resolve().parent                 # deploy/stack in the checkout this file lives in
 SCHEMA = STACK_REPO / "env.schema.toml"
-HOSTS = STACK_REPO / "hosts"
+SITE = STACK_REPO / "site"     # this install's values; always the checkout's own (no override: every process reads one site)
+HOSTS = SITE / "hosts"
 PROD_PROJECT = "gbrain"
 # compose subcommands that only read state: free on prod. Default-deny: any other verb (and any verb compose adds
 # later) needs --allow-prod on the production project.
@@ -84,6 +86,11 @@ def load_host(name: str | None, host_file: str | None) -> dict:
     return h
 
 
+def load_site() -> tuple[dict, dict]:
+    """-> (site/site.toml, site/secrets.toml [refs]): the owner values every host of this install shares."""
+    return load_toml(SITE / "site.toml"), load_toml(SITE / "secrets.toml").get("refs") or {}
+
+
 def lookup(h: dict, dotted: str):
     cur = h
     for part in dotted.split("."):
@@ -118,6 +125,8 @@ def fill(template: str, h: dict, label: str) -> str:
         try:
             v = lookup(h, tok)
         except KeyError:
+            if tok.startswith("site."):
+                raise RenderError(f"{label}: {SITE / 'site.toml'} has no `{tok[5:]}`")
             raise RenderError(f"{label}: host profile {h['_file']} has no `{tok}`")
         if isinstance(v, (dict, list)):
             raise RenderError(f"{label}: host value `{tok}` is not a scalar")
@@ -166,8 +175,10 @@ def note_field(body: str, field: str, label: str) -> str:
     raise RenderError(f"{label}: field {field} not found in its 1P note")
 
 
-def resolve(schema: dict, h: dict, reader: OpReader | None):
-    """-> ({KEY: value} in schema order, {relpath: bytes}, [features off])."""
+def resolve(schema: dict, h: dict, reader: OpReader | None, site: dict, refs: dict):
+    """-> ({KEY: value} in schema order, {relpath: bytes}, [features off]). Templates see the host profile and, as
+    {site.<key>}, site/site.toml; a 1p file's `secret` names its reference in site/secrets.toml [refs]."""
+    h = {**h, "site": site}
     keys: dict[str, str] = {}
     for k in schema.get("key", []):
         name = k["name"]
@@ -194,7 +205,10 @@ def resolve(schema: dict, h: dict, reader: OpReader | None):
         elif f["source"] == "1p":
             if reader is None:
                 raise RenderError(f"{label}: needs 1Password but no reader is configured")
-            raw = reader.read(f["ref"], label, optional=bool(f.get("optional")))
+            ref = refs.get(f.get("secret", ""))
+            if not ref:
+                raise RenderError(f"{label}: secret {f.get('secret')!r} has no reference in {SITE / 'secrets.toml'}")
+            raw = reader.read(ref, label, optional=bool(f.get("optional")))
             if raw is None:
                 files[f["path"]] = b""
                 off.append(f["path"] + "(optional,unread)")
@@ -220,7 +234,7 @@ def resolve(schema: dict, h: dict, reader: OpReader | None):
 def git_sha() -> str:
     r = subprocess.run(["git", "-C", str(STACK_REPO), "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True)
     sha = r.stdout.strip() if r.returncode == 0 else "nogit"
-    d = subprocess.run(["git", "-C", str(STACK_REPO), "status", "--porcelain", "--", "env.schema.toml", "hosts"],
+    d = subprocess.run(["git", "-C", str(STACK_REPO), "status", "--porcelain", "--", "env.schema.toml", "site", "hosts"],
                        capture_output=True, text=True)
     return sha + ("-dirty" if d.stdout.strip() else "")
 
@@ -271,7 +285,7 @@ def cmd_render(a) -> int:
             # another host's stack dir (e.g. --host studio-proof --stack-dir <prod>): rendering would overwrite its
             # .env and secrets/* with this host's values
             die(f"refusing render for host {h['name']!r}: {stack / '.env'} was rendered for host {other!r}")
-        keys, files, off = resolve(schema, h, OpReader(h))
+        keys, files, off = resolve(schema, h, OpReader(h), *load_site())
     except RenderError as e:
         die(f"render failed: {e}")
     text = (f"# RENDERED by gbrainctl {git_sha()} schema={schema_sha()} from hosts/{h['name']}.toml; do not edit\n"

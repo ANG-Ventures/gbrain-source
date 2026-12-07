@@ -266,7 +266,7 @@ def test_r4_enqueue_argv_is_accepted_by_the_real_detached_run(tmp_path):
 @pytest.mark.parametrize("script", ["gbrain-cutover", "gbrain-rollback"])
 def test_scripts_refuse_wrong_mode_pairing(script, tmp_path):
     hf = tmp_path / "d.toml"
-    hf.write_text((STACK / "hosts" / "studio.toml").read_text().replace('compose_project = "gbrain"',
+    hf.write_text((STACK / "site" / "hosts" / "studio.toml").read_text().replace('compose_project = "gbrain"',
                                                                          'compose_project = "gbrain-drill"'))
     run = lambda *a: subprocess.run([sys.executable, str(STACK / script), *a], capture_output=True, text=True)  # noqa
     assert run("--host-file", str(hf)).returncode == 2                      # scratch project without --drill
@@ -278,7 +278,7 @@ def test_drill_refuses_a_profile_naming_production_targets(script, tmp_path):
     """Prism e8731ada0c50: a scratch project whose pg container / volume / ports are production's is refused before
     any step runs (C4/C5 act on pg_container outside compose)."""
     hf = tmp_path / "d.toml"
-    hf.write_text((STACK / "hosts" / "studio.toml").read_text().replace('compose_project = "gbrain"',
+    hf.write_text((STACK / "site" / "hosts" / "studio.toml").read_text().replace('compose_project = "gbrain"',
                                                                          'compose_project = "gbrain-drill"'))
     r = subprocess.run([sys.executable, str(STACK / script), "--host-file", str(hf), "--drill"],
                        capture_output=True, text=True)

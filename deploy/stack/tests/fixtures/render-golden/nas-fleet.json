@@ -1,7 +1,7 @@
 {
   "host": "nas-fleet",
-  "render": "RENDER=ok host=nas-fleet keys=26 files=10 changed=11 skipped=-",
-  "env_sha256_without_header": "b5e77525362fa426bc9affc76da24af33314cc432a3ab71283cfd19396526c6c",
+  "render": "RENDER=ok host=nas-fleet keys=27 files=10 changed=11 skipped=-",
+  "env_sha256_without_header": "cc1f7a5643a9a196c687b72d6bc09d8852f146fd0c6a8932c13556ddbbe1f397",
   "env_keys": [
     "GBRAIN_PROJECT",
     "COMPOSE_PROFILES",
@@ -26,6 +26,7 @@
     "GBRAIN_BACKUP_STAMP_DIR",
     "GBRAIN_GIT_NAME",
     "GBRAIN_GIT_EMAIL",
+    "GBRAIN_IMPORT_ROOTS",
     "GBRAIN_RESTIC_REPO",
     "GBRAIN_RESTIC_HOST",
     "GBRAIN_RESTIC_INIT_OK"
@@ -54,6 +55,7 @@
     "GBRAIN_BACKUP_STAMP_DIR": "516dab26644669cabfe0d359553047968b50058e759cdc548373864accecdd10",
     "GBRAIN_GIT_NAME": "f45527eb13cc34e910d33b2afa3c48347be1d7d52563b29c4643ba2e2ffcd2fb",
     "GBRAIN_GIT_EMAIL": "99066433d485bdfac85b89c8e252f8bdc0dbd26790bcb1f5d9e05bebea9a4c68",
+    "GBRAIN_IMPORT_ROOTS": "859097c409290c2b2e1b0827383aa1a31fb8ed099f2de144087e78ed41394b75",
     "GBRAIN_RESTIC_REPO": "4ac6f646381b8e47c745db0111cce03b619116b6f3bd6a7feb0fdfe3b8a032ee",
     "GBRAIN_RESTIC_HOST": "a06ee6e21e6e67c2affcbd9370aa8bef1a0f9fc1b4cbc855f8d3f934310ee54f",
     "GBRAIN_RESTIC_INIT_OK": "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9"

@@ -6,8 +6,9 @@
 
 Same design as ANG-Ventures/mem0-selfhost-deploy stack-tools/portability_lint.py: one value of ONE owner (our
 addresses, vault, relay, pager, name, corpus) must not sit in product code under deploy/. Every tracked file under
-deploy/ is scanned, except: *.md, *.lock, any tests/ or fixtures/ path component, test_*.py, the host-profile dir
-deploy/stack/hosts/ (the one place a host value belongs), this lint and its config, and `allow_paths` {path: reason}.
+deploy/ is scanned, except: *.md, *.lock, any tests/ or fixtures/ path component, test_*.py, the site
+deploy/stack/site/ (host profiles, owner values and secret references: the one place an owner value belongs), this
+lint and its config, and `allow_paths` {path: reason}.
 A line carrying `noqa: owner-value` is not counted in any class; it is counted in its own ratchet row `noqa`
 (baseline["noqa"]), so a marker cannot be added unseen.
 
@@ -18,7 +19,7 @@ Classes (the patterns live in the config, so this file names no owner value):
   relay           our subscription relay: lane names, the relay port key, relay port numbers
   pager           a channel id on a line that names a channel/alert/page, our alerts channel, our notifier
   owner_identity  the owner's name and handles, his OS account as a literal, our org, a .ace name
-  nightly_import  the nightly import roots as a built-in default, and a commit author outside hosts/
+  nightly_import  the nightly import roots as a built-in default, and a commit author outside the site
 
 Ratchet: `baseline` {class: {path: {"count": n, "lines": [...]}}}. The gate is per CLASS: the class's total hits
 must not exceed the sum of its rows (operator ruling 2026-12-06 13:01), so moving or renaming a counted file passes.
@@ -53,7 +54,7 @@ REPO = HERE.parents[1]
 CONFIG = HERE.with_suffix(".json")
 SCAN_ROOT = "deploy"
 SKIP_DIRS = ("tests", "fixtures")
-HOSTS_DIR = "deploy/stack/hosts/"
+SITE_DIR = "deploy/stack/site/"
 SELF = ("deploy/owner_value_lint.py", "deploy/owner_value_lint.json")
 NOQA = "noqa: owner-value"
 CLASSES = ("host_literal", "secret_ref", "relay", "pager", "owner_identity", "nightly_import")
@@ -73,7 +74,7 @@ def tracked(repo: Path) -> list[str]:
 
 def scanned(rel: str) -> bool:
     parts = rel.split("/")
-    return not (rel.endswith((".md", ".lock")) or rel.startswith(HOSTS_DIR) or rel in SELF
+    return not (rel.endswith((".md", ".lock")) or rel.startswith(SITE_DIR) or rel in SELF
                 or parts[-1].startswith("test_") or any(x in SKIP_DIRS for x in parts[:-1]))
 
 
@@ -200,7 +201,7 @@ def check(found: dict, cfg: dict, label: str = "") -> tuple[list[dict], list[dic
             fails.append({"rule": cls, "count": n, "baseline": b,
                           "msg": f"{label}{cls} total {n} hit(s), baseline total {b} (over its row: "
                                  f"{', '.join(over) or 'none'}). An owner value belongs in "
-                                 f"deploy/stack/hosts/<name>.toml or the site, read through the render."})
+                                 f"deploy/stack/site/ (hosts/<name>.toml, site.toml, secrets.toml), read through the render."})
         elif n < b:
             infos.append({"rule": f"{cls}_baseline_stale", "count": n, "baseline": b,
                           "msg": f"{label}{cls} total {n} hit(s), baseline total {b}: lower the count to {n}"})

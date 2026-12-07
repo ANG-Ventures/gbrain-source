@@ -25,8 +25,6 @@ stack_uid        = 1000
 stack_gid        = 1000
 gbrain_home      = "/srv/gbrain-standby/drill-t_dd1e1edb/b/gbrain"
 brain_source     = "/srv/gbrain-standby/drill-t_dd1e1edb/b/gbrain/brain"
-git_name         = "gbrain-swapdrill"
-git_email        = "gbrain-swapdrill@localhost"
 receipts_dir     = "@RIG@/receipts-b"
 backup_stamp_dir = "@RIG@/stamps-b"
 restic           = { repo = "/nonexistent/drill-never-armed", host = "gbrain-swapdrill-b", init_ok = 0 }

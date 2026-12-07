@@ -79,7 +79,7 @@ def fake_op(tmp_path, monkeypatch):
 
 
 def render(host: str, stack: Path, capsys, extra=()):
-    rc = gbrainctl.main(["render", "--host-file", str(STACK / "hosts" / f"{host}.toml"), "--stack-dir", str(stack),
+    rc = gbrainctl.main(["render", "--host-file", str(STACK / "site" / "hosts" / f"{host}.toml"), "--stack-dir", str(stack),
                          *extra])
     return rc, capsys.readouterr()
 
@@ -98,7 +98,7 @@ def test_render_proof_is_deterministic_and_secret_free_on_stdout(tmp_path, fake_
 
 
 def test_render_studio_tunnel_and_nas_files_are_decoded(tmp_path, fake_op, capsys):
-    h = (STACK / "hosts" / "studio.toml").read_text()
+    h = (STACK / "site" / "hosts" / "studio.toml").read_text()
     if "<" in h.split("revision", 1)[1].split("\n", 1)[0]:
         pinned = re.sub(r'(revision\s*=\s*)"[^"]*"', r'\1"' + "a" * 40 + '"', h)
         pinned = re.sub(r'(_image\s*=\s*"gbrain-[a-z]+:)[^"]*"', r'\1aaaaaaaaaaaa-arm64"', pinned)
@@ -116,7 +116,7 @@ def test_render_studio_tunnel_and_nas_files_are_decoded(tmp_path, fake_op, capsy
 
 
 def test_render_refuses_placeholder_pin(tmp_path, fake_op, capsys):
-    h = (STACK / "hosts" / "studio-proof.toml").read_text()
+    h = (STACK / "site" / "hosts" / "studio-proof.toml").read_text()
     bad = re.sub(r'(revision\s*=\s*)"[^"]*"', r'\1"<merge sha>"', h)
     hf = tmp_path / "bad.toml"
     hf.write_text(bad)
@@ -126,15 +126,32 @@ def test_render_refuses_placeholder_pin(tmp_path, fake_op, capsys):
     assert "GBRAIN_REVISION" in capsys.readouterr().err
 
 
+def alt_site(tmp_path, monkeypatch, secrets_text: str) -> None:
+    """A copy of the site whose secrets.toml is `secrets_text` (the host profiles stay the checkout's)."""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "site.toml").write_text((STACK / "site" / "site.toml").read_text())
+    (site / "secrets.toml").write_text(secrets_text)
+    monkeypatch.setattr(gbrainctl, "SITE", site)
+
+
 def test_render_fails_closed_on_missing_required_secret(tmp_path, fake_op, capsys, monkeypatch):
-    schema = (STACK / "env.schema.toml").read_text().replace("zizaufjihwcwxk6am5rga5xpgm", "MISSING")
-    alt = tmp_path / "schema.toml"
-    alt.write_text(schema)
-    monkeypatch.setattr(gbrainctl, "SCHEMA", alt)
+    secrets = (STACK / "site" / "secrets.toml").read_text().replace("zizaufjihwcwxk6am5rga5xpgm", "MISSING")
+    alt_site(tmp_path, monkeypatch, secrets)
     with pytest.raises(SystemExit):
         render("studio-proof", tmp_path / "s", capsys)
     err = capsys.readouterr().err
     assert "secrets/openai-key" in err and "SECRETVALUE" not in err
+
+
+def test_render_fails_closed_on_a_secret_the_site_does_not_map(tmp_path, fake_op, capsys, monkeypatch):
+    secrets = re.sub(r"(?m)^openai-key\s*=.*\n", "", (STACK / "site" / "secrets.toml").read_text())
+    alt_site(tmp_path, monkeypatch, secrets)
+    with pytest.raises(SystemExit):
+        render("studio-proof", tmp_path / "s", capsys)
+    err = capsys.readouterr().err
+    assert "secrets/openai-key: secret 'openai-key' has no reference in" in err and "secrets.toml" in err
+    assert not (tmp_path / "s" / ".env").exists()
 
 
 def test_config_json_is_live_config_with_instack_reranker(tmp_path, fake_op, capsys):
@@ -158,7 +175,7 @@ def test_compose_refuses_global_flag_and_unrendered_env(tmp_path, capsys):
 
 def test_up_refuses_prod_without_allow_prod(tmp_path, capsys):
     with pytest.raises(SystemExit) as e:
-        gbrainctl.main(["up", "--host-file", str(STACK / "hosts" / "studio.toml"), "--stack-dir", str(tmp_path)])
+        gbrainctl.main(["up", "--host-file", str(STACK / "site" / "hosts" / "studio.toml"), "--stack-dir", str(tmp_path)])
     assert e.value.code == 3
 
 
@@ -168,7 +185,7 @@ def test_compose_config_accepts_rendered_env(tmp_path, fake_op, capsys, host):
     stack = tmp_path / "stack"
     shutil.copytree(STACK, stack, ignore=shutil.ignore_patterns("tests", "__pycache__"))
     render(host, stack, capsys)
-    h = tomllib.loads((STACK / "hosts" / f"{host}.toml").read_text())
+    h = tomllib.loads((STACK / "site" / "hosts" / f"{host}.toml").read_text())
     argv = gbrainctl.compose_argv({**h, "_file": host}, stack) + ["config", "-q"]
     r = subprocess.run(argv, capture_output=True, text=True)
     if "docker compose" in r.stderr and "not a docker command" in r.stderr:
@@ -192,7 +209,7 @@ esac
 @pytest.fixture()
 def prod_stack(tmp_path, monkeypatch):
     """A host file for the production project `gbrain`, a rendered-looking .env and a fake docker on PATH."""
-    h = (STACK / "hosts" / "studio-proof.toml").read_text().replace('"gbrain-proof"', '"gbrain"', 1)
+    h = (STACK / "site" / "hosts" / "studio-proof.toml").read_text().replace('"gbrain-proof"', '"gbrain"', 1)
     assert 'compose_project = "gbrain"' in h
     hf = tmp_path / "prod.toml"
     hf.write_text(h)
@@ -240,7 +257,7 @@ def test_compose_read_only_verbs_need_no_allow_prod(prod_stack, verb, allow):
 
 def test_compose_non_prod_project_needs_no_allow_prod(prod_stack, tmp_path):
     _, stack, log = prod_stack
-    rc = gbrainctl.main(["compose", "--host-file", str(STACK / "hosts" / "studio-proof.toml"), "--stack-dir",
+    rc = gbrainctl.main(["compose", "--host-file", str(STACK / "site" / "hosts" / "studio-proof.toml"), "--stack-dir",
                          str(stack), "--", "down"])
     assert rc == 0 and "-p gbrain-proof" in log.read_text()
 
@@ -256,7 +273,7 @@ def _status(prod_stack, monkeypatch, capsys, rows, label, ps_rc=0):
 
 
 def test_status_ok_only_when_every_built_service_carries_the_pin(prod_stack, monkeypatch, capsys):
-    pin = tomllib.loads((STACK / "hosts" / "studio-proof.toml").read_text())["revision"]
+    pin = tomllib.loads((STACK / "site" / "hosts" / "studio-proof.toml").read_text())["revision"]
     rows = "gbrain-pg postgres pgvector Up\ngbrain-server-1 server gbrain-server:x Up\n"
     rc, out = _status(prod_stack, monkeypatch, capsys, rows, pin)
     assert rc == 0 and "STATUS=ok" in out
@@ -287,11 +304,52 @@ def test_nightly_gate_counts_every_import_extension(tmp_path, newfile, expect):
     if newfile:
         (gb / "brain" / newfile).write_text("new")                  # mtime now: newer than the stamp
     env = {**os.environ, "GBRAIN_HOME": str(gb), "GBRAIN_STATE_DIR": str(st), "GBRAIN_CRON_LIB": str(lib),
-           "GBRAIN_NIGHTLY_ROOTS": "vault"}
+           "GBRAIN_IMPORT_ROOTS": "vault"}
     r = subprocess.run(["bash", str(STACK / "cron" / "jobs" / "nightly-sync.sh")], env=env, capture_output=True,
                        text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert expect in r.stdout, r.stdout
+
+
+# ---- refactor 4.1 (t_f692ef58): the import roots are the site's, rendered comma-separated; no built-in default ----
+# The list nightly-sync.sh carried as its default before 4.1; the site's value must be the same roots in the same order.
+PRE_SITE_ROOTS = ("vault x-bookmarks personal entities topics media/by-channel media/collections media/non-video "
+                  "media/by-creator media/books").split()
+
+
+def _dry_night(tmp_path, roots):
+    gb, st, lib = tmp_path / "gb", tmp_path / "state", tmp_path / "lib"
+    for d in ("vault", "media/books"):
+        (gb / "brain" / d).mkdir(parents=True)
+    st.mkdir()
+    lib.mkdir()
+    shutil.copy(STACK / "cron" / "lib" / "import-exts.sh", lib)
+    (lib / "audit_lock.py").write_text("import sys; sys.exit(0)\n")
+    env = {k: v for k, v in os.environ.items() if k != "GBRAIN_IMPORT_ROOTS"}
+    env.update({"GBRAIN_HOME": str(gb), "GBRAIN_STATE_DIR": str(st), "GBRAIN_CRON_LIB": str(lib)})
+    if roots is not None:
+        env["GBRAIN_IMPORT_ROOTS"] = roots
+    r = subprocess.run(["bash", str(STACK / "cron" / "jobs" / "nightly-sync.sh"), "--dry-run"], env=env,
+                       capture_output=True, text=True)
+    return r, gb / "brain"
+
+
+def test_site_import_roots_are_the_pre_site_default():
+    site = tomllib.loads((STACK / "site" / "site.toml").read_text())
+    assert site["nightly_roots"].split(",") == PRE_SITE_ROOTS
+
+
+def test_nightly_imports_each_comma_separated_root_in_order(tmp_path):
+    r, brain = _dry_night(tmp_path, "media/books,absent,vault")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert [l for l in r.stdout.splitlines() if l.startswith("DRY-RUN: would import")] == [
+        f"DRY-RUN: would import {brain}/media/books", f"DRY-RUN: would import {brain}/vault"]
+
+
+def test_nightly_without_import_roots_fails_and_imports_nothing(tmp_path):
+    r, _ = _dry_night(tmp_path, None)
+    assert r.returncode != 0 and "GBRAIN_IMPORT_ROOTS unset" in r.stderr, r.stdout + r.stderr
+    assert "would import" not in r.stdout
 
 
 def test_gate_and_import_share_one_extension_list():
@@ -319,7 +377,7 @@ def test_images_run_as_the_stack_uid(img):
 def test_compose_refuses_forwarded_project_override(prod_stack, capsys, args, allow):
     _, stack, log = prod_stack
     with pytest.raises(SystemExit) as e:
-        gbrainctl.main(["compose", "--host-file", str(STACK / "hosts" / "studio-proof.toml"), "--stack-dir", str(stack)]
+        gbrainctl.main(["compose", "--host-file", str(STACK / "site" / "hosts" / "studio-proof.toml"), "--stack-dir", str(stack)]
                        + (["--allow-prod"] if allow else []) + ["--"] + args)
     assert e.value.code == 64
     assert "refusing compose project override" in capsys.readouterr().err
@@ -329,7 +387,7 @@ def test_compose_refuses_forwarded_project_override(prod_stack, capsys, args, al
 def test_updown_refuses_forwarded_project_override(prod_stack, capsys):
     _, stack, log = prod_stack
     with pytest.raises(SystemExit) as e:
-        gbrainctl.main(["down", "--host-file", str(STACK / "hosts" / "studio-proof.toml"), "--stack-dir", str(stack),
+        gbrainctl.main(["down", "--host-file", str(STACK / "site" / "hosts" / "studio-proof.toml"), "--stack-dir", str(stack),
                         "--", "--project-name=gbrain"])
     assert e.value.code == 64 and not log.exists()
 
@@ -421,7 +479,7 @@ def _night(tmp_path, lock_index, extract_rc=0):
     gbrain.write_text(f'#!/bin/sh\necho "$* budget_ms=$GBRAIN_EXTRACT_TIME_BUDGET_MS" >> "{bindir}/calls"\nexit {extract_rc}\n')
     gbrain.chmod(0o755)
     env = {**os.environ, "GBRAIN_HOME": str(gb), "GBRAIN_STATE_DIR": str(st), "GBRAIN_CRON_LIB": str(lib),
-           "GBRAIN_NIGHTLY_ROOTS": "vault", "GBRAIN_BIN": str(gbrain)}
+           "GBRAIN_IMPORT_ROOTS": "vault", "GBRAIN_BIN": str(gbrain)}
     r = subprocess.run(["bash", str(STACK / "cron" / "jobs" / "nightly-sync.sh")], env=env, capture_output=True,
                        text=True)
     return r, stamp.stat().st_mtime
@@ -471,7 +529,7 @@ def test_compose_verbs_refuse_env_rendered_for_another_host(prod_stack, capsys, 
     _, stack, log = prod_stack
     (stack / ".env").write_text(OTHER_HEADER)                  # the prod stack dir; the host below is studio-proof
     with pytest.raises(SystemExit) as e:
-        gbrainctl.main([argv[0], "--host-file", str(STACK / "hosts" / "studio-proof.toml"), "--stack-dir", str(stack)]
+        gbrainctl.main([argv[0], "--host-file", str(STACK / "site" / "hosts" / "studio-proof.toml"), "--stack-dir", str(stack)]
                        + argv[1:])
     assert e.value.code == 3
     assert "was rendered for host 'studio'" in capsys.readouterr().err
@@ -534,9 +592,9 @@ def _req(via: str) -> str:
 def watch(tmp_path, monkeypatch):
     """gbrain-stack-watch with a host file in tmp, a fake docker (sh) and fake /health (get_json)."""
     mod = load("gbrain_stack_watch", STACK / "gbrain-stack-watch")
-    (tmp_path / "hosts").mkdir()
+    (tmp_path / "site" / "hosts").mkdir(parents=True)
     rd = tmp_path / "receipts"
-    (tmp_path / "hosts" / "t.toml").write_text(
+    (tmp_path / "site" / "hosts" / "t.toml").write_text(
         f'compose_project = "gbrain"\nrevision = "{"a" * 40}"\ngbrain_home = "{tmp_path}"\n'
         f'receipts_dir = "{rd}"\nrerank_tunnel = true\nports = {{ serve = 1, rerank = 2 }}\n')
     monkeypatch.setattr(mod, "HERE", tmp_path)
