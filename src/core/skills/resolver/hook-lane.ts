@@ -369,7 +369,9 @@ export async function runSkillResolverLane(event: string, harness: LaneHarness, 
     if (lease) releaseLease(lease);
     if (ctl.logged) try {
       mkdirSync(logsDir(home), { recursive: true, mode: 0o700 });
-      appendDailyLogSync(logsDir(home), LANE_LOG, `${JSON.stringify(line({ outcome: 'timeout', code: 'skill_resolve_timeout' }))}\n`);
+      // Past ctl.done only the dedupe commit was left: the harness has the turn, so log its outcome and the commit stall.
+      const t: Turn = ctl.done ? { ...ctl.done, code: 'skill_session_commit_timeout' } : { outcome: 'timeout', code: 'skill_resolve_timeout' };
+      appendDailyLogSync(logsDir(home), LANE_LOG, `${JSON.stringify(line(t))}\n`);
     } catch { /* logging never fails a turn */ }
     exit(0);
     return 0;
@@ -382,8 +384,8 @@ export async function runSkillResolverLane(event: string, harness: LaneHarness, 
   return 0;
 }
 
-/** turnStart: ms after lane entry when the turn deadline started (the worker was ready, or failed, and stdin was read); workerMs: when it was ready; inputRead: stdin has been read; extend: give the turn more time (the model picker's wait). */
-interface LaneCtl { expired: boolean; worker: Worker | null; logged: boolean; commit: CommitHold; turnStart?: number; workerMs?: number; inputRead: () => void; extend: (extraMs: number) => void }
+/** turnStart: ms after lane entry when the turn deadline started (the worker was ready, or failed, and stdin was read); workerMs: when it was ready; inputRead: stdin has been read; extend: give the turn more time (the model picker's wait); done: the turn's outcome once its output is written and only the dedupe commit is left. */
+interface LaneCtl { expired: boolean; worker: Worker | null; logged: boolean; commit: CommitHold; turnStart?: number; workerMs?: number; inputRead: () => void; extend: (extraMs: number) => void; done?: Turn }
 
 async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHarness, home: string, env: NodeJS.ProcessEnv, io: LaneIo, ctl: LaneCtl, turnLeft: () => number): Promise<Turn> {
   const settings = await readLaneSettings(home, env);
@@ -465,6 +467,7 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
   }
   const stall = env.GBRAIN_TEST_SKILL_LANE_STALL;
   if (stall === 'commit-held' || stall === 'commit-written') ctl.commit.at = (stage) => (`commit-${stage}` === stall ? new Promise(() => {}) : Promise.resolve());
+  ctl.done = { outcome, catalogs, router: routerLog, vectors };
   if (posted.pending && !ctl.expired) {
     const gc = { files: LANE_GC_FILES, until: performance.now() + turnLeft() - GC_RESERVE_MS };
     await commitSessionAsync(home, posted.pending.key, { ...posted.pending.delta, ...(hookEvent.history !== undefined ? { history: hookEvent.history } : {}) }, ctl.commit, gc);

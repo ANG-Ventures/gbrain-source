@@ -425,8 +425,10 @@ describe('skill-resolver lane: a deadline during the session GC pass', () => {
 });
 
 describe('skill-resolver lane: a deadline during the dedupe commit', () => {
+  // The block was already on stdout when the commit stalled, so the harness got it: the log says delivered, and
+  // skill_session_commit_timeout reports the dedupe-state fault (doctor counts the turn delivered, not timed out).
   for (const stall of ['commit-held', 'commit-written'] as const) {
-    test(`${stall}: the exit releases the session lease and removes the temp file, so the next turn commits`, async () => {
+    test(`${stall}: the turn logs delivered with skill_session_commit_timeout; the exit releases the session lease and removes the temp file, so the next turn commits`, async () => {
       const b = box();
       seedSkills(claudeSkills(b));
       await setup(b, 'claude-code');
@@ -435,7 +437,7 @@ describe('skill-resolver lane: a deadline during the dedupe commit', () => {
       const r = await hook(b, cmd, turn, { GBRAIN_TEST_SKILL_LANE_STALL: stall, GBRAIN_TEST_SKILL_LANE_DEADLINE_MS: '3000' });
       expect(r.exitCode).toBe(0);
       expect(contextOf(r)).toContain('id: "deploy-widget"');
-      expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout' });
+      expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'delivered', code: 'skill_session_commit_timeout', catalogs: ['claude-code-user'] });
       expect(sessions(b)).toEqual([]);
       const again = await hook(b, cmd, turn, WIDE);
       expect(contextOf(again)).toContain('id: "deploy-widget"');
@@ -1110,7 +1112,7 @@ describe('skill-resolver lane: skill vectors', () => {
       await setup(b, 'codex');
       await withVectors(b, 'codex', fake.server.port!);
       // No session id, so no dedupe commit: its fsync runs after delivery inside the same deadline, and a disk
-      // stall there logs the turn as skill_resolve_timeout (the dedupe-commit tests above own that case).
+      // stall there adds skill_session_commit_timeout to the delivered line (the dedupe-commit tests above own that case).
       const r = await hook(b, wired(b, 'codex'), { prompt: 'write the changelog for this release', hook_event_name: 'UserPromptSubmit' });
       expect(r.exitCode).toBe(0);
       expect(contextOf(r)).toContain('write-changelog');
