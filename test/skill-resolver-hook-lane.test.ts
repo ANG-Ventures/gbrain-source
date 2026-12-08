@@ -1109,7 +1109,9 @@ describe('skill-resolver lane: skill vectors', () => {
       seedSkills(codexSkills(b));
       await setup(b, 'codex');
       await withVectors(b, 'codex', fake.server.port!);
-      const r = await hook(b, wired(b, 'codex'), { prompt: 'write the changelog for this release', session_id: 'v2', hook_event_name: 'UserPromptSubmit' });
+      // No session id, so no dedupe commit: its fsync runs after delivery inside the same deadline, and a disk
+      // stall there logs the turn as skill_resolve_timeout (the dedupe-commit tests above own that case).
+      const r = await hook(b, wired(b, 'codex'), { prompt: 'write the changelog for this release', hook_event_name: 'UserPromptSubmit' });
       expect(r.exitCode).toBe(0);
       expect(contextOf(r)).toContain('write-changelog');
       expect(r.wallMs).toBeLessThan(3000);
