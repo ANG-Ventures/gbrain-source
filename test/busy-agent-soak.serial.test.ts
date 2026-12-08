@@ -794,12 +794,17 @@ scenario('m', 'a file-writing cron and an MCP writer racing on one page lose no 
     return { isError: result?.isError === true || !!msg.error, body };
   };
   const revision = async () => String((await mcp('get_page', { slug: BOARD, include_content: true, source_id: SOURCE })).body.revision ?? '');
-  /** The agent's MCP edit at a revision it read: committed, or the code that refused it (a pending write is followed to its receipt). */
+  /**
+   * The agent's MCP edit at a revision it read: committed, or the code that refused it. A pending write is followed to
+   * its receipt: the deferred success (`status: pending`) and the `write_pending` error that carries a write_request
+   * (accepted, still running when the wire wait ran out) are both accepted writes, never refusals.
+   */
   const agentEdit = async (marker: string, rev: string): Promise<string> => {
     const requestId = randomUUID();
     const r = await mcp('edit_page', { slug: BOARD, source_id: SOURCE, expected_revision: rev, request_id: requestId, edits: [{ old_text: '\nEND\n', new_text: `\n- ${marker}\nEND\n` }] });
-    if (r.isError) return String(r.body.code ?? r.body.error ?? 'unknown');
-    if (r.body.status === 'pending') {
+    const accepted = r.isError && r.body.code === 'write_pending' && r.body.write_request != null;
+    if (r.isError && !accepted) return String(r.body.code ?? r.body.error ?? 'unknown');
+    if (accepted || r.body.status === 'pending') {
       await until(async () => TERMINAL.has((await receipt(b, requestId))?.state ?? ''), `the agent edit ${marker} to settle`, 300_000);
       const settled = await receipt(b, requestId);
       if (settled?.state !== 'committed') return settled?.error_code ?? settled?.state ?? 'unknown';
