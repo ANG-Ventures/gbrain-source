@@ -15,10 +15,10 @@ docker_host_gw  = "host.docker.internal"
 # The SAME commit as hosts/studio.toml (the doctor compares the created server/cron images' revision label with the
 # primary's `revision`), built here for amd64 by `gbrainctl build --host nas-fleet` at uid 1000 (ace on nas-fleet).
 # Re-pin in the same PR whenever studio.toml's revision moves, then `gbrainctl standby repin` here.
-revision        = "31ff1219d22d7c6388683c68c067158864664b60"
-server_image    = "gbrain-server:31ff1219d22d-amd64"
-rerank_image    = "gbrain-rerank:31ff1219d22d-amd64"
-cron_image      = "gbrain-cron:31ff1219d22d-amd64"
+revision        = "f4cdb0e25cc56e645f9f46d07abd1cc737e367d2"
+server_image    = "gbrain-server:f4cdb0e25cc5-amd64"
+rerank_image    = "gbrain-rerank:f4cdb0e25cc5-amd64"
+cron_image      = "gbrain-cron:f4cdb0e25cc5-amd64"
 
 compose_project = "gbrain"
 compose_files   = ["docker-compose.yaml", "docker-compose.nas-fleet.yaml",
