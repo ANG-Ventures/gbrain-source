@@ -267,7 +267,10 @@ def main(argv=None) -> int:
                 add(f"ls-remote-stuck:{since}", f"git ls-remote has failed {n} runs in a row since {since}: pin "
                     f"drift is NOT being checked (last error rc={rc}: {err})")
         elif master != pin and not host_tooling_only(pin, master):
-            add(f"parity:{master}", f"pin {pin[:12]} != gbrain-source master {master[:12]}: land a "
+            # keyed on the PIN, not master: each new master commit while the same pin lags is one episode, not a
+            # fresh page every hour (2026-12-07: three pages in one afternoon for one lagging pin). A new pin that
+            # still lags is a new key and pages again.
+            add(f"parity:{pin}", f"pin {pin[:12]} != gbrain-source master {master[:12]}: land a "
                 f"site/hosts/{a.host}.toml pin PR, gbrainctl build, gbrainctl up")
     try:
         hj = get_json(f"http://127.0.0.1:{h['ports']['serve']}/health")
