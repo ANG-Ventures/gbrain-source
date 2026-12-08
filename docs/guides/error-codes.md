@@ -6761,7 +6761,7 @@ More: [docs/guides/skill-resolver.md#skill_resolver_worker_unavailable](../../do
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The hook lane wrote the turn's output, then ran past its deadline while committing the session's dedupe state; the turn is logged with its outcome (delivered for a block) and this code. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Nothing to do for the turn; the next turn commits. Repeats point at a disk that is slow to fsync. | agent | `repeat the read that failed` | 1 | yes |
+| The hook lane wrote the turn's output, then ran past its deadline while committing the session's dedupe state; the turn is logged with its outcome (delivered for a block) and this code. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Nothing to do for the turn; the next turn commits. Repeats point at a disk that is slow to fsync. | agent | `repeat the read that failed` | 0 | yes |
 
 More: [docs/guides/skill-resolver.md#skill_session_commit_timeout](../../docs/guides/skill-resolver.md#skill_session_commit_timeout)
 

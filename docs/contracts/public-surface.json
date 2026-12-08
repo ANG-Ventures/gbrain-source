@@ -3325,7 +3325,7 @@
     "skill_resolver_worker_stuck": 1,
     "skill_resolver_worker_unavailable": 1,
     "skill_retention_capacity": 1,
-    "skill_session_commit_timeout": 1,
+    "skill_session_commit_timeout": 0,
     "skill_source_invalid": 2,
     "skill_source_unreadable": 1,
     "skill_unavailable": 1,
