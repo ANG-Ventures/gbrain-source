@@ -1143,6 +1143,17 @@ catalog size with `gbrain skills index status`. From the hook lane, doctor
 warns once 20% or more of at least 20 recent prompts from one harness time
 out; a machine that is busy during turns times out more often.
 
+### skill_session_commit_timeout
+
+The hook lane wrote the turn's output (its skills block, when it had one),
+then ran past its deadline while committing the session's dedupe state. The
+harness got the turn, so the lane log keeps the turn's outcome (`delivered`,
+for a block) and adds this code; doctor counts the turn under that outcome,
+not as a timeout, and lists the code with the recent errors. The lane removes
+its temp file and releases the session lease, so the next turn commits; until
+then a skill offered in this turn can be offered again. A disk that is slow
+to fsync causes it.
+
 ### skill_index_removed
 
 The catalog was removed while a build ran, or removed and made again under

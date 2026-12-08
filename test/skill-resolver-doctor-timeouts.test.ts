@@ -56,6 +56,14 @@ describe('doctor and hook-lane timeouts', () => {
     expect(check.message).toContain('codex: 4 of the last 20 prompts (20%)');
   });
 
+  test('a delivered turn whose dedupe commit ran out of time counts as delivered, and the commit stall is reported', async () => {
+    const { view, check } = await doctorOver([...delivered('hermes', 20), ...lines(10, { harness: 'hermes', outcome: 'delivered', code: 'skill_session_commit_timeout' })]);
+    expect(view.recent.prompts).toEqual({ hermes: { turns: 30, timeouts: 0 } });
+    expect(view.recent.outcomes).toEqual({ delivered: 30 });
+    expect(check.status).toBe('ok');
+    expect(check.message).toContain('skill_session_commit_timeout x10');
+  });
+
   test('a mostly delivered log, a handful of prompts, another harness\'s timeouts or a harness that is off stay ok', async () => {
     expect((await doctorOver([...delivered('hermes', 38), ...timedOut('hermes', 2)])).check.status).toBe('ok');
     expect((await doctorOver([...delivered('hermes', 9), ...timedOut('hermes', 10)])).check.status).toBe('ok');
