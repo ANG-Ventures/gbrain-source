@@ -46,7 +46,7 @@ gbrain_home      = "~/gbrain"            # GBRAIN_HOME in the cron container; th
 brain_source     = "~/gbrain/brain"
 receipts_dir     = "~/.hermes/state/gbrain-stack"
 backup_stamp_dir = "~/.hermes/state/backup"   # last-success-gbrain-pg-backup, read by the fleet backup freshness check
-restic           = { repo = "sftp:truenas_admin@192.168.1.159:/mnt/tank/backups/gbrain/pg-restic", host = "mac-studio-m3u", init_ok = 0 }
+restic           = { repo = "sftp:truenas_admin@10.37.10.159:/mnt/tank/backups/gbrain/pg-restic", host = "mac-studio-m3u", init_ok = 0 }
 
 # tools
 op_reader       = "~/.hermes/scripts/op-cached-read"
