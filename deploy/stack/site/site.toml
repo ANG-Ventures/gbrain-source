@@ -11,8 +11,9 @@ git_email     = "9063726+Kyzcreig@users.noreply.github.com"
 nightly_roots = "vault,x-bookmarks,personal,entities,topics,media/by-channel,media/collections,media/non-video,media/by-creator,media/books"
 
 # upkeep's daily dollar budget for embedding (jobs/upkeep.sh sets gbrain's maintenance.embed_daily_usd to it before every
-# round; GBRAIN_UPKEEP_EMBED_DAILY_USD). 0 = upkeep makes no metered call; the nightly import's embedding is separate
-upkeep_embed_daily_usd = "0"
+# round; GBRAIN_UPKEEP_EMBED_DAILY_USD). 0 = upkeep makes no metered call; the nightly import's embedding is separate.
+# 1 = owner ruling 2026-12-09 (Discord 1580295410587668580): embed the leftover backlog, at most 1 USD a day
+upkeep_embed_daily_usd = "1"
 
 # the conversation archive's switch as upkeep holds it (jobs/upkeep.sh sets gbrain's transcripts.archive.enabled to
 # false before every round; GBRAIN_UPKEEP_TRANSCRIPTS_ARCHIVE). Must be off: any other value makes upkeep refuse

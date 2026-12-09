@@ -91,8 +91,9 @@ a round may write (exit as graded below, nothing runs):
   compares the exact stored string (no trimming, no case folding; `fa lse` refuses). The site value
   `upkeep_transcripts_archive` (`GBRAIN_UPKEEP_TRANSCRIPTS_ARCHIVE`) must be `off`, else `archive_site_value_not_off`.
 * `embed_cap_not_set` / `embed_cap_unchecked`: the job sets `maintenance.embed_daily_usd` to the site value
-  `upkeep_embed_daily_usd` (`GBRAIN_UPKEEP_EMBED_DAILY_USD`, default 0: the embed step skips with `embed_cap_off` and
-  calls nothing). That cap is admitted by estimate, so it is a budget, not a ceiling. Nothing here caps the nightly
+  `upkeep_embed_daily_usd` (`GBRAIN_UPKEEP_EMBED_DAILY_USD`; site value 1, owner ruling 2026-12-09, Discord
+  1580295410587668580; 0 = the embed step skips with `embed_cap_off` and calls nothing, and a .env rendered before the
+  key gets 0). That cap is admitted by estimate, so it is a budget, not a ceiling. Nothing here caps the nightly
   import's own embedding. On a MANAGED brain a consolidation can queue embedding effects the cap does not see
   (src/core/maintenance/prepared-maintenance.ts:844-851); ours is unmanaged.
 
