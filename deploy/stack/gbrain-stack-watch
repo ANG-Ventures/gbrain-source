@@ -10,6 +10,7 @@ The checks that need the docker socket or the host's GitHub credentials, i.e. wh
   2. that pin == ANG-Ventures/gbrain-source master (`git ls-remote`; --no-github skips; the launchd-era
      gbrain-deploy-parity.sh check 1, now on the image instead of ~/gbrain/app), or master descends from the pin
      and differs only in HOST_TOOLING (host profiles, host tools, docs, tests: the pin PR's own commit is one).
+     A lagging pin is a NOTE (below), never a page: the stack on its pin is healthy (t_1ec96864).
      A failed ls-remote pages with git's error; LS_REMOTE_STUCK_RUNS failures in a row page again as their own finding
   3. no stack container bind-mounts application code (the old live-checkout coupling): the only binds allowed are
      the brain repo, the receipts dir and the backup stamp dir
@@ -246,6 +247,7 @@ def main(argv=None) -> int:
     rd = Path(os.path.expanduser(h["receipts_dir"]))
     prev_state = {} if a.check else read_state(rd / STATE_FILE)
     extra: dict = {}
+    notes: list[tuple[str, str]] = []
     if not a.no_github:
         # cwd "/": the cron runner starts this script in ~/.hermes/scripts, a release snapshot whose `.git` file reads
         # `gitdir: /nonexistent/release`, and ls-remote's repo discovery dies there with rc 128 even for a URL
@@ -267,11 +269,12 @@ def main(argv=None) -> int:
                 add(f"ls-remote-stuck:{since}", f"git ls-remote has failed {n} runs in a row since {since}: pin "
                     f"drift is NOT being checked (last error rc={rc}: {err})")
         elif master != pin and not host_tooling_only(pin, master):
-            # keyed on the PIN, not master: each new master commit while the same pin lags is one episode, not a
-            # fresh page every hour (2026-12-07: three pages in one afternoon for one lagging pin). A new pin that
-            # still lags is a new key and pages again.
-            add(f"parity:{pin}", f"pin {pin[:12]} != gbrain-source master {master[:12]}: land a "
-                f"site/hosts/{a.host}.toml pin PR, gbrainctl build, gbrainctl up")
+            # pin lag alone is a NOTE, not a page (t_1ec96864: 28 sends while the stack was healthy on its pin; each
+            # master merge re-paged). The stack OFF its pin is the revision:<svc> finding above and still pages.
+            # Keyed on the pin: one note per lagging pin, however often master moves.
+            notes.append((f"parity:{pin}", f"pin {pin[:12]} != gbrain-source master {master[:12]} (info: the stack "
+                          f"runs its pin; to take master, land a site/hosts/{a.host}.toml pin PR, gbrainctl build, "
+                          "gbrainctl up)"))
     try:
         hj = get_json(f"http://127.0.0.1:{h['ports']['serve']}/health")
         if hj.get("engine") != "postgres" or hj.get("status") != "ok":
@@ -295,7 +298,6 @@ def main(argv=None) -> int:
             add("rerank-logs", "docker logs rerank-proxy failed: fallback use unknown")
         else:
             found.extend(rerank_log_findings(log))
-    notes: list[tuple[str, str]] = []
     if (rd / "ARMED-AT").exists():
         armed = (rd / "ARMED-AT").stat().st_mtime
         rearmed = armed_now(cids["cron"]) if "cron" in cids else None
@@ -346,6 +348,7 @@ def main(argv=None) -> int:
             print(line, file=sys.stderr)
             if not a.check:
                 try:
+                    rd.mkdir(parents=True, exist_ok=True)
                     with open(rd / NOTES_FILE, "a") as f:
                         f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {line}\n")
                 except OSError:
