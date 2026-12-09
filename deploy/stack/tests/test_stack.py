@@ -1109,9 +1109,9 @@ def test_watch_ls_remote_survives_a_poisoned_cwd(watch, capsys, tmp_path, monkey
     assert subprocess.run(["git", "ls-remote", GBS_URL], capture_output=True).returncode == 128   # the bare call
     real_sh, fake_sh = load("gsw_real", STACK / "gbrain-stack-watch").sh, mod.sh
     monkeypatch.setattr(mod, "sh", lambda *c, **kw: real_sh(*c, **kw) if c[:1] == ("git",) else fake_sh(*c, **kw))
-    assert mod.main(["--host", "t"]) == 1
-    out = capsys.readouterr().out
-    assert "ls-remote" not in out and f"!= gbrain-source master {sha[:12]}" in out, out
+    assert mod.main(["--host", "t"]) == 0                                # pin lag is a note (t_1ec96864), not a page
+    got = capsys.readouterr()
+    assert "ls-remote" not in got.out + got.err and f"!= gbrain-source master {sha[:12]}" in got.err, got
 
 
 def test_watch_ls_remote_failure_carries_the_error_and_a_streak_pages_again(watch, capsys, monkeypatch):
@@ -1134,32 +1134,35 @@ def test_watch_ls_remote_failure_carries_the_error_and_a_streak_pages_again(watc
     assert "ls_remote_fails" not in json.loads((rd / mod.STATE_FILE).read_text())
 
 
-def test_watch_parity_pages_once_per_pin_not_per_master_commit(watch, capsys, monkeypatch, tmp_path):
-    """2026-12-07: the parity key carried master's sha, so every master commit re-paged hourly while one pin lagged.
-    Keyed on the pin: a moving master stays quiet, a caught-up pin closes the episode, a new lagging pin pages."""
-    mod, _, _ = watch
+def test_watch_pin_lag_is_a_note_once_per_pin_never_a_page(watch, capsys, monkeypatch, tmp_path):
+    """t_1ec96864: the stack healthy on its pin paged (exit 1, 28 sends) each time gbrain-source master moved past the
+    pin. Pin lag alone is a note: stderr + the notes log, once per pin, exit 0. The stack off its pin still pages."""
+    mod, _, rd = watch
     fake_sh = mod.sh
     st = {"master": "b" * 40}
     monkeypatch.setattr(mod, "sh", lambda *c, **kw: (0, f"{st['master']}\trefs/heads/master")
                         if c[:1] == ("git",) else fake_sh(*c, **kw))
     monkeypatch.setattr(mod, "host_tooling_only", lambda pin, master, repo=None: False)
-    rc, out = mod.main(["--host", "t"]), capsys.readouterr().out
-    assert rc == 1 and f"pin {'a' * 12} != gbrain-source master {'b' * 12}" in out, out
+    rc, got = mod.main(["--host", "t"]), capsys.readouterr()
+    assert rc == 0 and got.out == "" and f"pin {'a' * 12} != gbrain-source master {'b' * 12}" in got.err, got
+    assert f"pin {'a' * 12} != gbrain-source master" in (rd / mod.NOTES_FILE).read_text()
     for m in ("c" * 40, "d" * 40):                                       # master moves, the same pin lags: quiet
         st["master"] = m
-        assert (mod.main(["--host", "t"]), capsys.readouterr().out) == (0, "")
-    assert mod.main(["--host", "t", "--check"]) == 1                     # --check still reports it, naming master
-    assert f"master {'d' * 12}" in capsys.readouterr().out
-    st["master"] = "a" * 40                                              # pin == master: the episode closes
-    assert (mod.main(["--host", "t"]), capsys.readouterr().out) == (0, "")
-    st["master"] = "e" * 40                                              # lagging again: a new episode pages
-    assert mod.main(["--host", "t"]) == 1 and "master eeeeeeeeeeee" in capsys.readouterr().out
-    host = tmp_path / "site" / "hosts" / "t.toml"                        # a new pin that lags: new key, pages
-    host.write_text(host.read_text().replace("a" * 40, "f" * 40))
+        got = capsys.readouterr() if mod.main(["--host", "t"]) == 0 else None
+        assert got is not None and (got.out, got.err) == ("", ""), got
+    assert (rd / mod.NOTES_FILE).read_text().count("!= gbrain-source master") == 1
+    assert mod.main(["--host", "t", "--check"]) == 0                     # --check: a note is no finding
+    assert f"master {'d' * 12}" in capsys.readouterr().err
+    st["master"] = "a" * 40                                              # pin == master: the note episode closes
+    assert mod.main(["--host", "t"]) == 0
+    st["master"] = "e" * 40                                              # lagging again: a new note, still no page
+    rc, got = mod.main(["--host", "t"]), capsys.readouterr()
+    assert rc == 0 and got.out == "" and "master eeeeeeeeeeee" in got.err
+    # the stack OFF its pin (a container on another revision) still pages
     monkeypatch.setattr(mod, "sh", lambda *c, **kw: (0, f"{st['master']}\trefs/heads/master") if c[:1] == ("git",)
                         else (0, "f" * 40 + "|[]") if c[:2] == ("docker", "inspect") else fake_sh(*c, **kw))
     rc, out = mod.main(["--host", "t"]), capsys.readouterr().out
-    assert rc == 1 and f"pin {'f' * 12} != gbrain-source master {'e' * 12}" in out, out
+    assert rc == 1 and f"runs revision {'f' * 40} != pinned {'a' * 12}" in out, out
 
 
 def test_tick_while_disarmed_logs_and_writes_a_skip_receipt(tmp_path, monkeypatch, capsys):
