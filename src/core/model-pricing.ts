@@ -225,6 +225,9 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
   // picker meters exactly. Tier discovery ignores the astra suffix.
   'openai:gpt-6-astra':                   { input: 10.00, output: 50.00 },
   'openai:gpt-6.2-astra':                 { input:  8.00, output: 40.00 },
+  // gpt-6.3-astra: public list rate (checked 2026-12-11; standard tier). Same
+  // reason as the rows above; tier discovery ignores the astra suffix.
+  'openai:gpt-6.3-astra':                 { input:  8.00, output: 40.00 },
   // gpt-6-luna: list rate from developers.openai.com/api/docs/models/gpt-6-luna
   // (checked 2026-11-22; standard tier). Priced so the skill resolver's model
   // picker meters exactly and tier discovery can pick it.
