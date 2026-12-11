@@ -1369,7 +1369,7 @@ def test_upkeep_ticks_hourly_and_never_overlaps_the_nightly_sync():
 
 FAKE_GBRAIN = r'''#!/usr/bin/env python3
 """fake gbrain for jobs/upkeep.sh: cfg.json beside it = {outcome, rc, status, keyed, cap, set_sticks, ...}."""
-import json, sys
+import json, sys, time
 from pathlib import Path
 d = Path(__file__).parent
 cfg = json.loads((d / "cfg.json").read_text())
@@ -1393,6 +1393,7 @@ if a[:2] == ["config", "set"]:
         capf.write_text(a[3])
     sys.exit(0)
 if a[:2] == ["maintain", "--unattended"]:
+    (d / "unattended_at").write_text(repr(time.time()))
     if cfg.get("sleep"):                       # a round slice that outlasts its budget (dies on the TERM)
         import time; time.sleep(cfg["sleep"])
     o = cfg.get("outcome")
@@ -1543,6 +1544,40 @@ def test_upkeep_runs_maintain_unattended_as_runner_cron(tmp_path):
     assert eff["closed_at"] == _z(rec["at"]) and "no_clean_round_h" not in eff
     assert (tmp_path / "state" / "upkeep-closed-at").read_text().strip() == _z(rec["at"])
     assert (tmp_path / "receipts" / "upkeep.closed-at").read_text().strip() == _z(rec["at"])   # the watch's copy
+
+
+def _iso_in(secs: float) -> str:
+    t = time.time() + secs
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + f".{int(t % 1 * 1000):03d}Z"
+
+
+def test_upkeep_keeps_the_round_on_its_hour(tmp_path, monkeypatch):
+    """t_18c22441: last round started at HH:00:01.9, so next_due_at is HH:00:01.9 the next day; the tick reaches the
+    check at HH:00:00.5. The job waits for the due instant and calls maintain after it (due, same hour). A tick an hour
+    early ((H-1):00, next_due_at 3600 s ahead) does not wait: maintain is called at once and answers not_due."""
+    for sub, ahead, waits in (("due", 1.4, True), ("hour_early", 3600, False)):
+        rec = {**_rec(age_h=24), "next_due_at": _iso_in(ahead)}
+        due = time.time() + ahead
+        t0 = time.time()
+        r, calls = _upkeep(tmp_path / sub, _ran(_rec()) if waits else _not_due(rec), status=_upkeep_status(rec),
+                           persisted=rec, closed_h=20)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert [c for c in calls if not c.startswith("psql")] == ["maintain --status --json", UNATTENDED], calls
+        called = float((tmp_path / sub / "bin" / "unattended_at").read_text())
+        log = (tmp_path / sub / "state" / "upkeep.log").read_text()
+        if waits:
+            assert called >= due and called - due < 1.0, (called, due)        # after the due instant, same tick
+            assert "waited" in log and _effect(r.stdout)["status"] == "ran"
+        else:
+            assert called - t0 < 10 and "waited" not in log, (called - t0, log)
+            assert _effect(r.stdout)["status"] == "not_due"
+    # a due time past the cap is not waited for (DUE_WAIT_S; the deadline bound is the same comparison)
+    monkeypatch.setenv("GBRAIN_UPKEEP_DUE_WAIT_S", "2")
+    rec = {**_rec(age_h=24), "next_due_at": _iso_in(5)}
+    t0 = time.time()
+    r, calls = _upkeep(tmp_path / "cap", _not_due(rec), status=_upkeep_status(rec), persisted=rec, closed_h=20)
+    log = (tmp_path / "cap" / "state" / "upkeep.log").read_text()
+    assert "waited" not in log and time.time() - t0 < 5 and _effect(r.stdout)["status"] == "not_due", log
 
 
 def test_upkeep_exit_says_whether_a_clean_round_closed_within_stale_h(tmp_path):
@@ -2063,11 +2098,12 @@ def test_preflight_and_grading_fit_inside_the_job_timeout():
     """Every call outside the round has its own timeout; their sum plus the grading reserve fits the job's timeout."""
     src = (STACK / "cron" / "jobs" / "upkeep.sh").read_text()
     val = {k: int(re.search(rf'{k}="\$\{{GBRAIN_UPKEEP_\w+:-(\d+)\}}"', src).group(1))
-           for k in ("SQL_S", "STATUS_S", "SET_S", "GRADE_S", "MIN_S")}
+           for k in ("SQL_S", "STATUS_S", "SET_S", "GRADE_S", "MIN_S", "DUE_WAIT_S")}
     assert "PREFLIGHT_S=$(( 4 * SQL_S + 2 * SET_S + 2 * STATUS_S ))" in src
     preflight = 4 * val["SQL_S"] + 2 * val["SET_S"] + 2 * val["STATUS_S"]
     assert val["GRADE_S"] >= 60 + val["SQL_S"]                                  # kill grace + the grader's one call
     assert preflight + val["GRADE_S"] + val["MIN_S"] < gbrainjob.JOBS["upkeep"]["timeout"]
+    assert preflight + val["DUE_WAIT_S"] + val["GRADE_S"] + val["MIN_S"] < gbrainjob.JOBS["upkeep"]["timeout"]   # t_18c22441
     body = src.split("<<'PY'")[0]
     for call in re.findall(r'^\s*(?:\w+=\$\()?"\$(?:PSQL|GBRAIN_BIN)"[^\n]*', body, re.M):   # bare calls outside the round
         assert "maintain --unattended" in call, call

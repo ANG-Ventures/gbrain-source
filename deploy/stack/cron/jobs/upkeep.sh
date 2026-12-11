@@ -36,6 +36,13 @@
 # TERM'd run writes no record (measured on a copy of the real brain), so the next tick starts the remaining work again;
 # a round that never fits one tick never closes clean and pages at 30 h. On that copy (53,093 pages) a full round took
 # 110-143 s, against a budget of about 4,500 s.
+#
+# The round's hour (card t_18c22441): upstream makes the next round due exactly 24 h after the last one STARTED
+# (run.ts next_due_at), while cron fires at second 0 and maintain reaches its due check about 1.2 s later. A tick that
+# reaches the check a moment before the due instant gets not_due and the round moves to the next hour, for good. So
+# when `maintain --status` (already read by the preflight) puts next_due_at less than DUE_WAIT_S ahead, the job sleeps
+# until just past it, inside this tick's budget, and then runs maintain: a round that ran in hour H runs in hour H the
+# next day whatever the sub-minute timing. A due time further off (the next tick's hour) is left to gbrain's not_due.
 set -uo pipefail
 ST="${GBRAIN_STATE_DIR:-/state}"
 GBRAIN_BIN="${GBRAIN_BIN:-/usr/local/bin/gbrain}"
@@ -54,8 +61,10 @@ STATUS_S="${GBRAIN_UPKEEP_STATUS_TIMEOUT_S:-120}"
 SET_S="${GBRAIN_UPKEEP_SET_TIMEOUT_S:-60}"
 GRADE_S="${GBRAIN_UPKEEP_GRADE_S:-600}"   # kept for grading: maintain's kill grace 60 s + SQL_S + slack
 MIN_S="${GBRAIN_UPKEEP_MIN_S:-60}"        # less time left than this: do not start a round slice at all
+DUE_WAIT_S="${GBRAIN_UPKEEP_DUE_WAIT_S:-900}"   # next_due_at at most this far ahead: wait for it in this tick
 PREFLIGHT_S=$(( 4 * SQL_S + 2 * SET_S + 2 * STATUS_S ))
 OUT="$ST/.upkeep-out.json"
+STATUS="$ST/.upkeep-status.json"   # the preflight's last `maintain --status`, read again for next_due_at
 mkdir -p "$ST"
 # The log: 0600 (a CLI error can carry brain text), cut to its last LOG_MAX bytes at the start of a run.
 ( umask 077; : >>"$LOG"; chmod 600 "$LOG"
@@ -78,13 +87,25 @@ archive_off() {   # 0 = transcripts.archive.enabled is stored as exactly `false`
 
 # The embed cap the runtime reads (maintenance.embed_daily_usd, run.ts readEmbedDailyCapUsd) as `maintain --status`
 # reports it (null on a keyless brain): exit 0 equal (or keyless), 3 different, other = no status.
-cap_ok() { status_json | python3 -c 'import json, sys
+cap_ok() { status_json | tee "$STATUS" | python3 -c 'import json, sys
 t = sys.stdin.read()
 s = json.loads(t[t.index("{"):])
 if "state" not in s:          # an error body ({"error": ...}) is not a status
     sys.exit(4)
 c = s.get("embed_daily_cap_usd")
 sys.exit(0 if c is None or float(c) == float(sys.argv[1]) else 3)' "$EMBED_USD" 2>>"$LOG"; }
+
+# Sleep until just past next_due_at when it is at most DUE_WAIT_S ahead and the wait leaves this tick GRADE_S + MIN_S.
+# Never fails the run: an unreadable status or a due time out of reach means no wait, and gbrain decides as before.
+due_wait() { python3 -c 'import datetime, json, sys, time
+t = open(sys.argv[1]).read()
+due = json.loads(t[t.index("{"):]).get("next_due_at")
+w = datetime.datetime.fromisoformat(due.replace("Z", "+00:00")).timestamp() - time.time()
+deadline, reserve = sys.argv[3], float(sys.argv[4])
+if 0 < w <= float(sys.argv[2]) and (not deadline or float(deadline) - time.time() - w >= reserve):
+    time.sleep(w + 0.05)
+    print("upkeep: waited %.2f s for next_due_at" % (w + 0.05), file=sys.stderr)' \
+    "$STATUS" "$DUE_WAIT_S" "${GBRAINJOB_DEADLINE:-}" "$(( GRADE_S + MIN_S ))" 2>>"$LOG" || true; }
 
 # Everything that must hold before a round may write; a failure writes a refusal into $OUT and runs nothing.
 preflight() {
@@ -123,6 +144,7 @@ elif [ -n "${GBRAINJOB_DEADLINE:-}" ] && [ $(( GBRAINJOB_DEADLINE - $(date +%s) 
   printf '{"status": "out_of_time", "code": "no_time_for_preflight"}\n' >"$OUT"
 elif preflight; then
   cap="$EMBED_USD"
+  due_wait
   if [ -z "${GBRAINJOB_DEADLINE:-}" ]; then        # run by hand, outside gbrainjob: no budget
     "$GBRAIN_BIN" maintain --unattended --runner cron --json >"$OUT" 2>>"$LOG" || rc=$?
   else
@@ -262,5 +284,5 @@ EFFECT {"status": "other", "unchecked": "grader_failed"}'
   prc=1
 fi
 printf '%s\n' "$graded"
-rm -f "$OUT"
+rm -f "$OUT" "$STATUS"
 exit "$prc"
