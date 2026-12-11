@@ -21,6 +21,8 @@ const report = 'ubicloud-standard-4-ubuntu-2404';
 const single = report;
 const pooled = 'ubicloud-standard-8-ubuntu-2404';
 const arm = 'ubicloud-standard-4-arm-ubuntu-2404';
+// The fleet's self-hosted factory runner label (used only by factory-worker.yml).
+const factory = 'universal-ci';
 const targetRunners = (job: Job) =>
   JSON.parse(/fromJSON\('([^']+)'\)\[matrix\.target\]/.exec(job['runs-on']!)![1]!) as Record<string, string>;
 
@@ -120,7 +122,7 @@ describe('CI runner routing', () => {
 
   test('actionlint recognizes every configured custom label and watches its configuration', () => {
     const config = loadYaml(readFileSync(join(root, '.github/actionlint.yaml'), 'utf8')) as { 'self-hosted-runner': { labels: string[] } };
-    expect(config['self-hosted-runner'].labels.sort()).toEqual([small, report, pooled, normal, heavy, arm].sort());
+    expect(config['self-hosted-runner'].labels.sort()).toEqual([small, report, pooled, normal, heavy, arm, factory].sort());
     const workflow = loadYaml(readFileSync(join(root, '.github/workflows/actionlint.yml'), 'utf8')) as { on: Record<string, { paths: string[] }> };
     for (const event of ['push', 'pull_request']) expect(workflow.on[event].paths).toContain('.github/actionlint.yaml');
   });
