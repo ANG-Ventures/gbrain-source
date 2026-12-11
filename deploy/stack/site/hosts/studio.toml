@@ -9,18 +9,22 @@ docker_host_gw  = "host.docker.internal"   # OrbStack name for the host loopback
 # the build every container of this host runs: ANG-Ventures/gbrain-source commit, built per arch by `gbrainctl build`
 # Pinned by card t_bb0e9194: master 7969d968 = 9bd1cfeb (what ~/gbrain/app serves, read 2026-11-23) + deploy/stack
 # (#10, #11); `git diff 9bd1cfeb 7969d968 -- . ':!deploy/stack'` is empty, so the app code is the launchd serve's.
-revision        = "f4cdb0e25cc56e645f9f46d07abd1cc737e367d2"
-server_image    = "gbrain-server:f4cdb0e25cc5-arm64"
-rerank_image    = "gbrain-rerank:f4cdb0e25cc5-arm64"
-cron_image      = "gbrain-cron:f4cdb0e25cc5-arm64"
-# Pin f4cdb0e25cc5 (2026-12-07, gbrain-source #50-#59): not built yet; the ids below are the PREVIOUS pin's
-# (31ff1219d22d, the rollback images) until the build at this revision records its own.
-# Built on the Studio by `gbrainctl build --host studio` 2026-12-06 16:40 PT (t_ac76b43a, BUILD=ok in 97 s), each
-# labelled org.opencontainers.image.revision=<revision>, User 502:20. Local image ids (config digests; these images
-# are never pushed, compose runs them with pull_policy: never, so the revision label is what status/watch check):
-#   server sha256:2f8ad40b6393ca8d9870f3a761529a9b68b536231ad161f7a72c020bf3f25d8d
-#   rerank sha256:5303cd403ba5bebecc5b595759cd4929ab957fcf9623deda38a0de9df3582e1e
-#   cron   sha256:06b6a89136db667c136438511e3cca68053f23c55339fb7851b7a45da806678a
+revision        = "2b7345cecab56a63a89944601b161dd5283fee93"
+server_image    = "gbrain-server:2b7345cecab5-arm64"
+rerank_image    = "gbrain-rerank:2b7345cecab5-arm64"
+cron_image      = "gbrain-cron:2b7345cecab5-arm64"
+# Pin 2b7345cecab5 (2026-12-11, gbrain-source #70: upkeep waits for next_due_at inside the tick; card t_a0f0619a).
+# Released CRON-ONLY: `gbrainctl build` makes all three images at this revision (the cron image is FROM the server
+# image), but only the cron container is recreated. server, rerank-proxy and rerank-tunnel keep running the
+# f4cdb0e25cc5 images below until a window recreates them, so until then `gbrainctl status` reads drift on those
+# three and gbrain-stack-watch pages `revision:<svc>` once. Not built yet: the ids are recorded after the build.
+# Previous pin f4cdb0e25cc5 (the rollback images), built on the Studio 2026-12-07 17:58 PT, each labelled
+# org.opencontainers.image.revision=f4cdb0e25cc56e645f9f46d07abd1cc737e367d2, User 502:20. Local image ids (config
+# digests; these images are never pushed, compose runs them with pull_policy: never, so the revision label is what
+# status/watch check), read 2026-12-11 (`docker image inspect`):
+#   server sha256:7ca08cb5c534ed2844eb8f8d739ab4488fd4cb939d14550901e05c8da5a66bfe
+#   rerank sha256:62174cc4dd284cf0249aba4361d291226b0ecd39b9f79624cc73f4d8b10c8d0e
+#   cron   sha256:ad1dbad500b9ae6abaa11b3f7857ca8a3c5637a340133110943176f514f7f4fb
 
 # compose (the checkout `gbrainctl` runs from is the deploy tree; compose files are relative to deploy/stack)
 compose_project = "gbrain"
