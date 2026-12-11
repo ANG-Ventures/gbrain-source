@@ -467,6 +467,14 @@ describe('a new pricing row must not move a routine tier (GPT-6.2 rollout, t_a1e
     for (const pick of Object.values(tiers ?? {})) expect(pick).not.toContain('astra');
   });
 
+  test('gpt-6.3-astra is priced and never ranked; tiers match the account without it', async () => {
+    const { canonicalLookup } = await import('../src/core/model-pricing.ts');
+    expect(canonicalLookup('openai:gpt-6.3-astra')).toEqual({ input: 8.00, output: 40.00 });
+    expect(parseOpenAIChatId('gpt-6.3-astra')).toBeNull();
+    expect(rankOpenAIChatModels(['gpt-6.3-astra']).tiers).toBeNull();
+    expect(rankOpenAIChatModels(['gpt-6.3-astra', ...ACCOUNT_6_2])).toEqual(rankOpenAIChatModels(ACCOUNT_6_2));
+  });
+
   test('an explicitly configured tier still wins over the discovered default', async () => {
     await refreshLatestOpenAIModels({
       env: { OPENAI_API_KEY: 'k' },
