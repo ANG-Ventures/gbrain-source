@@ -15,7 +15,7 @@
  */
 
 import { splitProviderModelId } from '../model-id.ts';
-import { canonicalLookup } from '../model-pricing.ts';
+import { canonicalExactLookup } from '../model-pricing.ts';
 import { anthropic } from './recipes/anthropic.ts';
 
 export type AnthropicFamily = 'haiku' | 'sonnet' | 'opus';
@@ -58,7 +58,7 @@ export function compareAnthropicVersions(a: ParsedAnthropicModelId, b: ParsedAnt
 export function newerAnthropicModel(
   model: string,
   ids: readonly string[] = anthropic.touchpoints.chat?.models ?? [],
-  priced: (id: string) => boolean = (id) => canonicalLookup(`anthropic:${id}`) !== undefined,
+  priced: (id: string) => boolean = (id) => canonicalExactLookup(`anthropic:${id}`) !== undefined,
 ): ParsedAnthropicModelId | null {
   const current = parseAnthropicModelId(model);
   if (!current) return null;

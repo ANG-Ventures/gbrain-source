@@ -321,8 +321,24 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
  * `anthropic/claude-...`, and `openrouter:anthropic/claude-...` is not a
  * canonical key. OpenRouter markup ≠ native pricing, so we never reprice it as
  * the inner vendor.
+ *
+ * On a miss, an id carrying a family word (astra, sol, terra, luna, opus,
+ * fable, sonnet, haiku) takes the newest listed row of the same provider and
+ * family, and logs once. Use `canonicalExactLookup` to ask whether the id
+ * itself has a row.
  */
 export function canonicalLookup(
+  modelId: string | null | undefined,
+): ModelPricing | undefined {
+  return canonicalExactLookup(modelId) ?? familyFallbackLookup(modelId);
+}
+
+/**
+ * `canonicalLookup` without the family fallback: a hit means the id itself
+ * has a row. Tier rankers (openai-latest, anthropic-model-ids) use this, so a
+ * borrowed family price never makes an id eligible as a default.
+ */
+export function canonicalExactLookup(
   modelId: string | null | undefined,
 ): ModelPricing | undefined {
   if (!modelId) return undefined;
@@ -344,6 +360,61 @@ export function canonicalLookup(
   //    pinned by test/model-pricing.test.ts.
   const folded = canonicalFoldedView();
   return folded[modelId.toLowerCase()] ?? folded[key.toLowerCase()];
+}
+
+/** Family words a new model version keeps (`gpt-<v>-astra`, `claude-opus-<v>`). */
+const PRICING_FAMILIES = new Set(['astra', 'sol', 'terra', 'luna', 'opus', 'fable', 'sonnet', 'haiku']);
+
+/** Family word and version numbers of a model tail; 8-digit snapshot dates are not versions. */
+function familyAndVersion(model: string): { family: string; version: number[] } | null {
+  const parts = model.toLowerCase().split(/[-.]/);
+  const families = parts.filter((p) => PRICING_FAMILIES.has(p));
+  if (families.length !== 1) return null;
+  const version = parts.filter((p) => /^\d{1,4}$/.test(p)).map(Number);
+  return { family: families[0], version };
+}
+
+function compareVersions(a: number[], b: number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+const _familyFallbackWarned = new Set<string>();
+
+/**
+ * An id with no row takes the newest listed row of the same provider and
+ * family word, so a new version of a listed family meters without a table
+ * edit. Logs once per id. Ids with no family word, and router transport ids
+ * (`openrouter:anthropic/...`, provider `openrouter`), still miss.
+ */
+function familyFallbackLookup(modelId: string | null | undefined): ModelPricing | undefined {
+  if (!modelId) return undefined;
+  const { provider, model } = splitProviderModelId(modelId);
+  if (!model) return undefined;
+  const prov = (provider ?? 'anthropic').toLowerCase();
+  const probe = familyAndVersion(model);
+  if (!probe) return undefined;
+  let bestKey: string | undefined;
+  let bestVersion: number[] = [];
+  for (const key of Object.keys(CANONICAL_PRICING)) {
+    const sep = key.indexOf(':');
+    if (key.slice(0, sep).toLowerCase() !== prov) continue;
+    const row = familyAndVersion(key.slice(sep + 1));
+    if (!row || row.family !== probe.family) continue;
+    if (bestKey === undefined || compareVersions(row.version, bestVersion) > 0) {
+      bestKey = key;
+      bestVersion = row.version;
+    }
+  }
+  if (bestKey === undefined) return undefined;
+  if (!_familyFallbackWarned.has(modelId)) {
+    _familyFallbackWarned.add(modelId);
+    console.warn(`[pricing] ${modelId} has no pricing row; using ${bestKey} (newest listed ${probe.family} row)`);
+  }
+  return CANONICAL_PRICING[bestKey];
 }
 
 let _canonicalFoldedView: Record<string, ModelPricing> | null = null;
