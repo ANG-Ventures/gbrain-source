@@ -383,8 +383,9 @@ function compareVersions(a: number[], b: number[]): number {
 }
 
 /**
- * An id with no row takes the newest listed row of the same provider and
- * family word, so a new version of a listed family meters without a table
+ * An id with no row takes the listed row of the same provider, family word
+ * and version (a dated snapshot of a listed version), else the newest listed
+ * row of that provider and family word, so a new version of a listed family meters without a table
  * edit. Pure: no log, no module state. Ids with no family word, and router transport ids
  * (`openrouter:anthropic/...`, provider `openrouter`), still miss.
  */
@@ -402,6 +403,8 @@ function familyFallbackLookup(modelId: string | null | undefined): ModelPricing 
     if (key.slice(0, sep).toLowerCase() !== prov) continue;
     const row = familyAndVersion(key.slice(sep + 1));
     if (!row || row.family !== probe.family) continue;
+    // A dated snapshot of a listed version (claude-sonnet-4-6-20250929) takes that version's row.
+    if (compareVersions(row.version, probe.version) === 0) return CANONICAL_PRICING[key];
     if (bestKey === undefined || compareVersions(row.version, bestVersion) > 0) {
       bestKey = key;
       bestVersion = row.version;

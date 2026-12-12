@@ -47,6 +47,13 @@ describe('canonicalLookup — family fallback', () => {
     }
   });
 
+  test('a dated snapshot of a listed version takes that version, not the newest', () => {
+    expect(CANONICAL_PRICING['anthropic:claude-sonnet-4-6-20250929']).toBeUndefined();
+    expect(canonicalLookup('anthropic:claude-sonnet-4-6-20250929')).toEqual(CANONICAL_PRICING['anthropic:claude-sonnet-4-6']);
+    expect(canonicalLookup('claude-sonnet-4-6-20250929')).toEqual(CANONICAL_PRICING['anthropic:claude-sonnet-4-6']);
+    expect(CANONICAL_PRICING['anthropic:claude-sonnet-4-6']).toMatchObject({ input: 3, output: 15 });
+  });
+
   test('no family, another vendor, or a router transport id still misses', () => {
     expect(canonicalLookup('openai:gpt-9.1')).toBeUndefined();
     expect(canonicalLookup('gpt-9.1-astra')).toBeUndefined(); // bare id = anthropic, no astra rows there
