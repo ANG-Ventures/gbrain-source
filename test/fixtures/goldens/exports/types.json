@@ -3938,6 +3938,13 @@
       },
       {
         "kind": "function",
+        "name": "canonicalExactLookup",
+        "signature": [
+          "(modelId: string | null | undefined) => ModelPricing | undefined"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "canonicalLookup",
         "signature": [
           "(modelId: string | null | undefined) => ModelPricing | undefined"

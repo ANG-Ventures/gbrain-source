@@ -1,8 +1,8 @@
 /**
  * model-pricing family fallback — a new version of a listed family prices
  * without a new row. An id with no exact row takes the newest listed row of
- * the same vendor + family word, logs once, and never becomes eligible for
- * tier ranking (rankers read exact rows only).
+ * the same vendor + family word (a pure lookup: no log, no state), and never
+ * becomes eligible for tier ranking (rankers read exact rows only).
  */
 import { describe, test, expect, spyOn } from 'bun:test';
 import { CANONICAL_PRICING, canonicalLookup, canonicalExactLookup } from '../src/core/model-pricing.ts';
@@ -18,16 +18,15 @@ const TIERS = {
 };
 
 describe('canonicalLookup — family fallback', () => {
-  test('an unlisted astra id prices at the newest listed astra row, with one log line', () => {
+  test('an unlisted astra id prices at the newest listed astra row, silently', () => {
     expect(CANONICAL_PRICING['openai:gpt-9.1-astra']).toBeUndefined();
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     try {
       expect(canonicalLookup('openai:gpt-9.1-astra')).toEqual(CANONICAL_PRICING['openai:gpt-6.3-astra']);
       expect(canonicalLookup('openai:gpt-9.1-astra')).toEqual(CANONICAL_PRICING['openai:gpt-6.3-astra']);
       expect(estimateChatCostUsd('openai:gpt-9.1-astra', { input_tokens: 1e6, output_tokens: 1e6 })).toBe(48);
-      const lines = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('gpt-9.1-astra'));
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain('openai:gpt-6.3-astra');
+      expect(canonicalExactLookup('openai:gpt-9.1-astra')).toBeUndefined();
+      expect(warn).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
     }

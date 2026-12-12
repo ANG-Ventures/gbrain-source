@@ -324,8 +324,8 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
  *
  * On a miss, an id carrying a family word (astra, sol, terra, luna, opus,
  * fable, sonnet, haiku) takes the newest listed row of the same provider and
- * family, and logs once. Use `canonicalExactLookup` to ask whether the id
- * itself has a row.
+ * family. The lookup is pure (no log, no state): use `canonicalExactLookup`
+ * to ask whether the id itself has a row.
  */
 export function canonicalLookup(
   modelId: string | null | undefined,
@@ -382,12 +382,10 @@ function compareVersions(a: number[], b: number[]): number {
   return 0;
 }
 
-const _familyFallbackWarned = new Set<string>();
-
 /**
  * An id with no row takes the newest listed row of the same provider and
  * family word, so a new version of a listed family meters without a table
- * edit. Logs once per id. Ids with no family word, and router transport ids
+ * edit. Pure: no log, no module state. Ids with no family word, and router transport ids
  * (`openrouter:anthropic/...`, provider `openrouter`), still miss.
  */
 function familyFallbackLookup(modelId: string | null | undefined): ModelPricing | undefined {
@@ -410,10 +408,6 @@ function familyFallbackLookup(modelId: string | null | undefined): ModelPricing 
     }
   }
   if (bestKey === undefined) return undefined;
-  if (!_familyFallbackWarned.has(modelId)) {
-    _familyFallbackWarned.add(modelId);
-    console.warn(`[pricing] ${modelId} has no pricing row; using ${bestKey} (newest listed ${probe.family} row)`);
-  }
   return CANONICAL_PRICING[bestKey];
 }
 
