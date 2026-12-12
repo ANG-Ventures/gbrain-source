@@ -46,7 +46,7 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync, statSync } from 'no
 import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { configDir } from '../config.ts';
-import { canonicalLookup } from '../model-pricing.ts';
+import { canonicalExactLookup } from '../model-pricing.ts';
 import { providerDeclineRecord } from '../setup/local-receipts.ts';
 // Type-only import — erased at compile, so no runtime cycle with
 // model-config.ts (which imports this module for the sync overlay).
@@ -138,7 +138,7 @@ function pickBySuffix(members: ParsedOpenAIChatId[], order: readonly string[]): 
  */
 export function rankOpenAIChatModels(
   ids: string[],
-  priced: (id: string) => boolean = (id) => canonicalLookup(`openai:${id}`) !== undefined,
+  priced: (id: string) => boolean = (id) => canonicalExactLookup(`openai:${id}`) !== undefined,
 ): { tiers: OpenAITierPick | null; newestUnpriced?: string } {
   const parsed = ids.map(parseOpenAIChatId).filter((p): p is ParsedOpenAIChatId => p !== null);
   if (parsed.length === 0) return { tiers: null };
