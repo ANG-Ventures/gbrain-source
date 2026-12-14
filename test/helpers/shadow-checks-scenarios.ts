@@ -1190,13 +1190,19 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
         });
       });
 
-      test('a read that prunes dead catalog rows (WAL with no transaction id) between the capture and the check leaves the proof standing', async () => {
-        await probing(async ({ primary, watch, check }) => {
+      /**
+       * Another session of the cluster holds a snapshot (an autovacuum ANALYZE, a statement still running): dead rows
+       * newer than its xmin cannot be pruned, so a read prunes nothing while it lasts (order-hunt 12-13, t_f3c64a48).
+       */
+      const horizonHeld = async (primary: BrainEngine): Promise<boolean> => Number((await primary.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND backend_xmin IS NOT NULL'))[0]!.n) > 0;
+      const pruneProof = async ({ primary, watch, check }: Probe): Promise<void> => {
           const snapshot = async (): Promise<string> => String((await primary.executeRaw<{ s: string }>('SELECT pg_current_snapshot()::text AS s'))[0]!.s);
           const lsn = async (): Promise<string> => String((await primary.executeRaw<{ l: string }>('SELECT pg_current_wal_insert_lsn()::text AS l'))[0]!.l);
           let pruned = false;
           let moves = 0; // attempts an unrelated commit moved: asked again from a new capture, up to 5
           for (let attempt = 0; attempt < 12 && moves < 5 && !pruned; attempt++) { // pregate-literal: SHADOW_ADAPTER_VERSION=12 a count or search limit, not the adapter version
+            const quiet = Date.now() + 30_000; // wait (bounded) for other sessions' snapshots to end before the attempt
+            while (Date.now() < quiet && await horizonHeld(primary)) await sleep(100);
             for (let i = 0; i < 3; i++) await primary.executeRaw('ANALYZE content_chunks'); // each one leaves the old statistics rows dead
             const token = await watch.live();
             const [l0, s0] = [await lsn(), await snapshot()];
@@ -1209,8 +1215,24 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
             pruned = true;
           }
           expect(pruned).toBe(true);
-        });
+      };
+
+      test('a read that prunes dead catalog rows (WAL with no transaction id) between the capture and the check leaves the proof standing', async () => {
+        await probing(pruneProof);
       });
+
+      test('the pruning proof still stands when another session held the cluster horizon as it began (Postgres only)', async () => {
+        if (ctx.dialect !== 'postgres') return;
+        await probing(async (p) => {
+          const other = await connectOther();
+          try {
+            const holder = other.executeRaw('SELECT pg_sleep(4)'); // holds an xmin: nothing newer prunes until it ends
+            await sleep(200);
+            await pruneProof(p);
+            await holder;
+          } finally { await other.disconnect(); }
+        });
+      }, 60_000);
 
       test('a transaction that began before the capture, holds an xid below xmax and commits after it: the commit moves nothing but its own xid, which the token lists (Postgres only)', async () => {
         if (ctx.dialect !== 'postgres') return;
