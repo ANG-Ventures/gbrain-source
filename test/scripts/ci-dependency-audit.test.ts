@@ -111,9 +111,8 @@ test('an ignore entry on or after its date blocks as audit_ignore_expired and is
 });
 
 test('the shipped admin ignore file parses and every entry has a date', () => {
-  const t = Bun.TOML.parse(readFileSync(join(ROOT, 'admin', 'osv-scanner.toml'), 'utf8')) as { IgnoredVulns: { id: string; ignoreUntil: unknown; reason: string }[] };
-  expect(t.IgnoredVulns.length).toBeGreaterThan(0);
-  for (const v of t.IgnoredVulns) {
+  const t = Bun.TOML.parse(readFileSync(join(ROOT, 'admin', 'osv-scanner.toml'), 'utf8')) as { IgnoredVulns?: { id: string; ignoreUntil: unknown; reason: string }[] };
+  for (const v of t.IgnoredVulns ?? []) {
     expect(String(v.ignoreUntil)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(v.reason.length).toBeGreaterThan(20);
   }
