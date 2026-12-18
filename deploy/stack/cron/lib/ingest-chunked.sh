@@ -28,6 +28,8 @@
 #      metafiles, no bracket names) needs a live pages.source_path row (compared
 #      lowercased + NFC; slugs are relative to the imported dir, so there is no
 #      root-slug prefix to match). Missing > 0.5% -> nonzero exit with both numbers.
+#      A file the import log names as a slug-collision loser, whose kept file is present,
+#      is SKIPPED by name, not missing (t_4b334a10).
 #      Root provenance (t_32a11abe): a row whose latest ingest_log writer is ANOTHER
 #      root holding different content at that path does not count for this root.
 #      The `[import.files] N/N` log line is kept as context only.
@@ -84,12 +86,16 @@ same_root_pids() {
 # Import-eligible files under a root, one per line, lowercased + NFC, COPY-escaped.
 # Mirrors app/src/commands/import.ts collectSyncableFiles (markdown strategy).
 # With a second arg (a file of "path<TAB>writer-root" lines from readback) it
-# instead prints "present foreign": a row is FOREIGN when its latest ingest_log
+# instead prints "present foreign skipped": a row is FOREIGN when its latest ingest_log
 # writer is a different root holding different bytes at the same normalized path.
+# SKIPPED (t_4b334a10) counts the files this run's import log ($LOG) names as slug-collision
+# losers ("[import] slug collision: A and B both map to S ...; keeping B.") whose kept file B
+# is present: the importer drops A on purpose, so A is skipped by name, never missing.
+# One "skipped<TAB>A<TAB>B" line per such file follows the counts line.
 expected_list() {
-  python3 - "$1" "${2:-}" "$GB" <<'PY'
+  python3 - "$1" "${2:-}" "$GB" "${3:-}" <<'PY'
 import os, subprocess, sys, unicodedata
-root, claims, gb = sys.argv[1], sys.argv[2], sys.argv[3]
+root, claims, gb, implog = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 PRUNE = {"node_modules", "vendor", "dist", "build", "venv", "ops"}
 SKIP = {"schema.md", "index.md", "log.md", "README.md", "RESOLVER.md"}
 EXTS = tuple("." + e for e in os.environ["GBRAIN_IMPORT_EXTS"].split())   # lib/import-exts.sh
@@ -156,7 +162,37 @@ with open(claims, encoding="utf-8", errors="surrogateescape") as fh:
         if p not in orig:
             continue
         (present if own(p, unesc(ref)) else foreign).add(p)
-print(len(present), len(foreign - present))
+# Slug-collision skips, read from the importer's own words (src/core/import-file.ts and
+# streamed-import.ts). Paths there are relative to the imported root and may contain " and ",
+# so the kept path is taken from the "; keeping B." tail and A from what precedes " and B ".
+COLL = "[import] slug collision: "
+TAIL = ". Rename one file to import both."
+collided = {}
+if implog and os.path.isfile(implog):
+    with open(implog, encoding="utf-8", errors="surrogateescape") as fh:
+        for line in fh:
+            line = line.rstrip("\n")
+            if not line.startswith(COLL) or not line.endswith(TAIL):
+                continue
+            body = line[len(COLL):-len(TAIL)]
+            k = body.rfind("; keeping ")
+            if k < 0:
+                continue
+            kept = body[k + len("; keeping "):]
+            j = body.rfind(" and " + kept + " both map to ", 0, k)
+            if j < 0:
+                continue
+            collided.setdefault(key(body[:j]), (body[:j], kept))
+skipped = []
+for p in sorted(orig):
+    if p in present or p in foreign or p not in collided:
+        continue
+    lost, kept = collided[p]
+    if key(kept) in present:
+        skipped.append((lost, kept))
+print(len(present), len(foreign - present), len(skipped))
+for lost, kept in skipped:
+    print("skipped\t%s\t%s" % (lost, kept))
 PY
 }
 
@@ -182,9 +218,9 @@ readback_psql() {
 # THIS root unless its latest ingest_log writer (same source_id) is another root
 # that holds a different file at that path (see expected_list's claims mode).
 readback() {
-  local target="$1" list expected claims counts present foreign
+  local target="$1" list expected claims counts present foreign skipped
   list="$(expected_list "$target")" || return 1
-  if [ -z "$list" ]; then echo "0 0"; return 0; fi
+  if [ -z "$list" ]; then echo "0 0 0"; return 0; fi
   expected="$(printf '%s\n' "$list" | wc -l | tr -d ' ')"
   claims="$(mktemp "${TMPDIR:-/tmp}/ingest-claims.XXXXXX")" || return 1
   { printf 'create temp table _exp(p text);\ncopy _exp from stdin;\n'
@@ -202,13 +238,17 @@ SQL
   } | readback_psql >"$claims" 2>>"$LOG" \
     && [ "$(tail -1 "$claims")" = "END" ] || { rm -f "$claims"; return 1; }
   sed -i.bak '$d' "$claims" && rm -f "$claims.bak"
-  counts="$(expected_list "$target" "$claims")" || counts=""
+  counts="$(expected_list "$target" "$claims" "$LOG")" || counts=""
   rm -f "$claims"
-  present="${counts% *}"; foreign="${counts#* }"
+  read -r present foreign skipped <<<"$(printf '%s\n' "$counts" | head -1)"
   case "$present" in ''|*[!0-9]*) return 1 ;; esac
   case "$foreign" in ''|*[!0-9]*) return 1 ;; esac
+  case "$skipped" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$counts" | sed -n '2,$p' | while IFS="$(printf '\t')" read -r _ lost kept; do
+    log "READBACK: skipped (slug collision, the import kept $kept): $lost"
+  done
   [ "$foreign" -eq 0 ] || log "READBACK: $foreign path(s) present only as rows last written from another root with different content; not counted for $target"
-  echo "$present $expected"
+  echo "$present $expected $skipped"
 }
 
 # File mtime in epoch seconds. The stat dialect is chosen explicitly: on GNU,
@@ -265,7 +305,7 @@ main() {
   trap 'on_signal INT' INT
   trap 'on_signal HUP' HUP
   : > "$LOG"
-  local engine total_t0 pass rc=0 now mt stalled others rb="" present expected missing
+  local engine total_t0 pass rc=0 now mt stalled others rb="" present expected skipped missing
   engine="$(db_engine)"
   total_t0=$(date +%s)
   for pass in $(seq 1 "$MAX_PASSES"); do
@@ -304,9 +344,10 @@ main() {
 
     if [ "$engine" = "postgres" ]; then
       if rb="$(readback "$TARGET")"; then
-        present="${rb% *}"; expected="${rb#* }"
-        missing=$((expected - present))
-        log "READBACK: $present/$expected importable files present in pages (missing $missing)"
+        read -r present expected skipped <<<"$rb"
+        skipped="${skipped:-0}"
+        missing=$((expected - present - skipped))
+        log "READBACK: $present/$expected importable files present in pages (missing $missing, skipped $skipped as slug collisions)"
         if [ $((missing * 1000)) -le $((expected * MISSING_PERMILLE)) ]; then
           # Rows present prove the paths were imported once, not that this pass wrote the current contents:
           # a failed or killed pass never completes the root (Prism d41bb2babef3); the next pass re-imports
@@ -319,7 +360,7 @@ main() {
           log "READBACK covers the root but pass $pass ended rc=$rc stalled=$stalled; not complete, running another pass"
         elif [ "$rc" = "0" ] && [ "$stalled" = "0" ]; then
           log "INCOMPLETE: import exited 0 but DB holds $present of $expected files"
-          echo "ingest-chunked: import of $TARGET exited 0 but the DB holds only $present of $expected importable files (missing $missing, over the ${MISSING_PERMILLE} permille limit)" >&2
+          echo "ingest-chunked: import of $TARGET exited 0 but the DB holds only $present of $expected importable files (missing $missing, skipped $skipped as slug collisions, over the ${MISSING_PERMILLE} permille limit)" >&2
           exit 1
         fi
       else
@@ -339,7 +380,7 @@ main() {
   done
   log "TOTAL WALL: $(( $(date +%s) - total_t0 ))s"
   log "GAVE UP after $MAX_PASSES passes (last rc=$rc)"
-  echo "ingest-chunked: $TARGET not complete after $MAX_PASSES passes (last rc=$rc${rb:+, DB readback present/expected $rb}); see $LOG" >&2
+  echo "ingest-chunked: $TARGET not complete after $MAX_PASSES passes (last rc=$rc${rb:+, DB readback present/expected/skipped $rb}); see $LOG" >&2
   exit 1
 }
 
