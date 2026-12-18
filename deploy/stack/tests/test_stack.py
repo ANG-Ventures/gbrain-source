@@ -775,6 +775,74 @@ def test_ingest_never_completes_on_readback_alone(tmp_path):
     assert "COMPLETE" not in log
 
 
+# ---- t_4b334a10: a file the importer drops as a slug collision is SKIPPED by name, not missing ---------------
+# Reproduced 2026-12-18: media-brain-bridge minted a second spelling of 136 books (`Wild Ivy Spiritual ...` next
+# to July's `Wild Ivy  Spiritual ...`); both slugify to one page, the import kept the old file and logged
+# "[import] slug collision", and the readback counted the new file missing (2441 of 2577), failing the night.
+_KEPT = "Wild Ivy  Spiritual Autobiography of Zen M - Hakuin.md"
+_LOST = "Wild Ivy Spiritual Autobiography of Zen M - Hakuin.md"
+_KEPT_AND = "The Genial Idiot  His Views and Reviews - John Kendrick Bangs.md"
+_LOST_AND = "The Genial Idiot His Views and Reviews - John Kendrick Bangs.md"
+
+
+def _collision_line(lost, kept, slug="s"):
+    return (f"[import] slug collision: {lost} and {kept} both map to {slug} in source default; "
+            f"keeping {kept}. Rename one file to import both.")
+
+
+def _readback_night(tmp_path, files, db_rows, import_stderr):
+    """main() against a real root of `files`, a fake import that prints `import_stderr` and exits 0, and a
+    fake psql (GBRAIN_PSQL_DIRECT=1) whose claims are `db_rows`: the real readback and expected_list run."""
+    lib, gb, bindir, root = tmp_path / "lib", tmp_path / "gb", tmp_path / "bin", tmp_path / "books"
+    for d in (lib, gb / ".gbrain", bindir, root):
+        d.mkdir(parents=True)
+    for f in ("ingest-chunked.sh", "import-exts.sh"):
+        shutil.copy(STACK / "cron" / "lib" / f, lib)
+    (gb / ".gbrain" / "config.json").write_text('{"engine": "postgres"}')
+    for f in files:
+        (root / f).write_text("---\ntype: book\n---\nbody\n")
+    (tmp_path / "stderr").write_text("".join(line + "\n" for line in import_stderr))
+    fake = bindir / "fake-gbrain"
+    fake.write_text(f'#!/bin/sh\ncat "{tmp_path}/stderr" >&2\nexit 0\n')
+    (tmp_path / "claims").write_text("".join(f"{r.lower()}\t\\N\n" for r in db_rows) + "END\n")
+    psql = bindir / "psql"
+    psql.write_text(f'#!/bin/sh\ncat >/dev/null\ncat "{tmp_path}/claims"\n')
+    for x in (fake, psql):
+        x.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "GBRAIN_DIR": str(gb), "GBRAIN_CMD": str(fake),
+           "INGEST_LOG": str(tmp_path / "log"), "GBRAIN_PSQL_DIRECT": "1", "WATCHDOG_POLL_S": "0.1",
+           "PASS_GAP_S": "0", "MAX_PASSES": "1"}
+    r = subprocess.run(["bash", str(lib / "ingest-chunked.sh"), str(root)], env=env, capture_output=True, text=True,
+                       timeout=60)
+    return r.returncode, (tmp_path / "log").read_text(), r.stderr
+
+
+def test_ingest_slug_collision_loser_is_skipped_by_name_not_missing(tmp_path):
+    rc, log, err = _readback_night(tmp_path, [_KEPT, _LOST, _KEPT_AND, _LOST_AND], [_KEPT, _KEPT_AND],
+                                   [_collision_line(_LOST, _KEPT), _collision_line(_LOST_AND, _KEPT_AND)])
+    assert rc == 0, log + err
+    assert "READBACK: 2/4 importable files present in pages (missing 0, skipped 2 as slug collisions)" in log
+    assert f"READBACK: skipped (slug collision, the import kept {_KEPT}): {_LOST}" in log
+    assert f"READBACK: skipped (slug collision, the import kept {_KEPT_AND}): {_LOST_AND}" in log  # " and " in a name
+    assert "COMPLETE after pass 1" in log
+
+
+def test_ingest_unlogged_absent_file_is_still_missing(tmp_path):
+    # the pre-fix night: the same DB state with no collision line names the loser, so it is missing
+    rc, log, err = _readback_night(tmp_path, [_KEPT, _LOST], [_KEPT], [])
+    assert rc == 1, log
+    assert "missing 1, skipped 0 as slug collisions" in log
+    assert "holds only 1 of 2 importable files" in err
+
+
+def test_ingest_collision_whose_kept_file_is_absent_counts_missing(tmp_path):
+    # the importer named a keeper, but no live row holds it: nothing of the pair is in the DB, both are missing
+    rc, log, err = _readback_night(tmp_path, [_KEPT, _LOST, "other.md"], ["other.md"],
+                                   [_collision_line(_LOST, _KEPT)])
+    assert rc == 1, log
+    assert "READBACK: 1/3 importable files present in pages (missing 2, skipped 0 as slug collisions)" in log
+
+
 # ---- Prism 5c4347a17373: a git failure fails the night and leaves the stamp where it was -----------------------
 def _night(tmp_path, lock_index, extract_rc=0, roots="vault"):
     gb, st, lib, bindir = tmp_path / "gb", tmp_path / "state", tmp_path / "lib", tmp_path / "bin"
