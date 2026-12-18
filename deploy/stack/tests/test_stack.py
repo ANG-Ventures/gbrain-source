@@ -461,6 +461,61 @@ def test_nightly_imports_an_added_root_of_only_old_files_then_takes_the_fast_pat
     assert not ingest_log.exists()
 
 
+
+# ---- t_d5143888: the nightly import embedded ~4.2 USD inline while upkeep's daily cap read 1 USD -----------------------
+def test_nightly_imports_without_embedding_then_embeds_within_the_daily_cap(tmp_path):
+    env, brain, st, ingest_log = _roots_night_env(tmp_path, "vault")
+    (st / "last-nightly-sync.roots").unlink()                         # a full pass
+    lib = Path(env["GBRAIN_CRON_LIB"])
+    (lib / "ingest-chunked.sh").write_text(f'echo "$1 no_embed=${{INGEST_NO_EMBED:-}}" >> "{ingest_log}"\n')
+    calls = tmp_path / "gbrain-calls"
+    out = {"step": {"name": "embed", "scope": "global", "status": "ok", "reason": "daily_cap_reached"},
+           "embed": {"spent_today_usd": 0.99, "cap_usd": 1}, "left_usd": 0.01, "stale_chunks": 41000}
+    Path(env["GBRAIN_BIN"]).write_text(f"#!/bin/sh\necho \"$*\" >> {calls}\n"
+                                       f"case \"$*\" in 'maintain --embed-only --json') echo '{json.dumps(out)}' ;; esac\n")
+    r = _roots_night(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ingest_log.read_text().split() == [str(brain / "vault"), "no_embed=1"]
+    assert calls.read_text().splitlines()[0] == "maintain --embed-only --json"   # before extract
+    effect = json.loads(r.stdout.split("EFFECT ", 1)[1])
+    assert effect["embed"] == "ok" and effect["embed_reason"] == "daily_cap_reached"
+    assert (effect["embed_spent_today_usd"], effect["embed_cap_usd"], effect["embed_left_usd"],
+            effect["embed_stale_chunks"]) == (0.99, 1, 0.01, 41000)
+    assert effect["roots_imported"] == 1
+
+
+def test_nightly_embed_failure_is_named_and_keeps_the_import(tmp_path):
+    env, _, st, _ = _roots_night_env(tmp_path, "vault")
+    (st / "last-nightly-sync.roots").unlink()
+    Path(env["GBRAIN_BIN"]).write_text("#!/bin/sh\ncase \"$*\" in maintain*) exit 1 ;; esac\n")
+    r = _roots_night(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    effect = json.loads(r.stdout.split("EFFECT ", 1)[1])
+    assert effect["embed"] == "fail" and effect["embed_rc"] == 1 and effect["roots_imported"] == 1
+
+
+def test_ingest_passes_no_embed_only_when_asked(tmp_path):
+    for flag, want in (("1", "--no-embed"), ("", "")):
+        d = tmp_path / (flag or "unset")
+        d.mkdir()
+        lib = d / "lib"
+        lib.mkdir()
+        for f in ("ingest-chunked.sh", "import-exts.sh"):
+            shutil.copy(STACK / "cron" / "lib" / f, lib)
+        root = d / "root"
+        root.mkdir()
+        fake = d / "fake-gbrain"
+        fake.write_text(f'#!/bin/bash\necho "$*" >> {d}/args\n')
+        fake.chmod(0o755)
+        h = lib / "harness.sh"
+        h.write_text('INGEST_CHUNKED_SOURCE_ONLY=1 . "$(dirname "$0")/ingest-chunked.sh"\n'
+                     'db_engine() { echo postgres; }\nreadback() { echo "1 1"; }\nmain "$1"\n')
+        env = {**os.environ, "GBRAIN_DIR": str(d), "GBRAIN_CMD": str(fake), "INGEST_LOG": str(d / "log"),
+               "WATCHDOG_POLL_S": "0.1", "PASS_GAP_S": "0", "MAX_PASSES": "1", "INGEST_NO_EMBED": flag}
+        r = subprocess.run(["bash", str(h), str(root)], env=env, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stdout + r.stderr + (d / "log").read_text()
+        assert (d / "args").read_text().strip() == f"import {root} {want}".strip()
+
 def test_nightly_unchanged_root_list_takes_the_fast_path(tmp_path):
     env, _, st, ingest_log = _roots_night_env(tmp_path, "vault,absent")    # absent is configured, not present: not listed
     r = _roots_night(env)
@@ -844,6 +899,12 @@ def test_ingest_collision_whose_kept_file_is_absent_counts_missing(tmp_path):
 
 
 # ---- Prism 5c4347a17373: a git failure fails the night and leaves the stamp where it was -----------------------
+_EMBED_OK = {"step": {"name": "embed", "scope": "global", "status": "ok"}, "embed": {"spent_today_usd": 0.12, "cap_usd": 1},
+             "left_usd": 0.88, "stale_chunks": 0}
+_EMBED_EFFECT = {"embed": "ok", "embed_reason": "", "embed_spent_today_usd": 0.12, "embed_cap_usd": 1, "embed_left_usd": 0.88,
+                 "embed_stale_chunks": 0}
+
+
 def _night(tmp_path, lock_index, extract_rc=0, roots="vault"):
     gb, st, lib, bindir = tmp_path / "gb", tmp_path / "state", tmp_path / "lib", tmp_path / "bin"
     for d in (gb / "brain" / "vault", st, lib, bindir):
@@ -861,7 +922,9 @@ def _night(tmp_path, lock_index, extract_rc=0, roots="vault"):
     os.utime(stamp, (1_000_000, 1_000_000))
     # a stand-in gbrain CLI: records its argv and time budget, exits extract_rc
     gbrain = bindir / "gbrain"
-    gbrain.write_text(f'#!/bin/sh\necho "$* budget_ms=$GBRAIN_EXTRACT_TIME_BUDGET_MS" >> "{bindir}/calls"\nexit {extract_rc}\n')
+    # `maintain --embed-only` answers like a night under the daily cap (t_d5143888)
+    gbrain.write_text(f'#!/bin/sh\necho "$* budget_ms=$GBRAIN_EXTRACT_TIME_BUDGET_MS" >> "{bindir}/calls"\n'
+                      f'case "$1" in maintain) echo \'{json.dumps(_EMBED_OK)}\'; exit 0 ;; esac\nexit {extract_rc}\n')
     gbrain.chmod(0o755)
     env = {**os.environ, "GBRAIN_HOME": str(gb), "GBRAIN_STATE_DIR": str(st), "GBRAIN_CRON_LIB": str(lib),
            "GBRAIN_IMPORT_ROOTS": roots, "GBRAIN_BIN": str(gbrain)}
@@ -891,9 +954,10 @@ def _effect(stdout):
 def test_nightly_runs_extract_stale_within_the_job_timeout(tmp_path):
     r, _ = _night(tmp_path, lock_index=False)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert _effect(r.stdout) == {"roots_imported": 1, "brain_committed": 1, "extract": "ok", "extract_rc": 0,
+    assert _effect(r.stdout) == {"roots_imported": 1, "brain_committed": 1, **_EMBED_EFFECT, "extract": "ok", "extract_rc": 0,
                                  "roots_missing": []}
-    assert (tmp_path / "bin" / "calls").read_text().splitlines() == ["extract --stale budget_ms=1800000"]
+    assert (tmp_path / "bin" / "calls").read_text().splitlines() == ["maintain --embed-only --json budget_ms=",
+                                                                     "extract --stale budget_ms=1800000"]
     code = [l for l in (STACK / "cron" / "jobs" / "nightly-sync.sh").read_text().splitlines() if not l.lstrip().startswith("#")]
     assert not [l for l in code if "extract-links" in l]
 
@@ -901,7 +965,7 @@ def test_nightly_runs_extract_stale_within_the_job_timeout(tmp_path):
 def test_nightly_extract_failure_shows_in_effect_and_keeps_the_import(tmp_path):
     r, mtime = _night(tmp_path, lock_index=False, extract_rc=3)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert _effect(r.stdout) == {"roots_imported": 1, "brain_committed": 1, "extract": "fail", "extract_rc": 3,
+    assert _effect(r.stdout) == {"roots_imported": 1, "brain_committed": 1, **_EMBED_EFFECT, "extract": "fail", "extract_rc": 3,
                                  "roots_missing": []}
     assert mtime > 1_000_000
     assert "extract --stale rc=3" in (tmp_path / "state" / "nightly-sync.log").read_text()

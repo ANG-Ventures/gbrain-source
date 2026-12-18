@@ -6,6 +6,12 @@
 # and hermes-sessions-export write INTO the brain repo from hermes data; they are producers, not this job, and
 # keep running there before 03:30 (the cutover runbook lists the row edit).
 # What is gone: the launchctl bootout/bootstrap PGLite dance (engine=postgres since 2026-07-09; dead code on host).
+# Spend (t_d5143888): the import runs with --no-embed and the job then embeds with `gbrain maintain --embed-only`,
+# which spends from upkeep's daily budget (maintenance.embed_daily_usd, ledger maintenance.embed_spend): one budget
+# for every embed call the brain's cron jobs make. On 12-18 the inline import embed spent about 4.2 USD (49,048 book
+# chunks) while that cap read 1. A night that reaches the cap stops embedding, leaves the rest stale for the next run
+# (upkeep's embed step or the next night) and says so in the EFFECT line: embed_reason daily_cap_reached, what the cap
+# still allows (embed_left_usd) and the chunks still waiting (embed_stale_chunks).
 # Paths: the brain repo is bind-mounted at its HOST path ($GBRAIN_HOME/brain, e.g. /Users/alexgierczyk/gbrain/brain):
 # gbrain records the imported root's absolute path in ingest_log.source_ref and ingest-chunked's readback compares
 # against it, so the container must import from the same path the launchd job did. State lives on /state (stamp,
@@ -104,7 +110,7 @@ for R in $ROOTS; do
   [ -d "$BRAIN/$R" ] || continue
   if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: would import $BRAIN/$R"; continue; fi
   irc=0
-  GBRAIN_DIR="$GB" GBRAIN_CMD=/usr/local/bin/gbrain GBRAIN_PSQL_DIRECT=1 INGEST_LOG="$ST/ingest-chunk.log" \
+  GBRAIN_DIR="$GB" GBRAIN_CMD=/usr/local/bin/gbrain GBRAIN_PSQL_DIRECT=1 INGEST_NO_EMBED=1 INGEST_LOG="$ST/ingest-chunk.log" \
     bash "$LIB/ingest-chunked.sh" "$BRAIN/$R" >/dev/null 2>>"$LOG" &
   INGEST_PID=$!
   wait "$INGEST_PID" || irc=$?
@@ -126,6 +132,31 @@ fi
 # 3600 s job timeout minus 600 s for the git snapshot, capped at gbrain's own 30 min default. A failure here does not
 # fail the import: it shows as "extract": "fail" in the EFFECT line the receipt carries.
 GBRAIN_BIN="${GBRAIN_BIN:-/usr/local/bin/gbrain}"
+# Embedding within the day's cap (header). At most 1800 s, and never into the last 900 s of the job timeout (extract +
+# snapshot). A failure or a timeout does not fail the import: the EFFECT line carries it, and the chunks stay stale for
+# the next run. A run killed mid-step leaves the rest of the day's cap booked as spent (run.ts embedWithinDailyCap).
+EMBED_OUT="$ST/.nightly-embed.json"
+embed_fields='"embed": "skipped_no_time"'
+ebudget=$(( 3600 - SECONDS - 900 )); [ "$ebudget" -gt 1800 ] && ebudget=1800
+if [ "$ebudget" -ge 60 ]; then
+  embrc=0
+  timeout -k 30 "$ebudget" "$GBRAIN_BIN" maintain --embed-only --json >"$EMBED_OUT" 2>>"$LOG" || embrc=$?
+  embed_fields=$(python3 -c 'import json, sys
+t = open(sys.argv[1]).read()
+try:
+    o = json.JSONDecoder().raw_decode(t[t.index("{"):])[0]
+    s, e = o["step"], o["embed"]
+    f = {"embed": s["status"], "embed_reason": s.get("code") or s.get("reason") or "", "embed_spent_today_usd": e["spent_today_usd"],
+         "embed_cap_usd": e["cap_usd"], "embed_left_usd": o["left_usd"], "embed_stale_chunks": o["stale_chunks"]}
+    if o.get("stale_chunks_error"):
+        f["embed_stale_error"] = o["stale_chunks_error"]["code"]
+except Exception:
+    f = {"embed": "fail", "embed_reason": "no_result"}
+if sys.argv[2] != "0":
+    f["embed"], f["embed_rc"] = "fail", int(sys.argv[2])
+print(json.dumps(f)[1:-1])' "$EMBED_OUT" "$embrc" 2>>"$LOG") || embed_fields='"embed": "fail", "embed_reason": "unreadable"'
+  echo "gbrain-nightly-sync: embed {$embed_fields}" >>"$LOG"
+fi
 budget=$(( 3600 - SECONDS - 600 )); [ "$budget" -gt 1800 ] && budget=1800
 extract=ok; erc=0
 if [ "$budget" -lt 60 ]; then
@@ -163,4 +194,4 @@ SNS=$(mtime_ns "$STAMP")
 [ -n "$SNS" ] || fail "could not read the mtime of $STAMP"
 { echo "$SNS $IMPORTED" > "$STAMP_ROOTS.tmp.$$" && mv -f "$STAMP_ROOTS.tmp.$$" "$STAMP_ROOTS"; } \
   || fail "could not record the imported roots at $STAMP_ROOTS"
-echo "EFFECT {\"roots_imported\": $n_roots, \"brain_committed\": $committed, \"extract\": \"$extract\", \"extract_rc\": $erc, \"roots_missing\": [$MISSING]}"
+echo "EFFECT {\"roots_imported\": $n_roots, \"brain_committed\": $committed, $embed_fields, \"extract\": \"$extract\", \"extract_rc\": $erc, \"roots_missing\": [$MISSING]}"
