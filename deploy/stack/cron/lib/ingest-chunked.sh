@@ -2,7 +2,8 @@
 # Chunked ingest driver: run `gbrain import`, kill if the log stalls, rerun.
 # CONTAINER COPY (deploy/stack/cron/lib, card t_ab2fcba3) of ANG-Ventures/gbrain ingest-chunked.sh @335cb5d
 # (sha256 12732e8e...); the one change is readback_psql (GBRAIN_PSQL_DIRECT=1), so the readback works without
-# a docker socket. Behaviour with the variable unset is the host original's.
+# a docker socket. Behaviour with the variable unset is the host original's. Second change (t_d5143888):
+# INGEST_NO_EMBED=1 passes --no-embed to the import, so jobs/nightly-sync.sh embeds afterwards within the day's cap.
 #
 # 2026-07-28 STALL THRESHOLD 180 -> 2400s. The watchdog keys off LOG MTIME, but
 # a single large file emits NOTHING while it is being chunked, so "log is quiet"
@@ -37,7 +38,7 @@
 #        | 143 terminated by signal.
 # Usage: ingest-chunked.sh [target-dir]   (default ./brain/vault)
 # Test seams (env): GBRAIN_DIR GBRAIN_CMD GBRAIN_DOCKER INGEST_LOG STALL_LIMIT_S
-#   WATCHDOG_POLL_S PASS_GAP_S MAX_PASSES INGEST_MISSING_PERMILLE INGEST_CHUNKED_SOURCE_ONLY
+#   WATCHDOG_POLL_S PASS_GAP_S MAX_PASSES INGEST_MISSING_PERMILLE INGEST_CHUNKED_SOURCE_ONLY INGEST_NO_EMBED
 set -u
 # The extension list shared with jobs/nightly-sync.sh's freshness gate (one list: lib/import-exts.sh).
 . "$(dirname "$0")/import-exts.sh"
@@ -53,6 +54,8 @@ POLL_S="${WATCHDOG_POLL_S:-30}"
 PASS_GAP_S="${PASS_GAP_S:-10}"
 MAX_PASSES="${MAX_PASSES:-8}"
 MISSING_PERMILLE="${INGEST_MISSING_PERMILLE:-5}"   # 5 permille = 0.5%
+IMPORT_ARGS=()
+[ "${INGEST_NO_EMBED:-0}" = 1 ] && IMPORT_ARGS=(--no-embed)
 
 PID=""
 SLEEP_PID=""
@@ -316,7 +319,7 @@ main() {
       exit 75
     fi
     log "=== PASS $pass $(date) ==="
-    "$GBRAIN_CMD" import "$TARGET" >> "$LOG" 2>&1 &
+    "$GBRAIN_CMD" import "$TARGET" ${IMPORT_ARGS[@]+"${IMPORT_ARGS[@]}"} >> "$LOG" 2>&1 &
     PID=$!
     stalled=0
     while kill -0 "$PID" 2>/dev/null; do

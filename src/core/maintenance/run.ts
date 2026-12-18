@@ -315,6 +315,28 @@ async function runEmbedStep(engine: BrainEngine, now: Date, signal: AbortSignal 
   }
 }
 
+export interface EmbedBudgetOutcome {
+  step: UpkeepStep;
+  embed: { spent_today_usd: number; cap_usd: number };
+  /** What the day's cap still allows after this run. */
+  left_usd: number;
+  /** Chunks still waiting for a vector after this run (null: the count failed). The next run picks them up. */
+  stale_chunks: number | null;
+}
+
+/**
+ * The day's embedding budget as one step outside a round (`gbrain maintain --embed-only`): the same lock, ledger
+ * (maintenance.embed_spend) and cap (maintenance.embed_daily_usd) as upkeep's embed step, so an import run with
+ * --no-embed and then this step spends from the one budget upkeep spends from (t_d5143888: a nightly import embedded
+ * about $4.2 inline while upkeep held its $1 cap). A run that reaches the cap stops with reason daily_cap_reached and
+ * leaves the rest stale.
+ */
+export async function runEmbedBudget(engine: BrainEngine, opts: { now?: Date; signal?: AbortSignal } = {}): Promise<EmbedBudgetOutcome> {
+  const { step, embed } = await runEmbedStep(engine, opts.now ?? new Date(), opts.signal);
+  const stale = await engine.countStaleChunks().catch(() => null);
+  return { step, embed, left_usd: Math.max(0, Math.round((embed.cap_usd - embed.spent_today_usd) * 1e6) / 1e6), stale_chunks: stale };
+}
+
 /** Reserves the rest of the day's cap in the ledger before any spend and settles it to the actual spend afterwards, so a run killed mid-step cannot spend the cap again. */
 async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: AbortSignal | undefined): Promise<{ step: UpkeepStep; embed: { spent_today_usd: number; cap_usd: number } }> {
   const cap = await readEmbedDailyCapUsd(engine);

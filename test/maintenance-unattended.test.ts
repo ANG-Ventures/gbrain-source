@@ -15,7 +15,7 @@
  *    transport (a spy), the AI invocation observer, the CLI's runMaintain.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -23,7 +23,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { ALL_PHASES, PHASE_SCOPE, runCycle, type CyclePhase } from '../src/core/cycle.ts';
 import { MANAGED_PHASE_TABLE } from '../src/core/cycle/phase-table.ts';
 import {
-  MAINTAIN_SAFE_PHASES, MAINTENANCE_EMBED_SPEND_KEY, UPKEEP_INTERVAL_MS, readEmbedSpentToday, readUpkeepRecord, runUnattendedMaintenance, unattendedPlan,
+  MAINTAIN_SAFE_PHASES, MAINTENANCE_EMBED_SPEND_KEY, UPKEEP_INTERVAL_MS, readEmbedSpentToday, readUpkeepRecord, runEmbedBudget, runUnattendedMaintenance, unattendedPlan,
   type SafePhaseProviders,
 } from '../src/core/maintenance/run.ts';
 import { checkUnattendedMaintenance } from '../src/commands/doctor/checks/unattended-maintenance.ts';
@@ -350,6 +350,61 @@ for (const kind of testBackends()) {
         expect(calls).toEqual([]);
         const check = await withEnv({ OPENAI_API_KEY: 'test' }, () => checkUnattendedMaintenance(engine));
         expect(check.message).toContain('$1.00 of $1.00 today');
+      });
+
+      // t_d5143888: the nightly import embedded about $4.2 inline while upkeep held its $1 cap. The nightly now imports
+      // with --no-embed and then runs `maintain --embed-only`, which spends from upkeep's one daily budget.
+      test('an import of N chunks over the cap: --no-embed sends nothing, --embed-only stops at the cap and leaves the rest stale', async () => {
+        await keyed();
+        const [col] = await engine.executeRaw<{ dims: number }>("SELECT atttypmod AS dims FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'");
+        const sent: number[] = [];
+        __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
+          sent.push(values.length);
+          return { embeddings: values.map(() => new Array(Number(col!.dims)).fill(0.01)) };
+        }) as never);
+        const dir = mkdtempSync(join(tmpdir(), 'gbrain-embed-cap-'));
+        try {
+          const N = 12;
+          for (let i = 0; i < N; i++) {
+            writeFileSync(join(dir, `book-${i}.md`), `---\ntitle: Book ${i}\ntype: concept\n---\n\n` + `Chapter ${i} of a long book. `.repeat(300) + '\n');
+          }
+          const { runImport } = await import('../src/commands/import.ts');
+          const spyErr = spyOn(console, 'error').mockImplementation(() => {});
+          const spyLog = spyOn(console, 'log').mockImplementation(() => {});
+          try { await runImport(engine, [dir, '--no-embed'], { sourceId: 'default' }); } finally { spyErr.mockRestore(); spyLog.mockRestore(); }
+          expect(sent).toEqual([]);                                           // the import path sent no embed call
+          const before = await engine.countStaleChunks();
+          expect(before).toBeGreaterThanOrEqual(N);
+          // A cap above one page and well under the N pages (text-embedding-3-small, about 2,000 tokens a page).
+          const cap = 0.0003;
+          await engine.setConfig('maintenance.embed_daily_usd', String(cap));
+          const now = new Date();
+          const out = await runEmbedBudget(engine, { now });
+          expect(out.step).toMatchObject({ name: 'embed', reason: 'daily_cap_reached' });
+          expect(out.embed.cap_usd).toBe(cap);
+          expect(out.embed.spent_today_usd).toBeLessThanOrEqual(cap);
+          expect(out.left_usd).toBe(Math.max(0, Math.round((cap - out.embed.spent_today_usd) * 1e6) / 1e6));
+          expect(out.stale_chunks).toBeGreaterThan(0);                        // the rest is left stale for the next run
+          expect(sent.length).toBeGreaterThan(0);                             // it embedded up to the cap, then stopped
+          expect(sent.reduce((a, b) => a + b, 0)).toBeLessThan(before);
+          expect(out.stale_chunks).toBe(before - sent.reduce((a, b) => a + b, 0));
+          expect(await readEmbedSpentToday(engine, now)).toBeCloseTo(out.embed.spent_today_usd, 6);
+          // The same day again: what is left of the cap admits no batch (admission is by estimate), nothing is sent.
+          const calls = sent.length;
+          const again = await runEmbedBudget(engine, { now });
+          expect(again.step).toMatchObject({ name: 'embed', reason: 'daily_cap_reached' });
+          expect(sent.length).toBe(calls);
+          expect(again.stale_chunks).toBe(out.stale_chunks);
+        } finally { rmSync(dir, { recursive: true, force: true }); }
+      });
+
+      test('maintain --embed-only reports the cap, the spend, what is left and the stale chunks', async () => {
+        await keyed();
+        await engine.putPage('notes/embed-me', { type: 'concept', title: 'Embed', compiled_truth: 'A page whose chunks need vectors.' });
+        const out = await maintainJson(['--embed-only', '--json']);
+        expect(out).toMatchObject({ step: { name: 'embed', status: 'ok' }, embed: { cap_usd: 1 }, stale_chunks: 0 });
+        expect(out.left_usd as number).toBeGreaterThan(0.99);
+        expect(currentExitCode()).toBe(0);
       });
 
       test('under the cap the backlog is embedded and the spend recorded', async () => {
