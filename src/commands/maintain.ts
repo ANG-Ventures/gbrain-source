@@ -364,7 +364,7 @@ async function runEmbedOnlyCli(engine: BrainEngine, opts: MaintainOptions): Prom
   }
   const why = out.step.code ?? out.step.reason;
   console.log(`embed: ${out.step.status}${why ? ` ${why}` : ''}; spent today $${out.embed.spent_today_usd.toFixed(4)} of $${out.embed.cap_usd.toFixed(2)}, `
-    + `$${out.left_usd.toFixed(4)} left; ${out.stale_chunks ?? 'unknown'} stale chunk(s) left for the next run`);
+    + `$${out.left_usd.toFixed(4)} left; ${out.stale_chunks ?? `unknown (${out.stale_chunks_error?.code ?? 'stale_count_failed'})`} stale chunk(s) left for the next run`);
 }
 
 async function runStatusCli(engine: BrainEngine, opts: MaintainOptions): Promise<void> {

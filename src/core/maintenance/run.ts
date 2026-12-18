@@ -34,6 +34,7 @@ import { hasTypesafeKey } from '../ai/decide/index.ts';
 import { isEngineDegraded } from '../degraded-marker.ts';
 import { hasPendingMigrations } from '../migrate-pending.ts';
 import { tryAcquireDbLock } from '../db-lock.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { resolveArchiveEnabled } from '../transcripts/archive-default.ts';
 import type { ArchiveMaintenanceOutcome } from '../transcripts/archive-maintenance.ts';
 
@@ -320,9 +321,13 @@ export interface EmbedBudgetOutcome {
   embed: { spent_today_usd: number; cap_usd: number };
   /** What the day's cap still allows after this run. */
   left_usd: number;
-  /** Chunks still waiting for a vector after this run (null: the count failed). The next run picks them up. */
+  /** Chunks still waiting for a vector after this run (null: the count failed, see stale_chunks_error). The next run picks them up. */
   stale_chunks: number | null;
+  /** Set only when the stale count failed: the named reason, so a failed read is never read as "nothing left". */
+  stale_chunks_error?: { code: 'stale_count_failed'; message: string };
 }
+
+type StaleCount = { kind: 'ok'; count: number } | { kind: 'degraded'; code: 'stale_count_failed'; message: string };
 
 /**
  * The day's embedding budget as one step outside a round (`gbrain maintain --embed-only`): the same lock, ledger
@@ -333,8 +338,15 @@ export interface EmbedBudgetOutcome {
  */
 export async function runEmbedBudget(engine: BrainEngine, opts: { now?: Date; signal?: AbortSignal } = {}): Promise<EmbedBudgetOutcome> {
   const { step, embed } = await runEmbedStep(engine, opts.now ?? new Date(), opts.signal);
-  const stale = await engine.countStaleChunks().catch(() => null);
-  return { step, embed, left_usd: Math.max(0, Math.round((embed.cap_usd - embed.spent_today_usd) * 1e6) / 1e6), stale_chunks: stale };
+  const stale: StaleCount = await engine.countStaleChunks().then(
+    (count): StaleCount => ({ kind: 'ok', count }),
+    (err: unknown): StaleCount => {
+      rethrowCapabilityRefusal(err);
+      return { kind: 'degraded', code: 'stale_count_failed', message: err instanceof Error ? err.message : String(err) };
+    });
+  const left_usd = Math.max(0, Math.round((embed.cap_usd - embed.spent_today_usd) * 1e6) / 1e6);
+  if (stale.kind === 'ok') return { step, embed, left_usd, stale_chunks: stale.count };
+  return { step, embed, left_usd, stale_chunks: null, stale_chunks_error: { code: stale.code, message: stale.message } };
 }
 
 /** Reserves the rest of the day's cap in the ledger before any spend and settles it to the actual spend afterwards, so a run killed mid-step cannot spend the cap again. */

@@ -407,6 +407,19 @@ for (const kind of testBackends()) {
         expect(currentExitCode()).toBe(0);
       });
 
+      test('a failed stale count is reported as unknown with a named reason, not as zero', async () => {
+        await keyed();
+        const orig = engine.countStaleChunks.bind(engine);
+        (engine as { countStaleChunks: () => Promise<number> }).countStaleChunks = async () => { throw new Error('count read failed'); };
+        try {
+          const out = await runEmbedBudget(engine);
+          expect(out.stale_chunks).toBeNull();
+          expect(out.stale_chunks_error).toEqual({ code: 'stale_count_failed', message: 'count read failed' });
+        } finally {
+          (engine as { countStaleChunks: () => Promise<number> }).countStaleChunks = orig;
+        }
+      });
+
       test('under the cap the backlog is embedded and the spend recorded', async () => {
         await keyed();
         await engine.putPage('notes/embed-me', { type: 'concept', title: 'Embed', compiled_truth: 'A page whose chunks need vectors.' });

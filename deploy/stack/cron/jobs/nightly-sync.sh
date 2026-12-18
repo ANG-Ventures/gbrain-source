@@ -148,6 +148,8 @@ try:
     s, e = o["step"], o["embed"]
     f = {"embed": s["status"], "embed_reason": s.get("code") or s.get("reason") or "", "embed_spent_today_usd": e["spent_today_usd"],
          "embed_cap_usd": e["cap_usd"], "embed_left_usd": o["left_usd"], "embed_stale_chunks": o["stale_chunks"]}
+    if o.get("stale_chunks_error"):
+        f["embed_stale_error"] = o["stale_chunks_error"]["code"]
 except Exception:
     f = {"embed": "fail", "embed_reason": "no_result"}
 if sys.argv[2] != "0":
