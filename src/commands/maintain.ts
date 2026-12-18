@@ -278,6 +278,12 @@ Not auto-applied:
 `);
     return;
   }
+  if (opts.embedOnly && args.includes('--dry-run')) {
+    // --embed-only always spends (paid embed calls, ledger write); it has no preview, so refuse rather than ignore the flag.
+    console.error('--embed-only has no dry run: it sends paid embed calls. Drop --dry-run, or use `gbrain maintain --status` to see what waits.');
+    setCliExitVerdict(2);
+    return;
+  }
   if (opts.embedOnly) return void await runEmbedOnlyCli(engine, opts);
   if (opts.unattended) return void await runUnattendedCli(engine, opts);
   if (opts.status) return void await runStatusCli(engine, opts);

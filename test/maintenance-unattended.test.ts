@@ -407,6 +407,17 @@ for (const kind of testBackends()) {
         expect(currentExitCode()).toBe(0);
       });
 
+      test('maintain --embed-only --dry-run is refused before any spend or ledger write (Prism d8bfabfb1b32)', async () => {
+        await keyed();
+        const sent: number[] = [];
+        __setEmbedTransportForTests((async ({ values }: { values: string[] }) => { sent.push(values.length); return { embeddings: [] }; }) as never);
+        const err = spyOn(console, 'error').mockImplementation(() => {});
+        try { await withEnv({ GBRAIN_HOME: home }, () => runMaintain(engine, ['--embed-only', '--dry-run', '--json'])); } finally { err.mockRestore(); }
+        expect(currentExitCode()).toBe(2);
+        expect(sent).toEqual([]);
+        expect(await engine.getConfig('maintenance.embed_spend')).toBeNull();
+      });
+
       test('a failed stale count is reported as unknown with a named reason, not as zero', async () => {
         await keyed();
         const orig = engine.countStaleChunks.bind(engine);
