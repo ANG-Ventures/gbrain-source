@@ -9,16 +9,16 @@ docker_host_gw  = "host.docker.internal"   # OrbStack name for the host loopback
 # the build every container of this host runs: ANG-Ventures/gbrain-source commit, built per arch by `gbrainctl build`
 # Pinned by card t_bb0e9194: master 7969d968 = 9bd1cfeb (what ~/gbrain/app serves, read 2026-11-23) + deploy/stack
 # (#10, #11); `git diff 9bd1cfeb 7969d968 -- . ':!deploy/stack'` is empty, so the app code is the launchd serve's.
-revision        = "2b7345cecab56a63a89944601b161dd5283fee93"
-server_image    = "gbrain-server:2b7345cecab5-arm64"
-rerank_image    = "gbrain-rerank:2b7345cecab5-arm64"
-cron_image      = "gbrain-cron:2b7345cecab5-arm64"
-# Pin 2b7345cecab5 (2026-12-11, gbrain-source #70: upkeep waits for next_due_at inside the tick; card t_a0f0619a).
-# Released CRON-ONLY: `gbrainctl build` makes all three images at this revision (the cron image is FROM the server
-# image), but only the cron container is recreated. server, rerank-proxy and rerank-tunnel keep running the
-# f4cdb0e25cc5 images below until a window recreates them, so until then `gbrainctl status` reads drift on those
-# three and gbrain-stack-watch pages `revision:<svc>` once. Not built yet: the ids are recorded after the build.
-# Previous pin f4cdb0e25cc5 (the rollback images), built on the Studio 2026-12-07 17:58 PT, each labelled
+revision        = "22ef69ad10575be47a56fa0c8b50f9eaafd1d57a"
+server_image    = "gbrain-server:22ef69ad1057-arm64"
+rerank_image    = "gbrain-rerank:22ef69ad1057-arm64"
+cron_image      = "gbrain-cron:22ef69ad1057-arm64"
+# Pin 22ef69ad1057 (2026-12-18, gbrain-source master: #82 nightly readback counts slug-collision skips, #83 nightly
+# import with --no-embed then `maintain --embed-only` within upkeep's daily embed cap; cards t_4b334a10, t_d5143888,
+# pin PR card t_047f38eb). Not built yet: the image ids are recorded after the build.
+# Previous pin 2b7345cecab5 (the rollback images: gbrain-{server,rerank,cron}:2b7345cecab5-arm64, local to the Studio;
+# their ids were never recorded here, so read them with `docker image inspect` before the build). The pin before it,
+# f4cdb0e25cc5, built on the Studio 2026-12-07 17:58 PT, each labelled
 # org.opencontainers.image.revision=f4cdb0e25cc56e645f9f46d07abd1cc737e367d2, User 502:20. Local image ids (config
 # digests; these images are never pushed, compose runs them with pull_policy: never, so the revision label is what
 # status/watch check), read 2026-12-11 (`docker image inspect`):
