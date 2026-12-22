@@ -28,6 +28,10 @@ import type { BrainEngine, FactRow } from '../../engine.ts';
 import type { PhaseResult } from '../../cycle.ts';
 import { cosineSimilarity } from '../../facts/classify.ts';
 import { claimsDiverge, EXPLICIT_DUPLICATE_THRESHOLD } from '../../facts/capture-dedup.ts';
+import {
+  emptyDedupVetoReasonCounts, evaluateDedupVeto, readDedupVetoMode,
+  type CorpusDfLookup, type DedupVetoMode, type DedupVetoResult,
+} from '../../facts/idf-veto.ts';
 import { sameInstantTies, type SameInstantTie } from '../../facts/claim-ties.ts';
 import { createHash } from 'node:crypto';
 import { isAborted } from '../../abort-check.ts';
@@ -41,7 +45,13 @@ import { DEFAULT_WRITE_GATE_CONFIG, type WriteGateConfig } from '../../write-gat
 import { loadImportSanityConfig } from '../../import-screen.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../../write-gate-store.ts';
 import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
-import { readersSourcedFactSql } from '../../access/member-facts.ts';
+import { factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
+import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
+import { projectionEligibleSql } from '../../eligibility/sql.ts';
+import { ownerOnlyPageSql, ownerOnlySourceSql } from '../../access/owner-only.ts';
+import { currentOwnerOnlyForm, folderRestrictedSql, namesReadersSql } from '../../search/private-visibility.ts';
+import { withEngineScope } from '../../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../../migrate-pending.ts';
 
 export interface ConsolidatePhaseOpts {
   dryRun?: boolean;
@@ -168,11 +178,39 @@ export function parseClusterThreshold(value: string): number {
   return n;
 }
 
-/** GST-359 C2: `facts` without those on a page that names readers (a member page): they never become a take on the entity page. */
-async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[]): Promise<FactRow[]> {
-  const rows = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${readersSourcedFactSql('facts')}`, [facts.map(f => f.id)]);
+/** GST-359 C2: `facts` without ineligible rows, reader-sourced rows, or (when `checkOrigin`) rows whose origin is disallowed on the entity page. */
+async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[], checkOrigin = false, redactPrivateTarget = false): Promise<FactRow[]> {
+  if (facts.length === 0) return [];
+  if (checkOrigin && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const query = () => {
+    const targetGuard = redactPrivateTarget
+      ? `AND bp.page_readers IS NULL AND NOT ${namesReadersSql('bp')} AND NOT ${folderRestrictedSql('bp')} AND NOT ${ownerOnlyPageSql('bp', currentOwnerOnlyForm())}`
+      : '';
+    const originClause = checkOrigin
+      ? ` OR NOT EXISTS (SELECT 1 FROM pages bp WHERE bp.source_id = facts.source_id AND bp.slug = facts.entity_slug AND bp.deleted_at IS NULL ${targetGuard} AND ${factOriginAllowedOnTargetSql('facts', 'bp', { requireTargetNonPrivate: redactPrivateTarget })})`
+      : '';
+    return engine.executeRaw<{ id: number }>(
+      `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')}${originClause})`,
+      [facts.map(f => f.id)],
+    );
+  };
+  const rows = checkOrigin ? await withEngineScope(engine, query) : await query();
   const restricted = new Set(rows.map(row => Number(row.id)));
   return facts.filter(f => !restricted.has(f.id));
+}
+
+async function createConsolidateVetoTracker(engine: BrainEngine) {
+  const dedupVetoMode = await readDedupVetoMode(engine);
+  let count = 0;
+  const reasons = emptyDedupVetoReasonCounts();
+  const onVeto = (v: DedupVetoResult) => {
+    count += 1;
+    if (v.reason) reasons[v.reason] += 1;
+  };
+  return {
+    clusterOpts: { dedupVetoMode, onVeto } as ClusterFactsOptions,
+    detailFields: () => (count > 0 ? { dedup_vetoed: count, dedup_veto_reasons: reasons } : {}),
+  };
 }
 
 export async function runPhaseConsolidate(
@@ -195,49 +233,41 @@ export async function runPhaseConsolidate(
   let clustersGateHeld = 0;
   let clustersGateRejected = 0;
   let clustersHeldSameInstant = 0;
+  const vetoTracker = await createConsolidateVetoTracker(engine);
   const sameInstantClusters: SameInstantCluster[] = [];
   // #6023: a dry run lists the clusters it would write so an operator can
   // inspect them before `--yes`; capped so the envelope stays bounded.
   const preview: ConsolidateClusterPreview[] = [];
   const showPrivate = opts.remote === false;
-  // #5575 write gate: unmanaged takes are gated here (managed ones in takes-prepare); read once per run.
+  const checkOrigin = !managed || dryRun;
+  const redactDryRun = dryRun && !showPrivate;
   let gateConfig: WriteGateConfig | undefined;
-
-  // Pull every (source_id, entity_slug) bucket of unconsolidated facts whose entity is a live page (a take needs one, and
-  // GBRA-574: an unbacked name key has none, so its bucket is never read). Uses the partial idx_facts_unconsolidated index.
   let buckets: Array<{ source_id: string; entity_slug: string; count: number }>;
   try {
-    buckets = await engine.executeRaw<{
-      source_id: string; entity_slug: string; count: number;
-    }>(`
-      SELECT source_id, entity_slug, COUNT(*)::int AS count
-      FROM facts
-      WHERE consolidated_at IS NULL
-        AND expired_at IS NULL
-        AND (valid_until IS NULL OR valid_until > now())
-        AND entity_slug IS NOT NULL
-        AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL)
-        AND (attributed_to IS NULL OR attributed_to = 'user')
-        AND ($2::boolean=false OR visibility='world')
-        AND ($1::text IS NULL OR source_id=$1) AND NOT ${readersSourcedFactSql('facts')}
-      GROUP BY source_id, entity_slug
-      HAVING COUNT(*) >= $3
-    `, [opts.sourceId ?? null, managed, minPerBucket]);
+    if (checkOrigin && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+    const runScan = () => {
+      const bucketTargetGuard = redactDryRun
+        ? `AND bucket_page.page_readers IS NULL AND NOT ${namesReadersSql('bucket_page')} AND NOT ${folderRestrictedSql('bucket_page')} AND NOT ${ownerOnlyPageSql('bucket_page', currentOwnerOnlyForm())}`
+        : '';
+      return engine.executeRaw<{ source_id: string; entity_slug: string; count: number }>(`
+        SELECT source_id, entity_slug, COUNT(*)::int AS count FROM facts
+        WHERE consolidated_at IS NULL AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND entity_slug IS NOT NULL
+          AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL ${bucketTargetGuard}${checkOrigin ? ` AND ${factOriginAllowedOnTargetSql('facts', 'bucket_page', { requireTargetNonPrivate: redactDryRun })}` : ''})
+          AND (attributed_to IS NULL OR attributed_to = 'user') AND ($2::boolean=false OR visibility='world')
+          AND ($1::text IS NULL OR source_id=$1) AND ($4::boolean=false OR NOT ${ownerOnlySourceSql('facts.source_id')})
+          AND ${projectionEligibleSql('facts', 'facts', undefined)} AND NOT ${readersSourcedFactSql('facts')}
+        GROUP BY source_id, entity_slug HAVING COUNT(*) >= $3
+      `, [opts.sourceId ?? null, managed, minPerBucket, redactDryRun]);
+    };
+    buckets = checkOrigin ? await withEngineScope(engine, runScan) : await runScan();
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     return {
-      phase: 'consolidate',
-      status: 'fail',
-      duration_ms: 0,
-      summary: 'failed to scan unconsolidated facts',
+      phase: 'consolidate', status: 'fail', duration_ms: 0, summary: 'failed to scan unconsolidated facts',
       details: { error: err instanceof Error ? err.message : String(err) },
-      error: {
-        class: 'ConsolidateScanFailed',
-        code: 'consolidate_scan_failed',
-        message: err instanceof Error ? err.message : String(err),
-      },
+      error: { class: 'ConsolidateScanFailed', code: 'consolidate_scan_failed', message: err instanceof Error ? err.message : String(err) },
     };
   }
-
   const run = new ItemRun('consolidate.buckets');
   const bucketFailures: BucketFailure[] = [];
   const deferral = await DreamWriteDeferralPass.start(engine, 'consolidate', managed && !dryRun);
@@ -268,7 +298,7 @@ export async function runPhaseConsolidate(
       });
       // Takes here are the user's own (holder 'self'): a claim the assistant or
       // a named third party asserted is never promoted into one.
-      const unconsolidated = (await withoutReadersSourced(engine, candidates)).filter(f => (!managed || f.visibility === 'world') && (!f.attributed_to || f.attributed_to === 'user'));
+      const unconsolidated = (await withoutReadersSourced(engine, candidates, checkOrigin, redactDryRun)).filter(f => (!managed || f.visibility === 'world') && (!f.attributed_to || f.attributed_to === 'user'));
       if (unconsolidated.length < minPerBucket) {
         bucketsSkipped += 1;
         continue;
@@ -287,7 +317,7 @@ export async function runPhaseConsolidate(
       // external facts cluster apart from owner facts and their takes are external.
       const taint = new Map((await readTaintInputs(engine, unconsolidated.map(f => ({ table: 'facts' as const, id: f.id })))).map(i => [Number(i.id), i]));
       const clusters = [false, true].flatMap(external =>
-        clusterFacts(unconsolidated.filter(f => isExternalTier(taint.get(f.id)!.tier) === external), threshold, claims));
+        clusterFacts(unconsolidated.filter(f => isExternalTier(taint.get(f.id)!.tier) === external), threshold, claims, vetoTracker.clusterOpts));
 
       // Resolve entity_slug → page_id. If page missing in this source, skip.
       const pageRows = await engine.executeRaw<{ id: number }>(
@@ -469,6 +499,7 @@ export async function runPhaseConsolidate(
       same_instant_clusters: sameInstantClusters,
       buckets_failed: bucketsFailed,
       bucket_failures: bucketFailures, ...deferral?.detailFields('buckets_deferred'),
+      ...vetoTracker.detailFields(),
       ...(factsConsolidated === 0 && clustersSkippedRetired > 0 ? { reason: 'retired_take' } : {}),
     },
   };
@@ -616,9 +647,21 @@ export function untypedClusterThreshold(threshold: number): number {
  * no-embedding singletons sit out the cycle. v0.32+ fact-extraction
  * pipeline ensures embeddings are computed at insertFact time.
  */
-export function clusterFacts(facts: FactRow[], threshold: number, claims: Map<number, ClaimShape> = new Map()): FactRow[][] {
+export interface ClusterFactsOptions {
+  dedupVetoMode?: DedupVetoMode;
+  dfLookup?: CorpusDfLookup;
+  onVeto?: (result: DedupVetoResult) => void;
+}
+
+export function clusterFacts(
+  facts: FactRow[],
+  threshold: number,
+  claims: Map<number, ClaimShape> = new Map(),
+  opts: ClusterFactsOptions = {},
+): FactRow[][] {
   const sorted = [...facts].sort((a, b) => (b.valid_from ?? b.created_at).getTime() - (a.valid_from ?? a.created_at).getTime());
   const clusters: FactRow[][] = [];
+  const vetoMode = opts.dedupVetoMode ?? 'on';
   for (const f of sorted) {
     if (!f.embedding || !f.embedding_model || f.embedded_text_hash !== createHash('md5').update(f.fact).digest('hex')) {
       clusters.push([f]);
@@ -634,6 +677,13 @@ export function clusterFacts(facts: FactRow[], threshold: number, claims: Map<nu
       const untyped = (claims.get(f.id)?.metric ?? null) === null;
       if (untyped && claimsDiverge(f.fact, head.fact)) continue;
       if (cosineSimilarity(f.embedding, head.embedding) >= (untyped ? untypedClusterThreshold(threshold) : threshold)) {
+        if (untyped && vetoMode !== 'off') {
+          const veto = evaluateDedupVeto(f.fact, head.fact, { dfLookup: opts.dfLookup });
+          if (veto.vetoed) {
+            opts.onVeto?.(veto);
+            if (vetoMode === 'on') continue;
+          }
+        }
         c.push(f);
         placed = true;
         break;

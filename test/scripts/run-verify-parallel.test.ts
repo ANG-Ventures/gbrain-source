@@ -14,7 +14,6 @@
 // vary). (4) is the load-bearing test: failure surfaces with name + log.
 
 import { describe, expect, it } from "bun:test";
-import { FORK_GITHUB_HOSTED } from "../helpers/fork-runners.ts";
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
@@ -71,6 +70,8 @@ describe("guard registration ⇒ execution coverage", () => {
   // (via a package.json script that invokes its file), or be explicitly
   // exempted HERE with the reason it runs elsewhere / deliberately not.
   const EXECUTION_EXEMPT: Record<string, string> = {
+    "check-master-preserved.ts":
+      "runs directly in rust-master-preserved-base.yml against committed PR history; not a worktree verify check",
     "check-bun-test-timeout.sh":
       "runs directly as a test.yml verify-job step (not via CHECKS — avoids a package.json edit)",
     "check-bash32.sh":
@@ -420,7 +421,7 @@ exit 0
     const verifyStart = testYml.indexOf("\n  verify:\n");
     const verifyJob = testYml.slice(verifyStart, testYml.indexOf("\n  serial-tests:\n", verifyStart));
     expect(verifyJob).toContain("- run: bun run verify");
-    expect(verifyJob).toMatch(FORK_GITHUB_HOSTED ? /runs-on: ubuntu-latest/ : /runs-on: ubicloud-standard-\d+-ubuntu/); // fork: GitHub-hosted
+    expect(verifyJob).toMatch(/runs-on: ubicloud-standard-\d+-ubuntu/);
     const dry = spawnSync("bash", [SCRIPT, "--dry-list"], { encoding: "utf8" }).stdout.split("\n");
     expect(dry).toContain("typecheck");
     const pkgScripts = (JSON.parse(readFileSync("package.json", "utf8")) as { scripts: Record<string, string> }).scripts;

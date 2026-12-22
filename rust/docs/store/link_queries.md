@@ -5,7 +5,7 @@ Code: `rust/crates/gbrain-store/src/link_queries.rs`, the napi methods in
 `src/core/rust-engine/store-members/link-queries.ts`. The references are `src/core/engine-sql/links.ts`
 (derived-link replacement, `removeLinksByPagesAndSource`, `listLinkSources`, `findOrphanPages`) and
 `src/core/search/read-enrichment.ts` (`readBacklinkCounts`, `readAdjacencyBoosts`, `readRelationalFanout`,
-`readChainHop`), `src/core/engine-sql/search-reads.ts` (`hasSupersedeEdges`, `supersedingPageSlugs`,
+`readChainHop`), `src/core/engine-sql/search-reads.ts` (`hasSupersedeEdges`, `supersedingPageSlugs`, `supersedingPageEdges`,
 `pagesLinkingTo`) and `src/core/engine-sql/link-reads.ts` (the site reads below, in
 `rust/crates/gbrain-store/src/link_queries/site_reads.rs`).
 
@@ -25,12 +25,13 @@ Code: `rust/crates/gbrain-store/src/link_queries.rs`, the napi methods in
 | `findOrphanPages({ sourceId?, sourceIds?, mode?, scopeInbound? })` | served |
 | `hasSupersedeEdges()` | served |
 | `supersedingPageSlugs(ids, policy?)` | served |
+| `supersedingPageEdges(ids, policy?)` | served |
 | `pagesLinkingTo(fromIds, toIds)` | served |
 | `inboundLinkCoverage({ sourceIds? })` | served |
 | `listJunkEntityHubs({ edgeThreshold, maxChunks, limit })` | served |
 | `countEntityPages(filter, { sourceId?, excludeQuarantined? })` | served |
 | `entityGraphCoverage(filter)` | served |
-| `entityFeatureCoverage(filter, feature, { samplePercent? })` | served; a `samplePercent` refuses |
+| `entityFeatureCoverage(filter, feature, { samplePercent? })` | served; a `samplePercent` of 100 reads every page, a lower one refuses |
 | `countDatedMeetingPages()` | served |
 | `countForeignEdges(slug, sourceId, direction)` | served |
 | `listLivePageSummaries(scope?)` | served |
@@ -40,14 +41,14 @@ Code: `rust/crates/gbrain-store/src/link_queries.rs`, the napi methods in
 | `listPagesTitledIn(queryLower, scope)` | served |
 | `probePageTypes(sets, scope)` | served |
 | `readLongPageSizes(ids, scope, { includeTimeline })` | served |
-| `wordLexemes(words)` | served under the English text search configuration |
+| `wordLexemes(words, config?)` | served under the `english` and `german` text search configurations (`keyword/stem_german.rs`) |
 | `readLinkContextMatches(asks)` | served |
 | `readLinkContextOriginPages(ids)` | served |
 
 ### Refusals (`engine_capability_missing`)
 
 - The temporal read option (`temporal`) on every member but `relationalFanout` and `relationalChainHop`. `minTrust` and `suppressFlagged` are served wherever `pageReadFilter` reads
-  them (`getBacklinkCounts`, `getAdjacencyBoosts`, `supersedingPageSlugs`, `relationalFanout`, `relationalChainHop`,
+  them (`getBacklinkCounts`, `getAdjacencyBoosts`, `supersedingPageSlugs`, `supersedingPageEdges`, `relationalFanout`, `relationalChainHop`,
   `listLivePageSummaries`, `listPagesTitledIn`, `probePageTypes`, `readLongPageSizes`): `GraphScope` applies `trust::TrustPolicy` to the page's stamped tier
   and its write-gate receipts. `findOrphanPages` and `listLinkSources` still refuse them: their SQL does not read
   them through `pageReadFilter`, and no caller passes them. `takesHoldersAllowList` is accepted: it turns the live
@@ -58,18 +59,18 @@ Code: `rust/crates/gbrain-store/src/link_queries.rs`, the napi methods in
   readChainHop's `textGate` to edge context. The TypeScript member reads the caller and sends `textGate: 'body'` (the
   evidence page must be sealed and hold no facts / takes fence; a segmented page's `body_flags.has_protected` decides,
   fail closed), `'takes'` (an owner call whose credential names a holders list: sealed and no takes fence) or none (the
-  owner's own direct call). An unknown `textGate` is an invalid argument. `getBacklinkCounts`, `getAdjacencyBoosts` and
-  `supersedingPageSlugs` also accept and ignore the other keys of hybrid search's option bag
+  owner's own direct call). An unknown `textGate` is an invalid argument. `getBacklinkCounts`, `getAdjacencyBoosts`, `supersedingPageSlugs` and
+  `supersedingPageEdges` also accept and ignore the other keys of hybrid search's option bag
   (`HYBRID_BAG_KEYS`), because hybrid search hands them that whole bag as their policy; any other key still refuses.
 - A page id that is not a 32-bit integer (`getBacklinkCounts`, `getAdjacencyBoosts`, `relationalChainHop`): Postgres
   casts the ids into `int[]`. A non-safe-integer id in `getAdjacencyBoosts` throws the same `TypeError` the SQL engines
   throw, before any option is read.
-- A `supersedingPageSlugs` id that is not an integer (Postgres casts into `bigint[]`). Ids below 1 or above the safe
+- A `supersedingPageSlugs` or `supersedingPageEdges` id that is not an integer (Postgres casts into `bigint[]`). Ids below 1 or above the safe
   integer range match no page and are dropped. A `pagesLinkingTo` id that is not a 32-bit integer (the SQL casts into
   `int[]`); ids below 1 are dropped.
 - A `relationalFanout` depth or limit, or a `relationalChainHop` `neighborCap`, that is not an integer after the clamp.
 - A `listJunkEntityHubs` threshold, chunk cap or limit that is not a safe integer, or a negative limit.
-- `wordLexemes` under any text search configuration other than English: the store has only the English stemmer.
+- `wordLexemes` under a text search configuration other than `english` or `german`: the store has no Snowball port for it.
 
 ## Keys
 
@@ -85,7 +86,7 @@ sub-tag free. `remove_source_rows` deletes every key under `q <source id> \0`, s
 non-empty `sourceId`) and the live clause: not soft-deleted, no `quarantine` frontmatter key, and the source exists and
 is not archived. Under `excludePrivate` (the store page policy of `private-provenance.ts`, `page_hidden`), a page the
 policy hides fails the filter, live or not, in `getBacklinkCounts`, `getAdjacencyBoosts`, `relationalFanout`,
-`relationalChainHop` and `supersedingPageSlugs`. `findOrphanPages` drops a hidden candidate and ignores an inbound link
+`relationalChainHop`, `supersedingPageSlugs` and `supersedingPageEdges`. `findOrphanPages` drops a hidden candidate and ignores an inbound link
 from a hidden page or with a hidden origin (`privateLinkOriginFilterForCaller` tests the origin's privacy only, not
 whether it is live). The origin clause (`originFilter`) passes a link with no origin, or one whose origin page passes the
 live filter. The policy carries a caller's reader identity and private-readable grant (the `callerReaders`
@@ -107,7 +108,7 @@ sends every item in one store call. The store checks each origin in order inside
    (`provenance_required`).
 5. Each row's endpoints must be live (`endpoint_missing`), and each `expectedEndpoints` entry must still carry its
    revision (`endpoint_changed`).
-6. Reversed `attended` rows need a meeting origin and revision-bound person endpoints (`attendance_origin`,
+6. Reversed `attended` rows need a meeting or transcript attendance origin (`is_attendance_origin_page`) and revision-bound person endpoints (`attendance_origin`,
    `attendance_person`).
 
 The replace path deletes the origin's links whose producer is listed (authored by the origin, or body producers
@@ -137,12 +138,17 @@ error rolls back the whole batch.
   link id; the degree saturates at 300 (`CHAIN_DEGREE_SATURATION`). With `temporal`, both the step edges and the edges
   the degree counts pass the same relationship filter as `relationalFanout`, scoped by the hop's `excludePrivate`.
 - `hasSupersedeEdges`: true when any `supersedes` link exists, in any source, to any page.
-- `supersedingPageSlugs`: `{ to_page_id, by_slug }` rows for `supersedes` links to the listed pages from a page that is
-  not soft-deleted and is in the target's source. With a policy (even `{}`), both pages pass the live read filter and
+- `supersedingPageSlugs`: `{ to_page_id, by_slug }` rows for `supersedes` links to the listed pages from a distinct
+  page that is not soft-deleted and is in the target's source. With a policy (even `{}`), both pages pass the live read filter and
   the link origin, when it has one, passes it too; with no policy a soft-deleted target still counts. Rows come out by
   page id, then slug in byte order, as PGLite's `Unique` over a sort under the C collation emits them, and the member
   keeps the first row per page, so the smallest slug wins. Postgres may plan a hash `DISTINCT`, so its choice among
   several superseders of one page is planner-dependent; the parity cases give each page one superseder.
+- `supersedingPageEdges`: visible same-source `supersedes` edges targeting the listed pages (excluding self-edges
+  where `from_page_id == to_page_id`), returning `{ to_page_id, from_page_id, by_slug, source_id, link_source,
+  origin_page_id, effective_date, updated_at, created_at, from_trust_tier, to_trust_tier }` ordered by
+  `(to_page_id, by_slug, from_page_id, link_source, origin_page_id)`. Applies the same live, privacy, origin, and
+  trust read policy as `supersedingPageSlugs`.
 - `pagesLinkingTo`: the distinct listed linkers with a ranking link (not `amends`) to a listed target, ascending. The SQL
   reads `links` alone, so a soft-deleted linker or target still counts.
 
@@ -163,8 +169,9 @@ alone unless the statement also applies `pageReadFilter(.., live)`.
   fixtures (`tools/gbrain/test/`) or the person template. `withTimeline` counts pages with a timeline row.
 - `entityFeatureCoverage`: `{ sampleSize, matched }` over live, unquarantined entity pages in every source: the page
   count, and how many are the target of a link (`links`) or have a timeline row (`timeline`). PGLite and Postgres take
-  an optional `TABLESAMPLE BERNOULLI` percent; the store reads every page, so a `samplePercent` refuses with
-  `engine_capability_missing`.
+  an optional `TABLESAMPLE BERNOULLI` percent. The store reads every page: a `samplePercent` of 100 draws every row,
+  so it is served as the whole population; a lower one is a random draw and refuses with `engine_capability_missing`
+  (doctor and onboard sample only on Postgres). A percent outside (0, 100] fails with the SQL engines' message.
 - `countDatedMeetingPages`: live pages of type `meeting` with an effective date.
 - `countForeignEdges`: links of one page, whose other end is in another source; `in`, `out` or `both` (each link once).
 - `listLivePageSummaries`: `{ slug, type, quarantined }` for pages that are not soft-deleted and pass
@@ -176,7 +183,8 @@ alone unless the statement also applies `pageReadFilter(.., live)`.
   there is no relationship row. The shim turns the two timestamps into `Date`, as Postgres returns them.
 - `listLinkEndpointPages`: the live pages of `sourceId` named in `slugs` (by slug), then, for slugs in
   `crossSourceSlugs` or with no row in `sourceId`, the live pages of other sources (source order, then slug). The SQL
-  leaves the row order to the plan.
+  leaves the row order to the plan. Each row of `sourceId` carries `updated_at_iso` (the page's UTC update time, microseconds,
+  as `to_char` projects it); a row of another source carries `null` (automatic link preparation's `originUpdatedAtIso`).
 - `listPagesTitledIn`: pages whose lowercased title (three characters or more) occurs in `queryLower` and that pass
   `pageReadFilter(.., scope, live)`, by source then slug in byte order, at most 50.
 - `probePageTypes`: search's type-filter probe (engine-sql/cli-reads-ops.ts). `present[i]` is whether a page that
@@ -203,8 +211,9 @@ alone unless the statement also applies `pageReadFilter(.., live)`.
 ## Known differences
 
 - Link temporal state is served by the link_temporal family ([link_temporal.md](link_temporal.md)): a derived-link
-  publication takes `snapshot`, `lineGrammar`, `wanted` and `temporalBody`, then runs the temporal and wanted steps as
-  separate store calls after the link write (not one transaction). `semanticsPrimed` is ignored.
+  publication takes `snapshot`, `lineGrammar`, `wanted` and `temporalBody`. The link write, wanted rows, temporal
+  evidence and relationship state share one transaction, including every origin in a batch. Relation semantics are
+  primed before publication unless `semanticsPrimed` is true for every item.
 - `lockPageKeys` is not needed: the store's write transaction is serial.
 - `PageSourceMissingError` and the `REVISION_BACKFILL_PENDING` path do not occur: every store page has a source and a
   revision.

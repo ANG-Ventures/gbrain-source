@@ -71,12 +71,6 @@ function runScript(extraEnv: Record<string, string> = {}): { code: number; out: 
 const PASSING = `import { describe, it, expect } from 'bun:test';
 describe('passing', () => { it('works', () => { expect(1 + 1).toBe(2); }); });`;
 
-// The runner's clock ticks every 10 ms (/proc/uptime), so a file that runs in
-// under one tick records durationMs 0. This fixture outlasts two ticks, so a
-// recorded duration must read above 0.
-const TIMED = `import { describe, it, expect } from 'bun:test';
-describe('timed', () => { it('works', async () => { await Bun.sleep(25); expect(1 + 1).toBe(2); }); });`;
-
 const FAILING = `import { describe, it, expect } from 'bun:test';
 describe('failing', () => { it('POOL_SENTINEL_ASSERTION breaks', () => { expect(1).toBe(2); }); });`;
 
@@ -101,28 +95,25 @@ afterAll(() => {
 
 describe('pooled serial runner', () => {
   it('runs pooled files and passes with one-line summaries', () => {
-    writeFileSync(join(ROOT, 'test', 'a-ok.serial.test.ts'), TIMED);
-    writeFileSync(join(ROOT, 'test', 'b-ok.serial.test.ts'), TIMED);
-    try {
-      const r = runScript();
-      expect(r.code).toBe(0);
-      expect(r.out).toContain('PASS');
-      expect(r.out).toContain('test/a-ok.serial.test.ts');
-      expect(r.out).toContain('test/b-ok.serial.test.ts');
-      expect(r.out).toContain('all 2 file(s) passed');
-      expect(r.out).toContain('pool=2');
-      const timing = JSON.parse(readFileSync(join(ROOT, '.context/serial-timings.json'), 'utf8'));
-      expect(timing).toMatchObject({ version: 1, lane: 'serial', complete: true });
-      expect(timing.files).toHaveLength(2);
-      for (const file of timing.files) {
-        expect(file.status).toBe('pass');
-        expect(file.durationMs).toBeGreaterThan(0);
-        expect(file.attempts).toHaveLength(1);
-      }
-    } finally {
-      rmSync(join(ROOT, 'test', 'a-ok.serial.test.ts'), { force: true });
-      rmSync(join(ROOT, 'test', 'b-ok.serial.test.ts'), { force: true });
+    writeFileSync(join(ROOT, 'test', 'a-ok.serial.test.ts'), PASSING);
+    writeFileSync(join(ROOT, 'test', 'b-ok.serial.test.ts'), PASSING);
+    const r = runScript();
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('PASS');
+    expect(r.out).toContain('test/a-ok.serial.test.ts');
+    expect(r.out).toContain('test/b-ok.serial.test.ts');
+    expect(r.out).toContain('all 2 file(s) passed');
+    expect(r.out).toContain('pool=2');
+    const timing = JSON.parse(readFileSync(join(ROOT, '.context/serial-timings.json'), 'utf8'));
+    expect(timing).toMatchObject({ version: 1, lane: 'serial', complete: true });
+    expect(timing.files).toHaveLength(2);
+    for (const file of timing.files) {
+      expect(file.status).toBe('pass');
+      expect(file.durationMs).toBeGreaterThan(0);
+      expect(file.attempts).toHaveLength(1);
     }
+    rmSync(join(ROOT, 'test', 'a-ok.serial.test.ts'));
+    rmSync(join(ROOT, 'test', 'b-ok.serial.test.ts'));
   });
 
   it('a failing file fails the run with its full log and a failed-files summary', () => {
@@ -131,37 +122,31 @@ describe('pooled serial runner', () => {
     const coverage = join(ROOT, 'coverage-failure');
     mkdirSync(coverage);
     writeFileSync(join(coverage, 'lane-manifest.json'), JSON.stringify({ complete: true }));
-    try {
-      const r = runScript({ COVERAGE_DIR: coverage });
-      expect(r.code).toBe(1);
-      expect(existsSync(join(coverage, 'lane-manifest.json'))).toBe(false);
-      const timing = JSON.parse(readFileSync(join(ROOT, '.context/serial-timings.json'), 'utf8'));
-      expect(timing.complete).toBe(false);
-      expect(timing.files.find((file: { file: string }) => file.file.endsWith('z-bad.serial.test.ts')).status).toBe('fail');
-      // Full bun log of the failing file is echoed (its assertion name shows).
-      expect(r.out).toContain('POOL_SENTINEL_ASSERTION');
-      expect(r.out).toContain('1 file(s) failed');
-      expect(r.out).toContain('test/z-bad.serial.test.ts');
-      // The passing sibling still reports PASS (pool completes, no fail-fast).
-      expect(r.out).toContain('PASS');
-    } finally {
-      rmSync(join(ROOT, 'test', 'a-ok.serial.test.ts'), { force: true });
-      rmSync(join(ROOT, 'test', 'z-bad.serial.test.ts'), { force: true });
-    }
+    const r = runScript({ COVERAGE_DIR: coverage });
+    expect(r.code).toBe(1);
+    expect(existsSync(join(coverage, 'lane-manifest.json'))).toBe(false);
+    const timing = JSON.parse(readFileSync(join(ROOT, '.context/serial-timings.json'), 'utf8'));
+    expect(timing.complete).toBe(false);
+    expect(timing.files.find((file: { file: string }) => file.file.endsWith('z-bad.serial.test.ts')).status).toBe('fail');
+    // Full bun log of the failing file is echoed (its assertion name shows).
+    expect(r.out).toContain('POOL_SENTINEL_ASSERTION');
+    expect(r.out).toContain('1 file(s) failed');
+    expect(r.out).toContain('test/z-bad.serial.test.ts');
+    // The passing sibling still reports PASS (pool completes, no fail-fast).
+    expect(r.out).toContain('PASS');
+    rmSync(join(ROOT, 'test', 'a-ok.serial.test.ts'));
+    rmSync(join(ROOT, 'test', 'z-bad.serial.test.ts'));
   });
 
   it('--dry-run-list lists every serial file without running anything', () => {
     writeFileSync(join(ROOT, 'test', 'a-ok.serial.test.ts'), PASSING);
-    try {
-      const out = execFileSync(
-        'bash',
-        [join(ROOT, 'scripts', 'run-serial-tests.sh'), '--dry-run-list'],
-        { cwd: ROOT, encoding: 'utf-8', env: ENV },
-      );
-      expect(out.trim().split('\n')).toEqual(['test/a-ok.serial.test.ts']);
-    } finally {
-      rmSync(join(ROOT, 'test', 'a-ok.serial.test.ts'), { force: true });
-    }
+    const out = execFileSync(
+      'bash',
+      [join(ROOT, 'scripts', 'run-serial-tests.sh'), '--dry-run-list'],
+      { cwd: ROOT, encoding: 'utf-8', env: ENV },
+    );
+    expect(out.trim().split('\n')).toEqual(['test/a-ok.serial.test.ts']);
+    rmSync(join(ROOT, 'test', 'a-ok.serial.test.ts'));
   });
 
   it('an externally-SIGTERMed file is rescued by a sequential re-run (phantom stays green)', () => {
@@ -200,14 +185,11 @@ it('passes after one external SIGTERM', () => {
   it('a hung file is killed by the per-file wall-clock timeout', () => {
     if (!hasTimeoutBin) return; // macOS without coreutils: no wrapper, documented
     writeFileSync(join(ROOT, 'test', 'h-hang.serial.test.ts'), HANGING);
-    try {
-      const r = runScript({ GBRAIN_SERIAL_FILE_TIMEOUT: '3' });
-      expect(r.code).toBe(1);
-      expect(r.out).toContain('per-file timeout');
-      expect(r.out).toContain('test/h-hang.serial.test.ts');
-    } finally {
-      rmSync(join(ROOT, 'test', 'h-hang.serial.test.ts'), { force: true });
-    }
+    const r = runScript({ GBRAIN_SERIAL_FILE_TIMEOUT: '3' });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('per-file timeout');
+    expect(r.out).toContain('test/h-hang.serial.test.ts');
+    rmSync(join(ROOT, 'test', 'h-hang.serial.test.ts'));
   }, 60000);
 
   it('dispatches heaviest-first from serial-weights.json (LPT); --dry-run-list stays discovery-ordered', () => {
@@ -217,7 +199,8 @@ it('passes after one external SIGTERM', () => {
     writeFileSync(join(ROOT, 'test', 'a-light.serial.test.ts'), PASSING);
     writeFileSync(join(ROOT, 'test', 'm-mid.serial.test.ts'), PASSING);
     writeFileSync(join(ROOT, 'test', 'z-heavy.serial.test.ts'), PASSING);
-    writeFileSync(join(ROOT, 'scripts', 'serial-weights.json'), JSON.stringify({
+    mkdirSync(join(ROOT, '.context', 'shard-weights'), { recursive: true });
+    writeFileSync(join(ROOT, '.context', 'shard-weights', 'serial-weights.json'), JSON.stringify({
       'test/a-light.serial.test.ts': 1,
       'test/m-mid.serial.test.ts': 10,
       'test/z-heavy.serial.test.ts': 30,
@@ -245,7 +228,7 @@ it('passes after one external SIGTERM', () => {
       rmSync(join(ROOT, 'test', 'a-light.serial.test.ts'), { force: true });
       rmSync(join(ROOT, 'test', 'm-mid.serial.test.ts'), { force: true });
       rmSync(join(ROOT, 'test', 'z-heavy.serial.test.ts'), { force: true });
-      rmSync(join(ROOT, 'scripts', 'serial-weights.json'), { force: true });
+      rmSync(join(ROOT, '.context', 'shard-weights', 'serial-weights.json'), { force: true });
     }
   }, 60000);
 
@@ -255,8 +238,9 @@ it('passes after one external SIGTERM', () => {
     // Truncated JSON that, if a lenient parser ever "recovered" it, would put
     // b-second FIRST (weight 99) — so this test distinguishes the fail-soft
     // branch from an accidentally-parsed sort, not just from a crash.
+    mkdirSync(join(ROOT, '.context', 'shard-weights'), { recursive: true });
     writeFileSync(
-      join(ROOT, 'scripts', 'serial-weights.json'),
+      join(ROOT, '.context', 'shard-weights', 'serial-weights.json'),
       '{"test/b-second.serial.test.ts": 99, "test/a-first.serial.test.ts": 1',
     );
     try {
@@ -270,7 +254,7 @@ it('passes after one external SIGTERM', () => {
     } finally {
       rmSync(join(ROOT, 'test', 'a-first.serial.test.ts'), { force: true });
       rmSync(join(ROOT, 'test', 'b-second.serial.test.ts'), { force: true });
-      rmSync(join(ROOT, 'scripts', 'serial-weights.json'), { force: true });
+      rmSync(join(ROOT, '.context', 'shard-weights', 'serial-weights.json'), { force: true });
     }
   }, 60000);
 
@@ -278,9 +262,10 @@ it('passes after one external SIGTERM', () => {
     const names = ['a-heavy', 'b-mid', 'c-small', 'd-light', 'brain-repo-durability'];
     const files = names.map(name => `test/${name}.serial.test.ts`);
     writeFileSync(join(ROOT, 'fixture-module.ts'), 'export const answer = () => 42;\n');
-    const child = `import { it, expect } from 'bun:test'; import { answer } from '../fixture-module.ts'; it('routing is consumed', () => { expect(process.env.SHARD).toBeUndefined(); expect(answer()).toBe(42); });`;
+    const child = `import { it, expect } from 'bun:test'; import { answer } from '../fixture-module.ts'; it('routing is consumed', () => { expect(process.env.SHARD).toBeUndefined(); expect(process.env.GBRAIN_SHARD_WEIGHTS_DIR).toBeUndefined(); expect(answer()).toBe(42); });`;
     for (const file of files) writeFileSync(join(ROOT, file), child);
-    writeFileSync(join(ROOT, 'scripts/serial-weights.json'), JSON.stringify(Object.fromEntries(files.map((file, i) => [file, 100 - i * 20]))));
+    mkdirSync(join(ROOT, '.context', 'shard-weights'), { recursive: true });
+    writeFileSync(join(ROOT, '.context', 'shard-weights', 'serial-weights.json'), JSON.stringify(Object.fromEntries(files.map((file, i) => [file, 100 - i * 20]))));
     try {
       const collected: string[] = [];
       for (let shard = 1; shard <= 4; shard++) {
@@ -304,7 +289,7 @@ it('passes after one external SIGTERM', () => {
     } finally {
       for (const file of files) rmSync(join(ROOT, file), { force: true });
       rmSync(join(ROOT, 'fixture-module.ts'), { force: true });
-      rmSync(join(ROOT, 'scripts/serial-weights.json'), { force: true });
+      rmSync(join(ROOT, '.context', 'shard-weights', 'serial-weights.json'), { force: true });
     }
   }, 60000);
 

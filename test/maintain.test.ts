@@ -13,26 +13,6 @@ import type { CyclePhase } from '../src/core/cycle.ts';
 import type { Check } from '../src/commands/doctor.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { validateCommandFlags } from '../src/cli/main.ts';
-
-describe('maintain --embed-only through the CLI entry point', () => {
-  // t_d5143888 / Prism c4131d537cf3: the nightly's embed step is `gbrain maintain --embed-only --json`; a stale
-  // flag registry refused it with unknown_flag before dispatch, so the import skipped embedding and nothing replaced it.
-  test('pre-dispatch flag validation accepts --embed-only', () => {
-    expect(validateCommandFlags('maintain', ['--embed-only', '--json'])).toBeNull();
-  });
-
-  test('the real CLI reaches the handler (no brain here), not an unknown_flag refusal', () => {
-    const home = mkdtempSync(join(tmpdir(), 'gbrain-embed-only-cli-'));
-    try {
-      const env: Record<string, string> = { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: join(home, '.gbrain') };
-      const r = Bun.spawnSync([process.execPath, 'src/cli.ts', 'maintain', '--embed-only', '--json'], { env, cwd: join(import.meta.dir, '..') });
-      const out = `${r.stdout.toString()}${r.stderr.toString()}`;
-      expect(out).not.toContain('unknown_flag');
-      expect(out).toContain('no_brain');
-    } finally { rmSync(home, { recursive: true, force: true }); }
-  }, 60_000);
-});
 
 describe('maintain args', () => {
   test('defaults to dry-run unless --safe is explicit', () => {
@@ -128,8 +108,8 @@ describe('runMaintain --json keeps stdout a single JSON document', () => {
 // GST-2246: `--safe` once ran the whole dream cycle on the default source, page purge and paid phases included.
 const UNSAFE_PHASES: CyclePhase[] = [
   'purge', 'embed', 'synthesize', 'patterns', 'extract_atoms', 'synthesize_concepts', 'propose_takes',
-  'grade_takes', 'calibration_profile', 'edge_contradictions', 'claim_conflicts', 'drift', 'standing_questions',
-  'chronicle', 'facts_drain', 'conversation_facts_backfill', 'enrich_thin', 'skillopt',
+  'grade_takes', 'calibration_profile', 'edge_contradictions', 'claim_conflicts', 'synthesize_people', 'drift',
+  'standing_questions', 'chronicle', 'facts_drain', 'conversation_facts_backfill', 'enrich_thin', 'skillopt',
 ];
 const NO_PROVIDERS = { embedding: false, decideConflict: false, fenceRepairModel: false, contentRepairModel: false };
 

@@ -19,7 +19,7 @@ import type { BrainHealth } from '../core/types.ts';
 import { buildChecks, computeDoctorReport, type DoctorReport, type Check } from './doctor.ts';
 import { extractStaleFromDB } from './extract.ts';
 import { runCycle, type CycleReport } from '../core/cycle.ts';
-import { maintainSafePhases, readSafePhaseProviders, isValidRunnerName, runEmbedBudget, runUnattendedMaintenance, type UpkeepOutcome } from '../core/maintenance/run.ts';
+import { maintainSafePhases, readSafePhaseProviders, isValidRunnerName, runUnattendedMaintenance, type UpkeepOutcome } from '../core/maintenance/run.ts';
 import { readUpkeepStatus } from '../core/maintenance/status.ts';
 import { cliRenderContext, noticeBlock, renderAction, renderNotice, type Action } from '../core/agent-output.ts';
 import { ItemRun } from '../core/item-failure.ts';
@@ -44,12 +44,12 @@ export interface MaintainOptions {
   dryRun: boolean;
   help: boolean;
   unattended: boolean;
-  embedOnly: boolean;
   runner: string;
   status: boolean;
   purge: boolean;
   yes: boolean;
   expect: string | null;
+  allowBulkPurge?: boolean;
 }
 
 function flagValue(args: string[], flag: string): string | null {
@@ -80,12 +80,12 @@ export function parseMaintainArgs(args: string[]): MaintainOptions {
     dryRun: args.includes('--dry-run') || !safe,
     help: args.includes('--help') || args.includes('-h'),
     unattended: args.includes('--unattended'),
-    embedOnly: args.includes('--embed-only'),
     runner: flagValue(args, '--runner') ?? 'cli',
     status: args.includes('--status'),
     purge: args.includes('--purge'),
     yes: args.includes('--yes'),
     expect: flagValue(args, '--expect'),
+    ...(args.includes('--allow-bulk-purge') ? { allowBulkPurge: true } : {}),
   };
 }
 
@@ -238,7 +238,6 @@ export async function runMaintain(engine: BrainEngine, args: string[]): Promise<
   if (opts.help) {
     console.log(`Usage: gbrain maintain [--safe] [--dry-run] [--json]
        gbrain maintain --unattended [--runner <name>] [--json]
-       gbrain maintain --embed-only [--json]
        gbrain maintain --status [--json]
        gbrain maintain --purge [--yes --expect <hash>] [--json]
        gbrain maintain --schedule [--yes | --dry-run] [--json]
@@ -255,11 +254,6 @@ Modes:
                 within maintenance.embed_daily_usd (default $1 a day; 0 = off).
                 Never purges a page or calls a chat model. Records
                 maintenance.last_run; --runner names the caller (default cli).
-  --embed-only  Run only the embedding catch-up, from the same daily budget as
-                --unattended (maintenance.embed_daily_usd, ledger maintenance.embed_spend).
-                Stops at the cap (reason daily_cap_reached) and leaves the rest stale;
-                reports the spend, what the cap still allows and the stale chunks left.
-                For a job that imports with --no-embed and then embeds within the cap.
   --status      Show the last upkeep run, the next due time and what waits for you.
   --purge       Preview the page purge (soft-deleted pages past purge.retention_hours);
                 apply it with --yes --expect <hash> from the preview.
@@ -278,13 +272,6 @@ Not auto-applied:
 `);
     return;
   }
-  if (opts.embedOnly && args.includes('--dry-run')) {
-    // --embed-only always spends (paid embed calls, ledger write); it has no preview, so refuse rather than ignore the flag.
-    console.error('--embed-only has no dry run: it sends paid embed calls. Drop --dry-run, or use `gbrain maintain --status` to see what waits.');
-    setCliExitVerdict(2);
-    return;
-  }
-  if (opts.embedOnly) return void await runEmbedOnlyCli(engine, opts);
   if (opts.unattended) return void await runUnattendedCli(engine, opts);
   if (opts.status) return void await runStatusCli(engine, opts);
   if (opts.purge) return void await runPurgeCli(engine, opts);
@@ -295,6 +282,25 @@ Not auto-applied:
 
   actions.push(await runStaleExtraction(engine, beforeHealth, opts.dryRun, opts.json));
   actions.push(...await runCycleFreshnessMaintenance(engine, beforeDoctor, opts.dryRun));
+  {
+    const { isPostgresChunkFtsEngine } = await import('../core/search/chunk-fts-config.ts');
+    if (isPostgresChunkFtsEngine(engine)) {
+      try {
+        const cfState = await engine.getConfig('search.chunk_fts_state');
+        if (cfState === 'pending' || cfState === 'building' || cfState === 'indexing') {
+          if (opts.dryRun) {
+            actions.push({ name: 'chunk_fts', status: 'would_apply', message: `Would advance Postgres chunk_fts projection build (current state: ${cfState}).` });
+          } else {
+            const { buildChunkFtsProjection } = await import('../core/postgres-engine/chunk-fts-builder.ts');
+            const res = await buildChunkFtsProjection(engine, { budgetMs: 30_000 });
+            actions.push({ name: 'chunk_fts', status: res.status === 'ready' ? 'applied' : 'skipped', message: `Postgres chunk_fts projection: ${res.status}${res.reason ? ` (${res.reason})` : ''}.`, details: res as unknown as Record<string, unknown> });
+          }
+        }
+      } catch (error) {
+        actions.push({ name: 'chunk_fts', status: 'blocked', message: `Postgres chunk_fts build failed: ${error instanceof Error ? error.message : String(error)}` });
+      }
+    }
+  }
   actions.push(await reportSkillHealth());
 
   const afterHealth = await engine.getHealth();
@@ -360,19 +366,6 @@ async function runUnattendedCli(engine: BrainEngine, opts: MaintainOptions): Pro
   return outcome;
 }
 
-/** One embed step within the day's cap; exit 1 only when the step failed (a cap stop is the budget working). */
-async function runEmbedOnlyCli(engine: BrainEngine, opts: MaintainOptions): Promise<void> {
-  const out = await runEmbedBudget(engine);
-  if (out.step.status === 'fail') setCliExitVerdict(1);
-  if (opts.json) {
-    console.log(JSON.stringify(out, null, 2));
-    return;
-  }
-  const why = out.step.code ?? out.step.reason;
-  console.log(`embed: ${out.step.status}${why ? ` ${why}` : ''}; spent today $${out.embed.spent_today_usd.toFixed(4)} of $${out.embed.cap_usd.toFixed(2)}, `
-    + `$${out.left_usd.toFixed(4)} left; ${out.stale_chunks ?? `unknown (${out.stale_chunks_error?.code ?? 'stale_count_failed'})`} stale chunk(s) left for the next run`);
-}
-
 async function runStatusCli(engine: BrainEngine, opts: MaintainOptions): Promise<void> {
   const status = await readUpkeepStatus(engine);
   const { fix, alternative_fix: alternative, ...rest } = status;
@@ -425,7 +418,7 @@ async function runPurgeCli(engine: BrainEngine, opts: MaintainOptions): Promise<
     return;
   }
   const previewed = new Set(pages.map((p) => `${p.source_id}/${p.slug}`));
-  const result = await purgeDeletedPagesCoordinated(engine, retention, { automatic: true, only: (p) => previewed.has(`${p.source_id}/${p.slug}`) });
+  const result = await purgeDeletedPagesCoordinated(engine, retention, { automatic: true, only: (p) => previewed.has(`${p.source_id}/${p.slug}`), ...(opts.allowBulkPurge ? { allowBulkPurge: true } : {}) });
   if (result.error) setCliExitVerdict(1);
   if (opts.json) { console.log(JSON.stringify({ mode: 'applied', purged: result.count, slugs: result.slugs, blocked: result.blocked, deferred: result.deferred, ...(result.error ? { error: result.error } : {}) }, null, 2)); return; }
   console.log(`Purged ${result.count} page(s).${result.blocked.length ? ` ${result.blocked.length} blocked; see --json.` : ''}`);

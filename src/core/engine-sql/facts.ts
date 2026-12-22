@@ -1,3 +1,5 @@
+import { openedFactRowSql } from '../persistence/context.ts';
+import type { EngineRawRead } from './facts-trust.ts';
 /**
  * Hot-memory facts: one SQL implementation for both engines (refactor wave 1,
  * W1-core C11). Statement text is PostgresEngine's master text (SQL-text
@@ -27,7 +29,7 @@ import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { compileRowNormalizer } from './normalize.ts';
-import { deletedPageProjectionHiddenSql, projectionEligibleSql } from '../eligibility/sql.ts';
+import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../facts/insert-guard-schema.ts';
 import { privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
 import { factVisibilitySql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
@@ -56,8 +58,12 @@ async function embeddingCast(exec: SqlExecutor, probe: ResolveEmbeddingCast | un
  * entities. Parity with the pglite engine's `_listFacts`.
  */
 /** #5575: the read-eligibility predicate for list reads that pass a policy (eligibility/sql.ts); every read hides a deleted page's facts. */
-function eligibilityClause(opts: Pick<FactListOpts, 'eligibility'> | undefined) {
-  return sqlFragment` AND ${trustedSql(opts?.eligibility ? projectionEligibleSql('facts', 'facts', opts.eligibility) : deletedPageProjectionHiddenSql('facts', 'facts'))}`;
+function eligibilityClause(opts: Pick<FactListOpts, 'eligibility'> | undefined, excludeWithdrawn = false) {
+  if (opts?.eligibility) {
+    return sqlFragment` AND ${trustedSql(projectionEligibleSql('facts', 'facts', opts.eligibility))}`;
+  }
+  const withdrawn = excludeWithdrawn ? sqlFragment` AND ${trustedSql(withdrawnFactHiddenSql('facts'))}` : sqlFragment``;
+  return sqlFragment` AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'facts'))} AND ${trustedSql(rederiveHiddenSql('facts', 'facts'))}${withdrawn}`;
 }
 
 /** GST-359 C2: a visibility list, widened only to the caller's own member-page private facts (access/member-facts.ts). */
@@ -84,7 +90,8 @@ function recallNarrowing(opts: RecallFactReadOpts | undefined) {
     opts?.sourceMarkdownSlug != null ? sqlFragment` AND source_markdown_slug = ${opts.sourceMarkdownSlug}` : sqlFragment``}${
     opts?.sessionId ? sqlFragment` AND source_session = ${opts.sessionId}` : sqlFragment``}${
     opts?.excludeAuditRows ? sqlFragment` AND source != ALL(${AUDIT_ROW_SOURCES}::text[])` : sqlFragment``}${
-    grep ? sqlFragment` AND fact ILIKE ${grep} ESCAPE '\\'` : sqlFragment``}`;
+    grep ? sqlFragment` AND fact ILIKE ${grep} ESCAPE '\\'` : sqlFragment``}${
+    (opts as { ruleMetaOnly?: boolean } | undefined)?.ruleMetaOnly ? sqlFragment` AND context LIKE '%rule_meta:%'` : sqlFragment``}`;
 }
 
 export async function insertFact(
@@ -436,7 +443,7 @@ export async function listFactsByEntity(
     // the pglite engine's _listFacts predicate.
     // GST-3170: a fact dated in the future ranks as of when it was written, and #10288 one with no event date as of when
     // it was saved. Each branch keeps an index-ordered scan (idx_facts_entity_active), so the merge sorts at most
-    // 3 x (limit + offset) rows.
+    // 3 x (limit + offset) rows and evaluates the eligibility predicate only on the bounded top-K per branch.
     const where = sqlFragment`
       WHERE source_id = ${source_id}
         AND entity_slug = ${entitySlug}${opts?.sessionId ? sqlFragment` AND source_session = ${opts.sessionId}` : sqlFragment``}
@@ -445,7 +452,7 @@ export async function listFactsByEntity(
         ${kinds ? sqlFragment`AND kind = ANY(${kinds}::text[])` : sqlFragment``}
         ${visibilityClause(visibility)}${privacyClause(opts)}
         ${excludeAuditRows ? sqlFragment`AND source != ALL(${AUDIT_ROW_SOURCES}::text[])` : sqlFragment``}
-        ${grepPat ? sqlFragment`AND fact ILIKE ${grepPat} ESCAPE '\\'` : sqlFragment``}${eligibilityClause(opts)}`;
+        ${grepPat ? sqlFragment`AND fact ILIKE ${grepPat} ESCAPE '\\'` : sqlFragment``}${eligibilityClause(opts, activeOnly)}`;
     const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
       SELECT * FROM ((SELECT * FROM facts ${where} AND valid_from <= now() ORDER BY valid_from DESC, id DESC LIMIT ${limit + offset})
         UNION ALL (SELECT * FROM facts ${where} AND valid_from > now() ORDER BY created_at DESC, id DESC LIMIT ${limit + offset})
@@ -455,6 +462,8 @@ export async function listFactsByEntity(
     `)).rows;
     return rows.map(rowToFact);
   }
+
+const FACT_LIST_COLUMNS = 'id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, expired_at, superseded_by, consolidated_at, consolidated_into, source, source_session, confidence, embedding_model, embedded_text_hash, embedded_at, created_at, attributed_to, trust_tier, write_origin, claim_metric, claim_value, claim_unit, claim_period';
 
 export async function listFactsSince(
   exec: LegacyUnscopedRead,
@@ -470,14 +479,14 @@ export async function listFactsSince(
     const visibility = (opts?.visibility && opts.visibility.length > 0) ? opts.visibility : null;
     const eventTime = opts?.eventTime === true;
     const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-      SELECT *${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``} FROM facts
+      SELECT ${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``} FROM facts
       WHERE source_id = ${source_id}
         ${eventTime && opts?.includeUndated !== true ? sqlFragment`AND valid_from IS NOT NULL` : sqlFragment``}
         AND ${eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`} >= ${since}${recallNarrowing(opts)}
         ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}
         ${unconsolidatedOnly ? sqlFragment`AND consolidated_at IS NULL` : sqlFragment``}
         ${kinds ? sqlFragment`AND kind = ANY(${kinds}::text[])` : sqlFragment``}
-        ${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts)}
+        ${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts, activeOnly)}
       ORDER BY ${eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`} DESC, id DESC
       LIMIT ${limit} OFFSET ${offset}
     `)).rows;
@@ -510,13 +519,13 @@ export async function listFactsKeyset(
       ? sqlFragment`AND created_at > ${after.createdAt}::text::timestamptz`
       : sqlFragment`AND (created_at > ${after.createdAt}::text::timestamptz OR (created_at = ${after.createdAt}::text::timestamptz AND id > ${after.id}))`;
   const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-    SELECT *${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``},
+    SELECT ${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``},
            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso
     FROM facts
     WHERE source_id = ${source_id}
       ${afterCondition}${recallNarrowing(opts)}
       ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}
-      ${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts)}
+      ${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts, activeOnly)}
     ORDER BY created_at ASC, id ASC
     LIMIT ${limit}
   `)).rows;
@@ -538,7 +547,7 @@ export async function listFactsBySession(
     const excludeAuditRows = opts?.excludeAuditRows === true;
     const grepPat = grepPattern(opts);
     const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-      SELECT *${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``} FROM facts
+      SELECT ${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``} FROM facts
       WHERE source_id = ${source_id}
         AND source_session = ${sessionId}
         ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}
@@ -546,7 +555,7 @@ export async function listFactsBySession(
         ${kinds ? sqlFragment`AND kind = ANY(${kinds}::text[])` : sqlFragment``}
         ${visibilityClause(visibility)}${privacyClause(opts)}
         ${excludeAuditRows ? sqlFragment`AND source != ALL(${AUDIT_ROW_SOURCES}::text[])` : sqlFragment``}
-        ${grepPat ? sqlFragment`AND fact ILIKE ${grepPat} ESCAPE '\\'` : sqlFragment``}${eligibilityClause(opts)}
+        ${grepPat ? sqlFragment`AND fact ILIKE ${grepPat} ESCAPE '\\'` : sqlFragment``}${eligibilityClause(opts, activeOnly)}
       ORDER BY created_at DESC, id DESC
       LIMIT ${limit} OFFSET ${offset}
     `)).rows;
@@ -572,7 +581,7 @@ export async function listSupersessions(
       WHERE source_id = ${source_id}
         AND superseded_by IS NOT NULL
         ${since ? sqlFragment`AND COALESCE(expired_at, valid_until) >= ${since}` : sqlFragment``}
-        ${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts)}
+        ${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts, true)}
       ORDER BY COALESCE(expired_at, valid_until) DESC, id DESC
       LIMIT ${limit}
     `)).rows;
@@ -594,6 +603,7 @@ export async function countUnconsolidatedFacts(exec: LegacyUnscopedRead, source_
         AND expired_at IS NULL
         AND (valid_until IS NULL OR valid_until > now())
         AND source != ALL(${AUDIT_ROW_SOURCES}::text[])
+        AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
     `)).rows;
     return Number(rows[0]?.count ?? 0);
   }
@@ -618,16 +628,20 @@ export async function findCandidateDuplicates(
       if (!opts.embeddingModel) return [];
       const lit = toPgVectorLiteral(opts.embedding);
       const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-        SELECT * FROM facts
-        WHERE source_id = ${source_id}
-          AND entity_slug = ${entitySlug}
-          AND expired_at IS NULL
-          AND (valid_until IS NULL OR valid_until > now())
-          AND embedding IS NOT NULL
-          AND embedding_model=${opts.embeddingModel} AND embedded_text_hash=md5(fact)
-          AND vector_dims(embedding)=${opts.embedding.length}
-          AND source != ALL(${AUDIT_ROW_SOURCES}::text[])
-          ${speaker}${members}
+        WITH candidates AS MATERIALIZED (
+          SELECT * FROM facts
+          WHERE source_id = ${source_id}
+            AND entity_slug = ${entitySlug}
+            AND expired_at IS NULL
+            AND (valid_until IS NULL OR valid_until > now())
+            AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
+            AND embedding IS NOT NULL
+            AND embedding_model=${opts.embeddingModel} AND embedded_text_hash=md5(fact)
+            AND vector_dims(embedding)=${opts.embedding.length}
+            AND source != ALL(${AUDIT_ROW_SOURCES}::text[])
+            ${speaker}${members}
+        )
+        SELECT * FROM candidates
         ORDER BY embedding <=> ${trustedSql(vectorLiteralSql(lit, '::vector'))}
         LIMIT ${k}
       `)).rows;
@@ -639,6 +653,7 @@ export async function findCandidateDuplicates(
         AND entity_slug = ${entitySlug}
         AND expired_at IS NULL
         AND (valid_until IS NULL OR valid_until > now())
+        AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
         ${speaker}${members}
       ORDER BY created_at DESC, id DESC
       LIMIT ${k}
@@ -676,6 +691,7 @@ async function findKeywordCandidates(
         AND f.entity_slug = ${entitySlug}
         AND f.expired_at IS NULL
         AND (f.valid_until IS NULL OR f.valid_until > now())
+        AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
         AND f.source != ALL(${AUDIT_ROW_SOURCES}::text[])
         ${comparable}
         ${speaker}${opts.onlyPage ? sqlFragment` AND f.source_markdown_slug = ${opts.onlyPage}` : opts.excludeMemberPages ? sqlFragment` AND NOT ${trustedSql(onOwnedMemoryPageSql('f'))}` : sqlFragment``}
@@ -763,27 +779,37 @@ export async function findTrajectory(exec: LegacyUnscopedRead, opts: import('../
   }
 
 export async function getFactsHealth(exec: LegacyUnscopedRead, source_id: string): Promise<FactsHealth> {
-    // WP5 TTL honesty: validity-lapsed rows (valid_until <= now(), expired_at
-    // NULL) count as expired-style, never active — matches the read-time
-    // filtering on every active recall path. active + expired still
-    // partitions the table exactly.
+    // WP5 TTL honesty: validity-lapsed, withdrawn, and suppressed-origin rows
+    // count as inactive, never active — matching every active recall path.
+    // Evaluate projectionEligibleSql once per row in a CTE so totals partition
+    // the source exactly (active + expired = total) without repeating probes.
+    const eligible = trustedSql(projectionEligibleSql('facts', 'facts', undefined));
     const totals = (await exec.run<{
       total_active: bigint; total_today: bigint; total_week: bigint;
       total_expired: bigint; total_consolidated: bigint;
     }>(sqlFragment`
+      WITH classified AS MATERIALIZED (
+        SELECT
+          (expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND ${eligible}) AS is_active,
+          created_at,
+          consolidated_at
+        FROM facts
+        WHERE source_id = ${source_id}
+      )
       SELECT
-        COUNT(*) FILTER (WHERE expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()))                                     AS total_active,
-        COUNT(*) FILTER (WHERE expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND created_at > now() - interval '24 hours') AS total_today,
-        COUNT(*) FILTER (WHERE expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND created_at > now() - interval '7 days')   AS total_week,
-        COUNT(*) FILTER (WHERE expired_at IS NOT NULL OR (valid_until IS NOT NULL AND valid_until <= now()))                            AS total_expired,
-        COUNT(*) FILTER (WHERE consolidated_at IS NOT NULL)                            AS total_consolidated
-      FROM facts WHERE source_id = ${source_id}
+        COUNT(*) FILTER (WHERE is_active) AS total_active,
+        COUNT(*) FILTER (WHERE is_active AND created_at > now() - interval '24 hours') AS total_today,
+        COUNT(*) FILTER (WHERE is_active AND created_at > now() - interval '7 days') AS total_week,
+        COUNT(*) FILTER (WHERE NOT is_active) AS total_expired,
+        COUNT(*) FILTER (WHERE consolidated_at IS NOT NULL) AS total_consolidated
+      FROM classified
     `)).rows;
     const top = (await exec.run<{ entity_slug: string; count: bigint }>(sqlFragment`
       SELECT entity_slug, COUNT(*) AS count
       FROM facts
       WHERE source_id = ${source_id} AND expired_at IS NULL
         AND (valid_until IS NULL OR valid_until > now())
+        AND ${eligible}
         AND entity_slug IS NOT NULL
       GROUP BY entity_slug
       ORDER BY count DESC, entity_slug ASC
@@ -923,4 +949,71 @@ function vectorLiteralSql(literal: string, cast: EmbeddingCast): string {
 function toPgVectorLiteral(v: Float32Array | number[]): string {
   if (v instanceof Float32Array) return '[' + Array.from(v).join(',') + ']';
   return '[' + v.join(',') + ']';
+}
+
+export const FACT_PREIMAGE_SQL = `jsonb_build_object('id', f.id, 'row_num', f.row_num, 'fact', f.fact, 'visibility', f.visibility, 'kind', f.kind,
+  'entity_slug', f.entity_slug, 'source', f.source, 'expired_at', f.expired_at, 'valid_from', f.valid_from, 'valid_until', f.valid_until,
+  'superseded_by', f.superseded_by, 'consolidated_at', f.consolidated_at, 'consolidated_into', f.consolidated_into, 'attributed_to', f.attributed_to)`;
+
+export type FactPreimage = { id: number; row_num: number | null; fact: string; visibility: string; expired_at: string | null; valid_until: string | null;
+  superseded_by: number | null; consolidated_at: string | null; consolidated_into: number | null; entity_slug: string | null; attributed_to: string | null; source?: string | null };
+
+export function checkFactIds(op: string, ids: readonly number[]): void {
+  const bad = ids.find(id => !Number.isSafeInteger(id));
+  if (bad !== undefined) throw new Error(`${op}: fact ids must be whole numbers: ${JSON.stringify(bad)}`);
+}
+
+export async function readFactPreimages(exec: LegacyUnscopedRead, sourceId: string, ids: readonly number[]): Promise<FactPreimage[]> {
+  checkFactIds('readFactPreimages', ids);
+  if (!ids.length) return [];
+  return (await exec.run<{ preimage: FactPreimage }>(sqlFragment`SELECT ${trustedSql(FACT_PREIMAGE_SQL)} AS preimage FROM facts f WHERE f.source_id=${sourceId} AND f.id = ANY(${[...ids]}::bigint[]) ORDER BY f.id`))
+    .rows.map(row => row.preimage);
+}
+
+const RESTORE_FACT_PREIMAGE_SQL = `UPDATE facts f SET expired_at=$4::timestamptz, valid_until=$5::timestamptz, superseded_by=$6::bigint,
+      consolidated_at=$7::timestamptz, consolidated_into=$8::bigint,
+      row_num=CASE WHEN $9::integer IS NULL OR f.row_num IS NOT DISTINCT FROM $9::integer THEN f.row_num
+        WHEN NOT EXISTS (SELECT 1 FROM facts o WHERE o.source_id=f.source_id AND o.source_markdown_slug=f.source_markdown_slug AND o.row_num=$9::integer AND o.id<>f.id)
+        THEN $9::integer ELSE f.row_num END
+    WHERE f.source_id=$1 AND f.id=$2::bigint AND f.fact=$3 AND f.visibility=$10 RETURNING f.id`;
+
+export async function restoreFactPreimage(raw: EngineRawRead, sourceId: string, preimage: Record<string, unknown>): Promise<boolean> {
+  const p = preimage as unknown as FactPreimage;
+  const rows = await raw<{ id: number }>(RESTORE_FACT_PREIMAGE_SQL,
+    [sourceId, p.id, p.fact, p.expired_at, p.valid_until, p.superseded_by, p.consolidated_at, p.consolidated_into, p.row_num, p.visibility]);
+  return rows.length === 1;
+}
+
+const FACT_IDS_BY_SOURCE_PREFIX_SQL = `SELECT id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND COALESCE(source,'') LIKE $3 ORDER BY id`;
+
+const EXPIRE_FACT_ROWS_SQL = 'UPDATE facts SET expired_at = now() WHERE source_id=$1 AND id = ANY($2::bigint[]) AND expired_at IS NULL';
+
+export function checkFactSourcePrefix(op: string, prefix: string): void {
+  if (/[%_\\]/.test(prefix)) throw new Error(`${op}: a source prefix must not hold %, _ or \\: ${JSON.stringify(prefix)}`);
+}
+
+export async function listFactIdsBySourcePrefix(raw: EngineRawRead, sourceId: string, slug: string, sourcePrefix: string): Promise<number[]> {
+  checkFactSourcePrefix('listFactIdsBySourcePrefix', sourcePrefix);
+  return (await raw<{ id: number }>(FACT_IDS_BY_SOURCE_PREFIX_SQL, [sourceId, slug, `${sourcePrefix}%`])).map(row => Number(row.id));
+}
+
+export async function expireFactRows(raw: EngineRawRead, sourceId: string, ids: readonly number[]): Promise<void> {
+  checkFactIds('expireFactRows', ids);
+  if (!ids.length) return;
+  await raw(EXPIRE_FACT_ROWS_SQL, [sourceId, [...ids]]);
+}
+
+export interface FenceProjectionTarget { sourceId: string; slug: string; incoming: string }
+
+export async function listFenceRetireCandidates(exec: LegacyUnscopedRead, target: FenceProjectionTarget): Promise<FactPreimage[]> {
+  const opened = trustedSql(openedFactRowSql('f', 'v.incoming'));
+  return (await exec.run<{ preimage: FactPreimage }>(sqlFragment`SELECT ${trustedSql(FACT_PREIMAGE_SQL)} AS preimage FROM facts f
+      CROSS JOIN (SELECT ${target.incoming}::text AS incoming) v
+      WHERE f.source_id=${target.sourceId} AND f.source_markdown_slug=${target.slug} AND f.row_num IS NOT NULL
+        AND (COALESCE(f.source,'') NOT LIKE 'cli:extract-conversation-facts%'
+          OR EXISTS (SELECT 1 FROM jsonb_to_recordset(v.incoming::text::jsonb) AS c(row_num integer) WHERE c.row_num=f.row_num))
+        AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset(v.incoming::text::jsonb) AS n(row_num integer,fact text,visibility text)
+          WHERE n.row_num=f.row_num AND n.fact=f.fact AND n.visibility=f.visibility)
+        AND NOT ${opened}
+      ORDER BY f.row_num, f.id`)).rows.map(row => row.preimage);
 }

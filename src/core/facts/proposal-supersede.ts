@@ -29,6 +29,7 @@ import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { getProposal, transitionProposal, type ProposalRow } from '../ai/decide/proposals-store.ts';
+import { isConversationDerivedFactSource } from '../ai/decide/conflict.ts';
 import { strikeFenceRow, supersededFact } from './forget.ts';
 import { supersededValidUntil } from './supersede-interval.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -36,6 +37,9 @@ import { wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
+import type { WriteReceipt } from '../persistence/types.ts';
+import { cliRenderContext } from '../agent-output.ts';
+import { pollCommand } from '../persistence/write-wait.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { beliefStreamSlugs, lockedBeliefBatch } from '../belief/writers.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, type StoredBody } from './file-body-guard.ts';
@@ -55,6 +59,7 @@ export interface PairFact {
   superseded_by: number | null;
   row_num: number | null;
   source_markdown_slug: string | null;
+  source?: string | null;
 }
 
 export interface FactFields { expired_at: string | null; valid_until: string | null; superseded_by: number | null; fact_sha256: string }
@@ -65,8 +70,11 @@ export type ProposalAction = 'accept' | 'undo';
 export interface ProposalActionResult {
   id: number;
   action: ProposalAction | 'reject';
-  status: 'accepted' | 'rejected' | 'stale' | 'undone' | 'refused' | 'not_found';
+  status: 'accepted' | 'pending' | 'rejected' | 'stale' | 'undone' | 'refused' | 'not_found';
   reason?: string;
+  fix?: string;
+  request_id?: string;
+  write_request?: WriteReceipt;
 }
 
 /**
@@ -104,7 +112,7 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
 export async function loadPairFact(engine: BrainEngine, id: number, lock = false): Promise<PairFact | null> {
   const [r] = await engine.executeRaw<Record<string, unknown>>(
-    `SELECT id, source_id, entity_slug, visibility, fact, expired_at, valid_from, valid_until, superseded_by, row_num, source_markdown_slug
+    `SELECT id, source_id, entity_slug, visibility, fact, expired_at, valid_from, valid_until, superseded_by, row_num, source_markdown_slug, source
        FROM facts WHERE id = $1${lock ? ' FOR UPDATE' : ''}`, [id]);
   if (!r) return null;
   return {
@@ -112,8 +120,13 @@ export async function loadPairFact(engine: BrainEngine, id: number, lock = false
     fact: String(r.fact), expired_at: iso(r.expired_at), valid_from: iso(r.valid_from), valid_until: iso(r.valid_until),
     superseded_by: r.superseded_by === null || r.superseded_by === undefined ? null : Number(r.superseded_by),
     row_num: r.row_num === null || r.row_num === undefined ? null : Number(r.row_num), source_markdown_slug: (r.source_markdown_slug as string | null) ?? null,
+    source: (r.source as string | null) ?? null,
   };
 }
+
+/** True when a fact is backed by a page's `## Facts` markdown fence (not DB-only and not a derived conversation fact). */
+const isFenceBackedFact = (f: PairFact): f is PairFact & { row_num: number; source_markdown_slug: string } =>
+  f.row_num !== null && !!f.source_markdown_slug && !isConversationDerivedFactSource(f.source);
 
 export function factFields(f: PairFact): FactFields {
   return { expired_at: f.expired_at, valid_until: f.valid_until, superseded_by: f.superseded_by, fact_sha256: sha(f.fact) };
@@ -145,7 +158,7 @@ const acceptedUntil = (oldF: PairFact, newF: PairFact, now?: Date): Date =>
 
 /** The old fact's fence row struck as superseded (with `#N` when the new fact lives on the same page), ending where the rule says. */
 export function planAcceptFence(body: string, oldF: PairFact, newF: PairFact, today: string): { body: string; before: ParsedFact; after: ParsedFact } | null {
-  if (oldF.row_num === null || !oldF.source_markdown_slug) return null;
+  if (!isFenceBackedFact(oldF)) return null;
   const before = parseFactsFence(body).facts.find((f) => f.rowNum === oldF.row_num);
   if (!before) return null;
   const newRow = newF.source_markdown_slug === oldF.source_markdown_slug && newF.row_num !== null ? newF.row_num : null;
@@ -278,7 +291,8 @@ async function withFenceLocks<T>(engine: BrainEngine, slug: string | null, sourc
 
 async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, store: PairProposalStore): Promise<ProposalActionResult> {
   const first = await loadPairFact(engine, proposal.old_fact_id);
-  return withFenceLocks(engine, first?.source_markdown_slug ?? null, proposal.source_id, async (filePath) => {
+  const lockSlug = first && isFenceBackedFact(first) ? first.source_markdown_slug : null;
+  return withFenceLocks(engine, lockSlug, proposal.source_id, async (filePath) => {
     const fresh = await store.get(engine, proposal.id);
     if (!fresh || fresh.status !== 'pending') return { id: proposal.id, action: 'accept', status: 'refused', reason: fresh?.status ?? 'not_found' };
     const [oldF, newF] = await Promise.all([loadPairFact(engine, fresh.old_fact_id), loadPairFact(engine, fresh.new_fact_id)]);
@@ -287,8 +301,9 @@ async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, stor
       await store.transition(engine, fresh.id, 'pending', 'stale');
       return { id: fresh.id, action: 'accept', status: 'stale', reason: stale };
     }
-    const slug = oldF!.source_markdown_slug;
-    const fileBody = filePath && existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null;
+    const fenceBacked = isFenceBackedFact(oldF!);
+    const slug = fenceBacked ? oldF!.source_markdown_slug : null;
+    const fileBody = fenceBacked && filePath && existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null;
     const snapshot = slug ? await engine.readPageSnapshot(slug, { sourceId: fresh.source_id }) : null;
     if (snapshot && bodyUnread(snapshot.page)) return { id: fresh.id, action: 'accept', status: 'refused', reason: `${slug} (page_body_segmented: this proposal needs an inline page; nothing changed)` };
     const stored = slug ? await readStoredBody(engine, fresh.source_id, slug) : null;
@@ -379,13 +394,18 @@ export async function prepareProposalMutation(engine: BrainEngine, row: WriteReq
   }
   const action = p.action;
   const proposal = await store.get(engine, id);
-  // #8060: a segmented page within PAGE_MAX_BYTES is read back whole and its fence written as a normal put (facts-prepare.ts).
-  const snapshot = await wholeBodySnapshot(engine, await engine.readPageSnapshot(row.slug, { sourceId: row.source_id }), 'decide_proposal');
-  const observedRevision = snapshot?.revision ?? null;
+  const rawSnapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id });
+  const observedRevision = rawSnapshot?.revision ?? null;
   const done = (outcome: Record<string, unknown>): PreparedMutation => ({ observedRevision, noop: true, apply: async () => outcome });
   if (!proposal || proposal.source_id !== row.source_id) return done({ id, action, status: 'refused', reason: 'not_found' });
   if (proposal.status !== (action === 'accept' ? 'pending' : 'accepted')) return done({ id, action, status: 'refused', reason: proposal.status });
   const [oldF, newF] = await Promise.all([loadPairFact(engine, proposal.old_fact_id), loadPairFact(engine, proposal.new_fact_id)]);
+  const needsWholeBody = action === 'accept'
+    ? (oldF !== null && isFenceBackedFact(oldF) && oldF.source_markdown_slug === row.slug)
+    : Boolean(parseStates(proposal)?.before.fence);
+  // #8060: a segmented page within PAGE_MAX_BYTES is read back whole and its fence written as a normal put (facts-prepare.ts);
+  // DB-only and conversation-derived facts (#10895) have no markdown fence, so they never require reading a segmented body.
+  const snapshot = needsWholeBody ? await wholeBodySnapshot(engine, rawSnapshot, 'decide_proposal') : rawSnapshot;
   // The belief ledger records the new fact's tier change in its own stream, so that page key is held too.
   const newStream = newF?.source_markdown_slug ?? newF?.entity_slug ?? null;
   const pairKeys = newStream && newStream !== row.slug ? { additionalPageKeys: [{ sourceId: row.source_id, slug: newStream }] } : {};
@@ -450,7 +470,20 @@ async function preparePage(engine: BrainEngine, row: WriteRequest, config: GBrai
   return preparePageMutation(engine, row, config);
 }
 
-async function submitManaged(engine: BrainEngine, proposal: PairProposal, action: ProposalAction, config: GBrainConfig, store: PairProposalStore): Promise<ProposalActionResult> {
+export function pendingProposalActionResult(id: number, action: ProposalAction, receipt: WriteReceipt, fix?: { argv?: readonly string[] }): ProposalActionResult {
+  const poll = pollCommand(receipt.request_id, fix, cliRenderContext().routing);
+  return {
+    id,
+    action,
+    status: 'pending',
+    reason: 'write_pending',
+    request_id: receipt.request_id,
+    write_request: receipt,
+    fix: `The proposal ${action} write is accepted and still committing (request ${receipt.request_id}). Check with ${poll}.`,
+  };
+}
+
+async function submitManaged(engine: BrainEngine, proposal: PairProposal, action: ProposalAction, config: GBrainConfig, store: PairProposalStore, opts?: { writeWaitMs?: number }): Promise<ProposalActionResult> {
   const { initializeLocalPersistence, requestPrincipalForContext } = await import('../persistence/page-mutations.ts');
   const { submissionAuthority } = await import('../persistence/authority.ts');
   const { admitWrite } = await import('../persistence/journal.ts');
@@ -474,12 +507,13 @@ async function submitManaged(engine: BrainEngine, proposal: PairProposal, action
   const writeThrough = !/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true');
   const binding = snapshot && writeThrough ? await getWorktreeBinding(engine, sourceId) : null;
   if (!writeThrough) authority.databaseOnlyReason = 'disabled_by_config';
+  const writeWaitMs = opts?.writeWaitMs ?? 30_000;
   const intent = { proposal_id: proposal.id, action, ...(store === DECIDE_PROPOSAL_STORE ? {} : { store: store.name }) };
   const row = await admitWrite(engine, {
     principal, operation: DECIDE_PROPOSAL_OPERATION, sourceId, sourceIncarnation: source.incarnation, slug, pageId: snapshot?.page.id ?? null,
     requestId: randomUUID(), callerIntent: intent, intent, authority, worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null,
   });
-  const finished = await waitForWrite(engine, row, config, 30_000);
+  const finished = await waitForWrite(engine, row, config, writeWaitMs);
   writeResponse(finished);
   const out = finished.outcome as unknown as ProposalActionResult;
   return { id: out.id, action: out.action, status: out.status, ...(out.reason ? { reason: out.reason } : {}) };
@@ -492,12 +526,12 @@ async function managed(engine: BrainEngine): Promise<boolean> {
 
 /** Accept or undo one proposal through the brain's supersede write path. */
 export async function applyProposalAction(engine: BrainEngine, id: number, action: ProposalAction, config?: GBrainConfig,
-  store: PairProposalStore = DECIDE_PROPOSAL_STORE): Promise<ProposalActionResult> {
+  store: PairProposalStore = DECIDE_PROPOSAL_STORE, opts?: { writeWaitMs?: number }): Promise<ProposalActionResult> {
   const proposal = await store.get(engine, id);
   if (!proposal) return { id, action, status: 'not_found' };
   const want = action === 'accept' ? 'pending' : 'accepted';
   if (proposal.status !== want) return { id, action, status: 'refused', reason: proposal.status };
-  if (await managed(engine)) return submitManaged(engine, proposal, action, config ?? ({ engine: engine.kind } as GBrainConfig), store);
+  if (await managed(engine)) return submitManaged(engine, proposal, action, config ?? ({ engine: engine.kind } as GBrainConfig), store, opts);
   return action === 'accept' ? acceptUnmanaged(engine, proposal, store) : undoUnmanaged(engine, proposal, store);
 }
 

@@ -23,6 +23,7 @@ import { createHash } from 'node:crypto';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { DEFAULT_SOURCE_ID } from '../sync-failure-ledger.ts';
+import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { dump, JSON_SCHEMA } from 'js-yaml';
@@ -283,20 +284,22 @@ export function storeMismatch(rows: IdentityDecision[]): OperationError {
       why: 'Shows where the source lives and whether this host has its checkout; changes nothing.' } });
 }
 
-export interface UnpublishableMember { member: IdentityMemberRef; reason: 'owner_only_source' | 'restricted_page'; why: string }
+export interface UnpublishableMember { member: IdentityMemberRef; reason: 'owner_only_source' | 'restricted_page' | 'private_evidence'; why: string }
 
 /**
  * For each decision, the first member whose source and slug must stay out of the home source's repository, or null: a page
  * in an owner-only source (archived ones included), in a source that no longer exists, or a page outside the home source
- * that not every reader of it may read (readable_by, a folder rule or a private label). One check for record, reconcile,
+ * that not every reader of it may read (readable_by, a folder rule or a private label); and every member of a decision
+ * marked git_export 'never' (a people reject or hold built on private or owner-only evidence). One check for record, reconcile,
  * drift and the bulk confirm list. The page test runs in the engine's scope, so it judges each page's own owner-only
  * lineage instead of refusing every page while the brain holds any owner-only source.
  */
-export async function unpublishableMembers(engine: BrainEngine, homeSourceId: string, decisions: ReadonlyArray<{ members: IdentityMemberRef[] }>): Promise<Array<UnpublishableMember | null>> {
+export async function unpublishableMembers(engine: BrainEngine, homeSourceId: string, decisions: ReadonlyArray<{ members: IdentityMemberRef[]; git_export?: 'never' | null }>): Promise<Array<UnpublishableMember | null>> {
   const sources = new Map((await engine.listAllSources({ includeArchived: true })).map(s => [s.id, s]));
   const outside = decisions.flatMap(d => d.members).filter(m => m.source_id !== homeSourceId && sources.has(m.source_id));
   const restricted = new Set((await withEngineScope(engine, () => engine.listRestrictedIdentityMembers(outside))).map(r => `${r.source_id}:${r.slug}`));
   return decisions.map(d => {
+    if (d.git_export === 'never') return { member: d.members[0]!, reason: 'private_evidence', why: 'a decision built on private or owner-only evidence' };
     for (const member of d.members) {
       const source = sources.get(member.source_id);
       if (!source) return { member, reason: 'owner_only_source', why: 'a page in a source that no longer exists' };
@@ -525,15 +528,18 @@ export async function identityDrift(engine: BrainEngine, read?: IdentityDecision
 }
 
 /**
- * The canonical member: the page in the brain's home source when one is, else the oldest page, else the first. Body
- * length never decides, so a longer imported copy never takes over the page the owner keeps.
+ * The canonical member: the page in the brain's home source when one is, else the oldest non-connector page, else the
+ * oldest page, else the first. Body length never decides, so a longer imported copy never takes over the page the owner keeps.
  */
 export async function canonicalOf(engine: BrainEngine, members: IdentityMemberRef[], homeSource: string | null): Promise<IdentityMemberRef> {
   const home = members.find(m => m.source_id === homeSource);
   if (home) return home;
-  let best = members[0]!;
+  const sources = new Map((await engine.listAllSources({ includeArchived: true })).map(s => [s.id, s]));
+  const nonConnector = members.filter(m => !isConnectorSourceKind(parseSourceConfig(sources.get(m.source_id)?.config).kind));
+  const pool = nonConnector.length ? nonConnector : members;
+  let best = pool[0]!;
   let oldest = Infinity;
-  for (const m of members) {
+  for (const m of pool) {
     const p = await engine.getPage(m.slug, { sourceId: m.source_id });
     const at = p?.created_at ? new Date(p.created_at).getTime() : Infinity;
     if (at < oldest) { best = m; oldest = at; }

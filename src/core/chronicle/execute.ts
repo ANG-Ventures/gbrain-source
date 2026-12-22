@@ -33,6 +33,7 @@ import { DAY_HEADER_RE } from '../conversation-parser/parse.ts';
 import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, type ChronicleLedgerRow } from './contract.ts';
 import type { ChronicleReasonCode } from './reasons.ts';
 import type { ChronicleSettings } from './config.ts';
+import { rethrowIfAborted } from '../abort-check.ts';
 import { chroniclePageDate, isChronicleEligible } from './eligibility.ts';
 import {
   allDroppedReason, buildChronicleEvents, chronicleEventCutoff, chronicleJudgeContext, chronicleJudgedInput, cutoffInputHash, isValidProposal, JUDGE_BODY_CHARS, lastMessageAt, replacesPreviousGeneration,
@@ -44,12 +45,13 @@ import { CAMPAIGN_PRICING_POLICY, rowMaxAttempts } from './campaign.ts';
 import { CHRONICLE_RETIRED_BY, pinDepth, publishChronicleGeneration, type ChronicleDepthPin } from './publish.ts';
 import { describeMalformedProposals, diagnoseMalformedProposals, type MalformedProposalDiagnostics } from './proposal-diagnostics.ts';
 import { sha256 } from '../persistence/digest.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export interface ChronicleExecContext {
   engine: BrainEngine;
   settings: ChronicleSettings;
-  judge: ChronicleJudge;
-  gate: ExtractAtomsCostGate;
+  judge: ChronicleJudge | null;
+  gate: ExtractAtomsCostGate | null;
   pricingOverrides?: PricingOverrides;
   tz: string;
   now?: () => Date;
@@ -84,6 +86,7 @@ function key(row: ChronicleLedgerRow) {
  * yields an extra paid attempt.
  */
 export async function claimChronicleRow(engine: BrainEngine, row: ChronicleLedgerRow): Promise<ChronicleLedgerRow | null> {
+  requireLegacyPart5Sql(engine, 'chronicleStore');
   const [claimed] = await engine.executeRaw<ChronicleLedgerRow>(
     `UPDATE chronicle_page_state SET next_attempt_at = now() + ($5::int * interval '1 millisecond'),
        attempts = attempts + CASE WHEN campaign_id IS NOT NULL AND state IN ('pending','failed') THEN 1 ELSE 0 END
@@ -92,6 +95,25 @@ export async function claimChronicleRow(engine: BrainEngine, row: ChronicleLedge
         AND NOT (campaign_id IS NOT NULL AND state IN ('pending','failed') AND attempts >= COALESCE(max_attempts, $7))
       RETURNING *`, [...key(row), LEASE_MS, row.state, CHRONICLE_DEFAULTS.maxAttempts]);
   return claimed ?? null;
+}
+
+/** Release a pending chronicle claim on worker abort (fenced to the claimed lease) so retries and chronicle cycle recover it. */
+export async function releaseAbortedChronicleClaim(engine: BrainEngine, claimed: ChronicleLedgerRow): Promise<void> {
+  const leaseIso = claimed.next_attempt_at instanceof Date
+    ? claimed.next_attempt_at.toISOString()
+    : typeof claimed.next_attempt_at === 'string'
+      ? claimed.next_attempt_at
+      : null;
+  if (!leaseIso) return;
+  requireLegacyPart5Sql(engine, 'chronicleStore');
+  await engine.executeRaw(
+    `UPDATE chronicle_page_state SET state='failed', reason='aborted', next_attempt_at=now(), updated_at=now()
+      WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4
+        AND state='pending' AND attempts <= $5
+        AND next_attempt_at IS NOT NULL
+        AND abs(extract(epoch from (next_attempt_at - $6::timestamptz))) < 0.01`,
+    [...key(claimed), Number(claimed.attempts) + 1, leaseIso],
+  );
 }
 
 /** A claimed row that belongs to a campaign: its attempt was consumed by the claim. */
@@ -255,6 +277,8 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     await setNextAttempt(engine, row, null);
     return done('skipped', row.reason, { retired: generation.retired.length });
   }
+  const { judge, gate } = ctx;
+  if (!judge || !gate) throw new Error('Chronicle extraction requires a chat judge and cost gate.');
 
   if (row.no_extract) {
     await finish(engine, row, row.attempts, { state: 'skipped', reason: 'no_extract', nextAttemptAt: null });
@@ -302,6 +326,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     await setNextAttempt(engine, row, null);
     return { kind: 'deferred', reason: 'daily_limit' };
   }
+  rethrowIfAborted(ctx.signal, 'chronicle_extract aborted');
   const attempts = campaignAttempt(row) ? row.attempts : (await engine.executeRaw<{ attempts: number }>(
     `UPDATE chronicle_page_state SET attempts=attempts+1 WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 RETURNING attempts`,
     [...key(row)]))[0].attempts;
@@ -310,17 +335,18 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   const stampedCap = row.pricing_policy === CAMPAIGN_PRICING_POLICY && row.attempt_cap_usd != null ? Number(row.attempt_cap_usd) : undefined;
 
   const tracker = new BudgetTracker({
-    maxCostUsd: stampedCap ?? (ctx.gate.enforceCap ? settings.jobBudgetUsd : undefined),
+    maxCostUsd: stampedCap ?? (gate.enforceCap ? settings.jobBudgetUsd : undefined),
     label: ctx.label ?? `chronicle:${row.trigger}`,
     pricingOverrides: ctx.pricingOverrides,
   });
   let result: ChronicleJudgeResult | null = null;
   let thrown: unknown = null;
   const parent = getCurrentBudgetTracker();
+  rethrowIfAborted(ctx.signal, 'chronicle_extract aborted');
   try {
-    result = await withBudgetTracker(tracker, () => (invite ? Promise.resolve({ events: [invite] }) : ctx.judge(judgeCtx.input)));
+    result = await withBudgetTracker(tracker, () => (invite ? Promise.resolve({ events: [invite] }) : judge(judgeCtx.input, { signal: ctx.signal })));
   } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw error;
+    if (ctx.signal?.aborted || (error as Error)?.name === 'AbortError') throw error;
     thrown = error ?? new Error('judge failed');
   } finally {
     propagateSpend(parent, tracker);
@@ -355,7 +381,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
       events: invite ? markInviteEvents(events) : events, replaces: replacesPreviousGeneration(built, truncated),
     });
   } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw error;
+    if (ctx.signal?.aborted || (error as Error)?.name === 'AbortError') throw error;
     console.warn(`[chronicle] ${row.slug}: publishing events failed (${error instanceof Error ? error.message : String(error)}); the row retries with backoff. Run now: gbrain dream --phase chronicle`);
     await finish(engine, row, attempts, { state: 'failed', reason: 'publish_error', nextAttemptAt: backoff(attempts, now, maxAttempts), ...spend });
     return done('failed', 'publish_error', { ...judged, dropped });

@@ -13,9 +13,11 @@
  */
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import { withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
-import { deletedPageProjectionHiddenSql } from '../eligibility/sql.ts';
-import { EMPTY_RESULT_MODE, RECALL_TELEMETRY_MODE, RERANK_GATE_TELEMETRY_MODE } from '../search/telemetry.ts';
+import { deletedPageProjectionHiddenSql, quarantinedProjectionHiddenSql, rederiveHiddenSql, WITHDRAWALS_READABLE_SQL } from '../eligibility/sql.ts';
+import { FACT_PROJECTION_TABLES_READABLE_SQL, FACTS_READABLE_SQL, PAGES_READABLE_SQL } from '../facts/provenance-slug-sql.ts';
+import { EMPTY_RESULT_MODE, RECALL_TELEMETRY_MODE, RERANK_GATE_TELEMETRY_MODE, SEARCH_OUTCOME_TELEMETRY_MODE } from '../search/telemetry.ts';
 
 export const VALUE_SCHEMA = 'gbrain.value';
 export const VALUE_SCHEMA_VERSION = 1;
@@ -75,7 +77,7 @@ const n = (v: unknown): number => Number(v ?? 0);
 
 async function pagesRow(r: Reader): Promise<Measure> {
   const rows = await r.ctx.engine.executeRaw<{ type: string | null; n: number | string }>(
-    'SELECT p.type, count(*)::int AS n FROM pages p WHERE p.deleted_at IS NULL GROUP BY p.type');
+    `SELECT p.type, count(*)::int AS n FROM pages p WHERE p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} GROUP BY p.type`);
   const byKind = new Map<string, number>();
   for (const row of rows) byKind.set(row.type ?? 'untyped', (byKind.get(row.type ?? 'untyped') ?? 0) + n(row.n));
   return measured({ total: [...byKind.values()].reduce((a, b) => a + b, 0), by_kind: Object.fromEntries([...byKind].sort(([a], [b]) => a.localeCompare(b))) });
@@ -83,17 +85,22 @@ async function pagesRow(r: Reader): Promise<Measure> {
 
 async function linksRow(r: Reader): Promise<Measure> {
   const [row] = await r.ctx.engine.executeRaw<{ n: number | string }>(
-    'SELECT count(*)::int AS n FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id WHERE f.deleted_at IS NULL AND t.deleted_at IS NULL');
+    `SELECT count(*)::int AS n FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id
+      WHERE f.deleted_at IS NULL AND t.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'f')} AND ${rederiveHiddenSql('pages', 't')}
+        AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages o WHERE o.id=l.origin_page_id AND ${rederiveHiddenSql('pages', 'o')}))`);
   return measured({ total: n(row?.n) });
 }
 
 async function factsRow(r: Reader): Promise<Measure> {
-  const withdrawn = 'EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility'
-    + ' AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ' + withdrawalCoversFactSql('w', 'f') + ')';
-  const [row] = await r.ctx.engine.executeRaw<{ active: number | string; superseded: number | string; withdrawn: number | string }>(
-    'SELECT count(*) FILTER (WHERE NOT wd AND live AND superseded_by IS NULL AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()))::int AS active,'
+  const withdrawnCheck = isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' });
+  const withdrawn = 'CASE WHEN NOT ' + WITHDRAWALS_READABLE_SQL + ' THEN true WHEN EXISTS (SELECT 1 FROM fact_withdrawals LIMIT 1) THEN EXISTS (SELECT 1 FROM (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp WHERE ' + withdrawnCheck + ') ELSE false END';
+  const guardsReadableSql = `(${FACTS_READABLE_SQL} AND ${PAGES_READABLE_SQL} AND ${FACT_PROJECTION_TABLES_READABLE_SQL})`;
+  const [row] = await r.ctx.engine.executeRaw<{ withdrawals_readable: boolean; active: number | string; superseded: number | string; withdrawn: number | string }>(
+    'SELECT ' + guardsReadableSql + ' AS withdrawals_readable,'
+    + ' count(*) FILTER (WHERE NOT wd AND live AND superseded_by IS NULL AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()))::int AS active,'
     + ' count(*) FILTER (WHERE NOT wd AND superseded_by IS NOT NULL)::int AS superseded, count(*) FILTER (WHERE wd)::int AS withdrawn'
-    + ' FROM (SELECT f.superseded_by, f.expired_at, f.valid_until, ' + withdrawn + ' AS wd, ' + deletedPageProjectionHiddenSql('facts', 'f') + ' AS live FROM facts f WHERE NOT ' + outcomeMarkerSql('f') + ') x');
+    + ' FROM (SELECT f.superseded_by, f.expired_at, f.valid_until, ' + withdrawn + ' AS wd, (' + deletedPageProjectionHiddenSql('facts', 'f') + ' AND ' + quarantinedProjectionHiddenSql('facts', 'f') + ') AS live FROM facts f WHERE NOT ' + outcomeMarkerSql('f') + ' AND ' + rederiveHiddenSql('facts', 'f') + ') x', undefined, { jitOff: true });
+  if (!row?.withdrawals_readable) return unavailable('rls_unreadable', 'This database role cannot read fact or eligibility tables (facts, pages, fact_withdrawals, needs_rederive, derivation_inputs, slug_aliases, slug_rename_history) under row-level security, so active and withdrawn fact counts cannot be separated.');
   return measured({ active: n(row?.active), superseded: n(row?.superseded), withdrawn: n(row?.withdrawn) });
 }
 
@@ -113,8 +120,8 @@ async function conversationsRow(r: Reader): Promise<Measure> {
 
 async function lookupsRow(r: Reader): Promise<Measure> {
   const rows = await r.ctx.engine.executeRaw<{ mode: string; n: number | string }>(
-    'SELECT mode, SUM(count)::int AS n FROM search_telemetry WHERE date >= $1 AND mode NOT IN ($2, $3) GROUP BY mode',
-    [r.since.toISOString().slice(0, 10), EMPTY_RESULT_MODE, RERANK_GATE_TELEMETRY_MODE]);
+    'SELECT mode, SUM(count)::int AS n FROM search_telemetry WHERE date >= $1 AND mode NOT IN ($2, $3, $4) GROUP BY mode',
+    [r.since.toISOString().slice(0, 10), EMPTY_RESULT_MODE, RERANK_GATE_TELEMETRY_MODE, SEARCH_OUTCOME_TELEMETRY_MODE]);
   const recalls = rows.filter(x => x.mode === RECALL_TELEMETRY_MODE).reduce((a, x) => a + n(x.n), 0);
   const searches = rows.filter(x => x.mode !== RECALL_TELEMETRY_MODE).reduce((a, x) => a + n(x.n), 0);
   return measured({ total: searches + recalls, searches, recalls }, { window_days: VALUE_WINDOW_DAYS, note: BEST_EFFORT_NOTE });

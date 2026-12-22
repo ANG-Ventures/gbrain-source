@@ -16,9 +16,11 @@ const load_chunks = () => import('./ops/chunks.ts') as Promise<Record<string, un
 const load_claims = () => import('./ops/claims.ts') as Promise<Record<string, unknown>>;
 const load_code_intel = () => import('./ops/code-intel.ts') as Promise<Record<string, unknown>>;
 const load_connectors = () => import('./ops/connectors.ts') as Promise<Record<string, unknown>>;
+const load_continuity = () => import('./ops/continuity.ts') as Promise<Record<string, unknown>>;
 const load_correct = () => import('./ops/correct.ts') as Promise<Record<string, unknown>>;
 const load_embedding_migration = () => import('./ops/embedding-migration.ts') as Promise<Record<string, unknown>>;
 const load_entity_identity = () => import('./ops/entity-identity.ts') as Promise<Record<string, unknown>>;
+const load_episodes = () => import('./ops/episodes.ts') as Promise<Record<string, unknown>>;
 const load_extraction = () => import('./ops/extraction.ts') as Promise<Record<string, unknown>>;
 const load_facts = () => import('./ops/facts.ts') as Promise<Record<string, unknown>>;
 const load_feedback = () => import('./ops/feedback.ts') as Promise<Record<string, unknown>>;
@@ -30,6 +32,7 @@ const load_image = () => import('./ops/image.ts') as Promise<Record<string, unkn
 const load_ingest_log = () => import('./ops/ingest-log.ts') as Promise<Record<string, unknown>>;
 const load_insights = () => import('./ops/insights.ts') as Promise<Record<string, unknown>>;
 const load_jobs = () => import('./ops/jobs.ts') as Promise<Record<string, unknown>>;
+const load_known_names = () => import('./ops/known-names.ts') as Promise<Record<string, unknown>>;
 const load_learned = () => import('./ops/learned.ts') as Promise<Record<string, unknown>>;
 const load_ledger = () => import('./ops/ledger.ts') as Promise<Record<string, unknown>>;
 const load_links = () => import('./ops/links.ts') as Promise<Record<string, unknown>>;
@@ -67,6 +70,7 @@ const load_timeline = () => import('./ops/timeline.ts') as Promise<Record<string
 const load_transcripts = () => import('./ops/transcripts.ts') as Promise<Record<string, unknown>>;
 const load_trust = () => import('./ops/trust.ts') as Promise<Record<string, unknown>>;
 const load_usage = () => import('./ops/usage.ts') as Promise<Record<string, unknown>>;
+const load_views = () => import('./ops/views.ts') as Promise<Record<string, unknown>>;
 const load_wakeshift = () => import('./ops/wakeshift.ts') as Promise<Record<string, unknown>>;
 const load_whois = () => import('./ops/whois.ts') as Promise<Record<string, unknown>>;
 const load_verbs = () => import('./verbs.ts') as Promise<Record<string, unknown>>;
@@ -119,6 +123,8 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "wanted_pages": [load_links, "linksOperations"],
   "add_timeline_entry": [load_timeline, "timelineOperations"],
   "get_timeline": [load_timeline, "timelineOperations"],
+  "find_conflicts": [load_views, "viewsOperations"],
+  "entity_timeline": [load_views, "viewsOperations"],
   "get_stats": [load_admin, "adminOperations"],
   "get_health": [load_admin, "adminOperations"],
   "run_doctor": [load_admin, "adminOperations"],
@@ -153,6 +159,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "resolve_slugs": [load_chunks, "chunksOperations"],
   "get_chunks": [load_chunks, "chunksOperations"],
   "whois": [load_whois, "whoisOperations"],
+  "known_names": [load_known_names, "knownNamesOperations"],
   "log_ingest": [load_ingest_log, "ingestLogOperations"],
   "get_ingest_log": [load_ingest_log, "ingestLogOperations"],
   "get_usage": [load_usage, "usageOperations"],
@@ -169,11 +176,15 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "reveal_secret": [load_secrets, "secretsOperations"],
   "check_claims": [load_claims, "claimsOperations"],
   "correct": [load_correct, "correctOperations"],
+  "correct_explain": [load_correct, "correctOperations"],
   "policy_check": [load_policy, "policyOperations"],
   "agent_policy": [load_policy, "policyOperations"],
+  "policy_snapshot": [load_policy, "policyOperations"],
   "capabilities": [load_policy, "policyOperations"],
   "log_action": [load_ledger, "ledgerOperations"],
   "ledger": [load_ledger, "ledgerOperations"],
+  "get_action": [load_ledger, "ledgerOperations"],
+  "ledger_entries": [load_ledger, "ledgerOperations"],
   "policy_reserve": [load_ledger, "ledgerOperations"],
   "submit_job": [load_jobs, "jobsOperations"],
   "get_job": [load_jobs, "jobsOperations"],
@@ -220,6 +231,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "get_recent_salience": [load_salience, "salienceOperations"],
   "find_anomalies": [load_salience, "salienceOperations"],
   "get_recent_transcripts": [load_transcripts, "transcriptsOperations"],
+  "episode_query": [load_episodes, "episodesOperations"],
   "connectors_status": [load_connectors, "connectorsOperations"],
   "connector_sync": [load_connectors, "connectorsOperations"],
   "chronicle_day": [load_chronicle, "chronicleOperations"],
@@ -283,6 +295,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "household_add": [load_household, "householdOperations"],
   "household_mark": [load_household, "householdOperations"],
   "household_replace": [load_household, "householdOperations"],
+  "at_risk": [load_household, "householdOperations"],
   "questions_pin": [load_questions, "questionsOperations"],
   "questions_list": [load_questions, "questionsOperations"],
   "questions_status": [load_questions, "questionsOperations"],
@@ -296,4 +309,6 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "onboarding_off": [load_onboarding, "onboardingOperations"],
   "propose_jobs": [load_propose, "proposeOperations"],
   "propose_decide": [load_propose, "proposeOperations"],
+  "task_context": [load_continuity, "continuityOperations"],
+  "action_propose": [load_continuity, "continuityOperations"],
 };

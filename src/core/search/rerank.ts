@@ -6,16 +6,14 @@ import { logRerankFailure, type RerankFailureReason } from '../rerank-audit.ts';
 import { estimateTokens } from '../chunkers/token-estimate.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { warnOncePerProcess } from '../utils.ts';
+import { formatChunkHeader } from './chunk-header.ts';
+import { formatSupersessionHeader } from './supersession-chain.ts';
+import { parseQueryCalendarDate } from './temporal-date-boost.ts';
 
 /** #4648: the two audited success-shaped pass-through causes. */
 export type RerankPassThroughReason = 'empty_result_set' | 'malformed_shape';
 
 export interface RerankerOpts {
-  /**
-   * Fork t_b0ef077a: set by rerankAndPin when `timeoutMs` was cut down to the caller's remaining budget. A
-   * timeout then fires this hook instead of the failure audit row, and the input order is returned.
-   */
-  onBudgetTimeout?: () => void;
   enabled: boolean;
   /** How many of the top results to send to the reranker (default 30). */
   topNIn: number;
@@ -149,7 +147,21 @@ export async function applyReranker(
   // small physical batch never 500s on an oversized code/hex-heavy chunk.
   // Token-aware, not just char-capped, because hex-dense pages tokenize at
   // ~1 char/token. See capRerankDoc for what this costs hosted providers.
-  const documents = head.map(r => capRerankDoc(r.chunk_text || r.title || ''));
+  const includeTemporalHeader = parseQueryCalendarDate(query) !== null;
+  const documents = head.map(r => {
+    let body = r.chunk_text || r.title || '';
+    if (includeTemporalHeader) {
+      const header = formatChunkHeader(r);
+      if (header && !body.startsWith(header) && !body.startsWith('[observed ')) {
+        body = `${header}\n${body}`;
+      }
+    }
+    const supHeader = formatSupersessionHeader(r);
+    if (supHeader && !body.startsWith(supHeader)) {
+      body = `${supHeader}\n${body}`;
+    }
+    return capRerankDoc(body);
+  });
 
   let reranked: RerankResult[];
   let rerankMeta: RerankMeta | undefined;
@@ -164,12 +176,6 @@ export async function applyReranker(
     });
   } catch (err) {
     const reason = classifyRerankFailure(err);
-    // Fork t_b0ef077a: when hybridSearch cut timeoutMs to the caller's remaining budget, a timeout means
-    // "the budget ran out", not "the reranker is unhealthy": no failure audit row, input order returned.
-    if (reason === 'timeout' && opts.onBudgetTimeout) {
-      try { opts.onBudgetTimeout(); } catch { /* caller hook must never break search */ }
-      return results;
-    }
     if (reason === 'no_key') {
       try { opts.onSkip?.(reason); } catch { /* caller hook must never break search */ }
       return results;

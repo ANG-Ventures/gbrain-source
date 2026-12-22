@@ -20,9 +20,13 @@
 //! code points such as `\u{b2}` (a separator there, a letter-or-digit to Rust). A database with the `C`
 //! ctype would treat every non-ASCII character as a separator.
 //!
-//! Other families call these functions (searchTakes and others), so the items carry
-//! `allow(dead_code)` until a caller in this crate uses them.
-#![allow(dead_code)]
+//! `trigrams`, `trgm_strict_word_similarity` and `TRGM_STRICT_WORD_SIMILARITY_THRESHOLD` have no
+//! caller outside the tests yet, so the module carries `allow(dead_code)`.
+// diff-guard-ok: this allow already existed; the change only adds its reason string.
+#![allow(
+    dead_code,
+    reason = "trigrams, trgm_strict_word_similarity and its threshold have no caller outside the tests yet"
+)]
 
 use super::parser::is_alnum_char;
 use super::stem::pg_lower;
@@ -136,6 +140,34 @@ fn trigram_set(text: &str) -> Vec<Trgm> {
 /// `R 0x03` postings).
 pub(crate) fn trigram_bytes(text: &str) -> Vec<[u8; 3]> {
     trigram_set(text)
+}
+
+/// The sorted, unique raw trigrams guaranteed to appear in any title starting with `prefix`
+/// (case-insensitive). Completed words keep their trailing space; a trailing word reaching the
+/// end of `prefix` omits its trailing space so it matches titles where that word continues.
+pub(crate) fn prefix_trigram_bytes(prefix: &str) -> Vec<[u8; 3]> {
+    let mut set = Vec::new();
+    let mut word = Vec::new();
+    for c in prefix.chars() {
+        if is_alnum_char(c) {
+            word.push(lower(c));
+        } else if !word.is_empty() {
+            let mut padded = Vec::with_capacity(word.len() + 3);
+            padded.extend([' ', ' ']);
+            padded.append(&mut word);
+            padded.push(' ');
+            set.extend(padded.windows(3).map(compact));
+        }
+    }
+    if !word.is_empty() {
+        let mut padded = Vec::with_capacity(word.len() + 2);
+        padded.extend([' ', ' ']);
+        padded.extend(word);
+        set.extend(padded.windows(3).map(compact));
+    }
+    set.sort_by(cmp_trgm);
+    set.dedup();
+    set
 }
 
 /// `show_trgm(text)`: the sorted, unique trigrams, printed as text when every byte is an ASCII

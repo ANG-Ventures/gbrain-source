@@ -458,6 +458,14 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
     run: async (engine, scope) => (await import('./checks/loop-facts.ts')).loopFactsDriftCheck(engine, scope.sourceIds),
   },
   {
+    id: 'people_promotions_pending', resolution: 'operator', registration: 'wave',
+    hostOnly: 'People candidates and promote receipts are for the brain owner on the host only.',
+    count: d => Number(d.pending ?? 0),
+    impact: 'Some people promotes stopped before they finished and hold their candidate until finished or released',
+    instruction: 'On the brain host, finish each with the `gbrain people promote <candidate> --expect <digest>` command doctor prints, or release it with `gbrain people undo <receipt>` (docs/guides/people-from-chats.md#unsettled-promotes).',
+    run: async (engine, scope) => (await import('./checks/people-promotions.ts')).peoplePromotionsPendingCheck(engine, scope.sourceIds),
+  },
+  {
     id: 'ontology_facts_fenced', resolution: 'repair', registration: 'wave',
     hostOnly: 'Restoring fenced ontology observations is a host-side, explicit-only repair.',
     count: d => Number(d.fenced ?? 0) + Number(d.retired ?? 0),
@@ -511,8 +519,11 @@ export function findingSource(finding: Pick<WaveFinding, 'check'>): string | und
 }
 
 /** The repair kind that clears a wave finding, when its resolution is `repair`. */
-export function waveRepairKind(spec: WaveCheckSpec) {
-  return spec.resolution === 'repair' ? repairForCheck(spec.id)?.kind : undefined;
+export function waveRepairKind(spec: WaveCheckSpec, check?: Pick<WaveFinding['check'], 'details'>) {
+  if (spec.resolution !== 'repair') return undefined;
+  const held = Number(check?.details?.held);
+  if (spec.id === 'git_held_files' && Number.isFinite(held) && held > 0 && check?.details?.fences === held) return 'fences' as const;
+  return repairForCheck(spec.id)?.kind;
 }
 
 export const REMOTE_HOST_ACTION = 'host operator action required: on the brain host run `gbrain doctor --remediation-plan`';

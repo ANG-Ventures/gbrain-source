@@ -3,7 +3,7 @@
  * primitives every Google sweep (contacts, calendar, Gmail) shares. Peeled
  * from google-source.ts so the sweeps can live in their own modules.
  */
-import { closeSync, existsSync, fchmodSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import type { BrainEngine } from '../engine.ts';
@@ -12,7 +12,7 @@ import type { CredentialEntry } from '../creds/vault.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
-import { mkdirPrivate } from '../atomic-write.ts';
+import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, replaceOrInsertFactsFence } from '../facts-fence.ts';
 import { carryStoredFences, hasFence } from '../connectors/fence-carry.ts';
@@ -24,14 +24,85 @@ import { withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
-import type { GoogleSourceConfig, GoogleSourceState } from './types.ts';
+import type { ParseOpts } from '../markdown.ts';
+import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
+import type { IngestTier } from './ingest-tiers.ts';
 import type { LoopsExclusionPolicy } from './loops-exclusion.ts';
 
 /** The "my addresses" identity set: account + Gmail sendAs aliases. */
-import type { PrivateSenders } from './ingest-tiers.ts';
+import { parsePrivateSenders, type PrivateSenders } from './ingest-tiers.ts';
 import { CredentialError } from '../creds/errors.ts';
 import { jsonbSafeJson, truncateUtf8 } from '../text-safe.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
+
+export function googleStateFile(dir: string): string {
+  return join(dir, '.google-source.json');
+}
+
+export function emptyGoogleState(): GoogleSourceState {
+  return {
+    gmail_history_id: null,
+    gmail_backfill_floor_ms: null,
+    gmail_backfill_done: false,
+    gmail_newest_ms: null,
+    calendar_sync_token: null,
+    calendar_id: null,
+    calendar_horizon_ms: null,
+    contacts_sync_token: null,
+    last_full_at: null,
+  };
+}
+
+export function readGoogleState(dir: string): GoogleSourceState {
+  const file = googleStateFile(dir);
+  if (!existsSync(file)) return emptyGoogleState();
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as Partial<GoogleSourceState>;
+    return { ...emptyGoogleState(), ...parsed };
+  } catch (e) {
+    const quarantine = `${file}.corrupt`;
+    let failure: { step: 'chmod' | 'rename'; path: string; error: unknown } | null = null;
+    try {
+      chmodSync(file, 0o600);
+    } catch (error) {
+      failure = { step: 'chmod', path: file, error };
+    }
+    try {
+      renameSync(file, quarantine);
+      if (failure) failure.path = quarantine;
+    } catch (error) {
+      failure ??= { step: 'rename', path: file, error };
+    }
+    process.stderr.write(
+      `[google] state file ${file} was corrupt (${e instanceof Error ? e.message : String(e)}); ` +
+        `quarantined to .corrupt — cursors reset, the next sync re-anchors and resumes.\n`,
+    );
+    if (failure) {
+      process.stderr.write(
+        `[google] could not secure the quarantined state file ${failure.path}: ${failure.step} failed ` +
+          `(${failure.error instanceof Error ? failure.error.message : String(failure.error)}). ` +
+          `It may be readable by other local users; run chmod 600 ${failure.path} or delete it.\n`,
+      );
+    }
+    return emptyGoogleState();
+  }
+}
+
+export function writeGoogleState(dir: string, state: GoogleSourceState): void {
+  mkdirPrivate(dir);
+  atomicWriteFileSync(googleStateFile(dir), JSON.stringify(state, null, 2), { mode: 0o600 });
+}
+
+/** Reads a source's private-senders file; a missing or unreadable file throws private_senders_unreadable rather than run without it. */
+export function loadPrivateSenders(path: string): PrivateSenders {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf-8');
+  } catch (e) {
+    throw new CredentialError('private_senders_unreadable', ' (' + String((e as { code?: unknown } | null)?.code ?? 'read failed') + ')');
+  }
+  return parsePrivateSenders(text);
+}
 
 export function myAddressSet(entry: CredentialEntry): Set<string> {
   const out = new Set<string>();
@@ -123,9 +194,11 @@ export interface GoogleSyncDeps {
   privateSenders?: PrivateSenders | null;
   /** #9389: rewrite each fetched Gmail body through gmail-redact.ts before anything reads it (`google.gmail.redact_credentials`). */
   redactCredentials?: boolean;
+  /** #9011: Gmail threads whose page publication is still pending; loops/grace holds derive only after their write commits. */
+  pendingLoopDerivations?: Array<{ writeId: string; thread: GmailThreadData; slug: string; tier: IngestTier; newestMs: number; summary: GoogleSyncSummary }>;
 }
 
-export type ActivePack = { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string> }> } | undefined;
+export type ActivePack = ParseOpts['activePack'];
 
 function assertContained(dir: string, path: string): void {
   if (!isWriteTargetContained(path, dir)) {
@@ -181,15 +254,30 @@ export async function importRendered(
   summary: GoogleSyncSummary,
   countedSlugs: Set<string>,
   identity: Record<string, string | readonly string[]> = {},
+  legacyPurgeCheckMarkdown?: string,
+  out?: { pendingWriteId?: string },
 ): Promise<string | null> {
   markdown = connectorRender(markdown, { path: relPath, account: deps.cfg.account, ...identity });
   const slug = slugifyPath(relPath);
   const [labels] = await deps.engine.executeRaw<{ type: string; frontmatter: unknown }>(
     'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [deps.sourceId, slug]);
   if (labels && isPrivatePage(labels)) markdown = withPrivateVisibility(markdown);
+  if (legacyPurgeCheckMarkdown) {
+    let legacy = connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity });
+    if (labels && isPrivatePage(labels)) legacy = withPrivateVisibility(legacy);
+    const privateLegacy = withPrivateVisibility(legacy);
+    const legacyVariants = privateLegacy === legacy ? [legacy] : [legacy, privateLegacy];
+    for (const candidate of legacyVariants) {
+      if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: candidate } }, { facts: false, pages: true, activePack })) {
+        deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
+        return null;
+      }
+    }
+  }
   if (deps.managed) {
     const result = await deps.managed.importMarkdown(relPath, markdown);
     if (result.purged) return null;
+    if (result.pending && result.writeId && out) out.pendingWriteId = result.writeId;
     if (result.status === 'imported') {
       summary.pagesAffected.push(result.slug);
       summary.chunksCreated += result.chunks;
@@ -206,8 +294,8 @@ export async function importRendered(
   if (existing) assertInlineBody(existing, 'Google connector materialization');
   markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
   // #8644: content the owner purged is skipped before any file is touched, as the managed connector skips it (#6831).
-  if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true })) {
-    deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug}`);
+  if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true, activePack })) {
+    deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
     return null;
   }
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');

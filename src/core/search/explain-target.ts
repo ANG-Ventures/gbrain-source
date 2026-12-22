@@ -21,10 +21,10 @@
  * Tracking runs only when a target is set; normal searches pay nothing.
  */
 
+import type { BrainEngine } from '../engine.ts';
 import type { SearchResult, PageReadPolicy } from '../types.ts';
 import type { Action, Effect } from '../agent-output.ts';
-import { pageReadFilter } from './read-policy-sql.ts';
-import { belowSafeChunkFence, chunkGenerationFilter } from './safe-chunks.ts';
+import { belowSafeChunkFence } from './safe-chunks.ts';
 
 export interface ExplainTargetRef {
   slug: string;
@@ -148,11 +148,15 @@ export function diagnoseTrace(
   const idx = returned.findIndex(r => trace.matches(r));
   if (idx >= 0) {
     const reinjected = stages.some(o => o.stage === 'reranked' && !o.present) && trace.last('return_pool')?.present === true;
+    const promotedFrom = returned[idx]?.supersession_promoted_from;
+    const promotedSuffix = promotedFrom
+      ? ` It was promoted via the supersession chain from superseded ancestor ${promotedFrom}.`
+      : '';
     return reinjected
       ? { target, state: 'reinjected', code: 'target_reinjected', rank: idx + 1, arms, stages,
-          why: 'The page was cut earlier and put back on page 1 by the relational evidence slot or an identity tier (exact slug/title, declared alias).' }
+          why: `The page was cut earlier and put back on page 1 by the relational evidence slot or an identity tier (exact slug/title, declared alias).${promotedSuffix}` }
       : { target, state: 'retrieved', code: 'target_returned', rank: idx + 1, arms, stages,
-          why: `The page is result #${idx + 1}; score_details on that row shows how its score was formed.${returned[idx].keyword_fill === true ? ' It matched only some of the query\'s words, so it was added after the other results (keyword_fill: the keyless any-word fill).' : returned[idx].keyword_relaxed === true ? ' It matched only some of the query\'s words (keyword_relaxed: the any-word fallback).' : ''}` };
+          why: `The page is result #${idx + 1}; score_details on that row shows how its score was formed.${promotedSuffix}${returned[idx].keyword_fill === true ? ' It matched only some of the query\'s words, so it was added after the other results (keyword_fill: the keyless any-word fill).' : returned[idx].keyword_relaxed === true ? ' It matched only some of the query\'s words (keyword_relaxed: the any-word fallback).' : ''}` };
   }
   const into = returned.findIndex(r => r.collapsed?.some(c => c.slug === trace.target.slug && (trace.target.sourceId === undefined || (c.source_id ?? 'default') === trace.target.sourceId)));
   if (into >= 0) {
@@ -165,7 +169,7 @@ export function diagnoseTrace(
     return { target, state: 'not_recorded', code: 'target_not_recorded', arms, stages,
       why: 'This search path did not record stage observations for the target.' };
   }
-  if (arms.length === 0) {
+  if (arms.length === 0 && !trace.last('supersession_promote')?.present) {
     return { target, state: 'not_retrieved', code: 'target_not_retrieved', arms, stages,
       why: `No retrieval arm (semantic, keyword, title, relational) returned the page for this query.${degradedClause(degraded)}`,
       fix: retryAction('query', { ...retry.arguments, expand: true }, 'Expansion (one LLM call) recovers pages phrased differently from the question; or read the page directly with get_page.', ['paid', 'egress']) };
@@ -177,7 +181,7 @@ export function diagnoseTrace(
     const loss = LOSS_STAGES[0];
     return { target, state: 'dropped', code: loss.code, why: loss.why, arms, stages, lost_at: 'fused', last_seen: keywordRaw, last_rank: keywordRaw.rank, fix: getPage };
   }
-  let lastSeen: TargetObservation | undefined = trace.arms().filter(o => o.present).pop();
+  let lastSeen: TargetObservation | undefined = trace.arms().filter(o => o.present).pop() ?? (trace.last('supersession_promote')?.present ? trace.last('supersession_promote') : undefined);
   for (const loss of LOSS_STAGES) {
     const o = trace.last(loss.stage);
     if (!o) continue;
@@ -206,20 +210,9 @@ export interface TargetProbeRow {
   chunker_version: number | null;
 }
 
-type ReadQuery = <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<T[]>;
-
-/** Every readable live copy of `slug` under the caller's policy (one query). */
-export async function probeTarget(query: ReadQuery, slug: string, policy: PageReadPolicy, chunkManifest = true): Promise<TargetProbeRow[]> {
-  const params: unknown[] = [slug];
-  const filter = pageReadFilter('p', policy, params, true);
-  const rows = await query<{ source_id: string; chunks: number; embedded: number; current: boolean; chunker_version: number | null }>(
-    `SELECT p.source_id,
-       (SELECT COUNT(*)::int FROM content_chunks cc WHERE cc.page_id = p.id AND ${chunkGenerationFilter('p', 'cc', chunkManifest)}) AS chunks,
-       (SELECT COUNT(*)::int FROM content_chunks cc WHERE cc.page_id = p.id AND cc.embedding IS NOT NULL AND ${chunkGenerationFilter('p', 'cc', chunkManifest)}) AS embedded,
-       ((p.text_projection_revision = p.knowledge_revision) IS TRUE) AS current,
-       p.chunker_version
-     FROM pages p WHERE p.slug = $1 AND ${filter} ORDER BY p.source_id`, params);
-  return rows.map(r => ({ source_id: r.source_id, chunks: Number(r.chunks), embedded: Number(r.embedded), current: r.current === true, chunker_version: r.chunker_version == null ? null : Number(r.chunker_version) }));
+/** Every readable live copy of `slug` under the caller's policy (one typed read). */
+export async function probeTarget(engine: Pick<BrainEngine, 'probeTargetRows'>, slug: string, policy: PageReadPolicy, chunkManifest = true): Promise<TargetProbeRow[]> {
+  return engine.probeTargetRows(slug, policy, chunkManifest);
 }
 
 /**

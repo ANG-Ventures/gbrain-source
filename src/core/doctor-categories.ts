@@ -132,9 +132,12 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   // GBRA-504: guest sources, their writers and the owner credentials that read them (doctor/checks/guest-source.ts).
   'guest_source',
   'extractor_facts_expired',
+  'legacy_facts_read_guard',
   'unwithdrawn_facts',
   'purged_page_facts',
   'loop_facts_drift',
+  // #9906: people promotes that stopped before their receipt settled (doctor/checks/people-promotions.ts).
+  'people_promotions_pending',
   'ontology_facts_fenced',
   'orphan_persistence_bindings',
   'foreign_ownership_marker',
@@ -191,6 +194,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'extract_atoms_backlog',
   // #6325: managed atom origins held after repeated extraction failures.
   'extract_atoms_held_failed',
+  // #9820: batch route batches that need a pickup or a person, and answers unapplied for 3 days.
+  'model_batches_stuck',
   'extract_health',
   // Large pages A7: page extractions that read only part of their input.
   'extraction_input_truncated',
@@ -206,6 +211,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'malformed_path_pages',
   'memory_writeback',
   'core_memory',
+  'compiled_context_withdrawal_stale',
+  'compiled_context_withdrawal_hygiene',
   'grade_confidence_drift',
   'graph_coverage',
   'graph_signals_coverage',
@@ -282,6 +289,10 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'memory_proposals_pending',
   // L1: the owner and company agent policies' state (doctor/checks/policy-valid.ts).
   'policy_valid',
+  // GST-4183 3c-B: served.json against the approvals, the policy hooks' file fallback (doctor/checks/policy-served.ts).
+  'policy_served_mismatch',
+  // GST-4183 3c-B part 2: each harness here runs the policy hook while enforced (doctor/checks/policy-hook.ts).
+  'policy_hook_missing',
   // C2: confirmed standing rules whose keyless checks fail (doctor/checks/rules-regression.ts).
   'rules_regression',
   // #7160: title-prefixed person pages that likely duplicate an unprefixed page (preview only).
@@ -369,6 +380,10 @@ export const SKILL_CHECK_NAMES: ReadonlySet<string> = new Set([
   'skill_preconditions',
   // Skill size, growth since the last diet, triggers, and drift against this gbrain (gbrain skillpack health).
   'skill_health',
+  // Skill-saved hooks: unsafe hooks that never run, and each hook's last outcome (gbrain skills hooks).
+  'skill_save_hooks',
+  // Personal skill follow state: quarantined revisions and revoked enrollments (gbrain skills follow-dir).
+  'skill_follow_health',
   // Skillpack update journals (crash-pending updates, kept backups).
   'skillpack_update_incomplete',
   'skillpack_backups',
@@ -392,7 +407,7 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'url_source_origin',
   // F4b: PGLite row-delta planner statistics / Postgres autovacuum ANALYZE lag on the hot tables.
   'planner_stats_stale',
-  // #6770: MCP request-log size and the opt-in retention prune (mcp-request-log-retention.ts).
+  // #6770: MCP request-log size and retention prune (mcp-request-log-retention.ts).
   'mcp_request_log_retention',
   'alternative_providers',
   'autopilot_fanout_concurrency',
@@ -427,6 +442,7 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'google_api_access',
   'google_oauth',
   'home_dir_in_worktree',
+  'mount_path_boundary',
   // GBRA-108: cron commands that run gbrain without GBRAIN_HOME (doctor/checks/cron-gbrain-home.ts).
   'cron_gbrain_home',
   'index_audit',
@@ -510,6 +526,7 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'content_drift_sweep',
   'connector_account_mismatch',
   // GST-3216: owner identifiers and the owner page (doctor/checks/owner-identity.ts).
+  'brain_audience',
   'owner_identity',
   // #5157: queued jobs from before the v0.50 authority cutover block every worker.
   'legacy_job_authority',
@@ -660,6 +677,7 @@ export const PAGE_CHECK_LEVELS: ReadonlyMap<string, 'warn' | 'fail'> = new Map([
   ['dream_paid_loop', 'warn'],
   ['dream_write_deferred', 'warn'],
   ['embedding_restamp_stalled', 'warn'],
+  ['extract_health', 'fail'],
 ]);
 
 export const PAGE_CHECK_NAMES: ReadonlySet<string> = new Set(PAGE_CHECK_LEVELS.keys());

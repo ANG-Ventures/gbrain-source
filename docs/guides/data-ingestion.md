@@ -5,11 +5,14 @@ One command, local or hosted, synchronous receipt:
 ```bash
 gbrain capture "the thought I want to remember"
 gbrain capture --file ./notes/today.md
+gbrain capture --file ./docs/report.docx        # auto-converts .docx/.xlsx/.pptx/.csv/.tsv/.svg offline
 echo "from a pipe" | gbrain capture --stdin
 SLUG=$(gbrain capture "..." --quiet)
 ```
 
 Page writes return durable receipts. Replacements require the revision you read or explicit `force`; keep the request UUID when retrying. Accepted work can remain queued while its owner is unavailable, and uncertain publication has an explicit recovery state. Embedding completion is separate from canonical commitment. A source without a configured repository can hold DB-only pages, which need a database backup alongside withdrawal and receipt records. See [concurrent writes](concurrent-writes.md) and the [persistence boundary](../architecture/system-of-record.md#page-write-persistence-boundary). Default slug `inbox/YYYY-MM-DD-<hash8>` so captures cluster in a predictable triage location. On thin-client installs the verb routes through MCP to the server.
+
+`gbrain capture --file` and single-file `gbrain import <file>` convert `.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, and `.svg` offline into bounded Markdown while keeping original files untouched (`gbrain import` defaults to `<stem>-<ext>`, accepts `--slug <slug>`, and refuses `slug_conflict` rather than overwriting an unrelated page; directory imports opt in with `gbrain import <dir> --convert-documents`). Conversion and image-decoding limits (`ingestion.zip_max_ratio`, `ingestion.max_image_pixels`) are in [limits per entry point](memory-boundaries.md#large-page-limits).
 
 **Say to your agent:** *"Remember this: ..."* — *"Save this thought to my brain"* — *"Capture this."* And to fill an empty brain from your existing life: *"Fill my brain"* (the cold-start skill walks your email, calendar, contacts, and archives one consented step at a time).
 
@@ -35,8 +38,13 @@ curl -X POST https://your-brain/ingest \
   -d "# a thought from a Shortcut"
 ```
 
-For mobile capture, the inbox folder source picks up anything dropped into
-`~/.gbrain/inbox/` from iOS Shortcuts / AirDrop / Drafts / Finder.
+For mobile capture, the inbox folder source watches `~/.gbrain/inbox/` for
+text files (`.md`, `.txt`, `.html`, `.json`) and convertible documents
+(`.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, `.svg`) dropped from iOS
+Shortcuts / AirDrop / Drafts / Finder. Convertible documents are staged via
+private `0600` content-addressed snapshots under `.snapshots/` and archived
+to `.archived/YYYY-MM-DD/` only after durable dispatch acknowledgment;
+unrecognized extensions are refused in place.
 
 Your Gmail, calendar, and contacts sync natively. `gbrain google setup` walks
 bring-your-own OAuth end to end (your own free Google Cloud client — you own
@@ -59,11 +67,13 @@ Setup + troubleshooting: [`docs/guides/google-connect.md`](google-connect.md).
 How the open-loop engine decides who's waiting: [`docs/guides/open-loops.md`](open-loops.md).
 
 Your other agents' histories import in one command. `gbrain transcripts ingest`
-parses agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build) and extracted
+parses agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build, Gemini CLI) and extracted
 consumer chat exports (ChatGPT / Claude.ai `conversations.json`) into readable
 conversation pages with provenance back to the exact session file. Pattern-based redaction runs over message bodies, titles, speakers, and session
 metadata before anything is written — vendor key prefixes, JWTs, cloud/API key
-shapes, `Bearer` and `Authorization: Basic` headers, database and `http(s)`
+shapes, password-manager share links whose decryption key sits in the URL
+fragment (1Password, Bitwarden Send, Proton Pass, Keeper One-Time Share and
+Yopass; host-anchored so ordinary SPA routes stay untouched), `Bearer` and `Authorization: Basic` headers, database and `http(s)`
 URLs carrying a password, private keys (also when an excerpt cut off the
 `BEGIN` or `END` line), high-entropy `KEY=`/`TOKEN=`/`password=`
 assignments (quoted values may contain punctuation), and typed passwords
@@ -78,8 +88,11 @@ gbrain transcripts ingest                    # discover importable session logs
 gbrain transcripts ingest --all              # import everything discovered
 gbrain transcripts ingest ~/Downloads/conversations.json  # consumer export (unzip first)
 gbrain transcripts ingest --max-bytes 4gb <store>          # oversized store; omit to keep per-format caps
+gbrain transcripts ingest --all --include-guardian         # also import Codex guardian_review rollouts
 gbrain transcripts status                    # found vs imported, per harness
 ```
+
+Codex `guardian_review` approval rollouts are skipped by default across discovery, `transcripts ingest`, `transcripts status`, `transcripts recover codex`, and `transcripts archive` without tripping format-drift checks or stalling `--since last` watermarks (non-guardian Codex subagents stay included); pass `--include-guardian` or run `gbrain config set transcripts.codex.include_guardian true` to opt in. Imported transcript pages also do not populate `wanted_links` (run `gbrain extract --stale` on existing brains to prune older transcript-origin wanted rows without modifying transcript pages).
 
 If you converted another platform's history to a supported format, set its
 origin separately from the parser:

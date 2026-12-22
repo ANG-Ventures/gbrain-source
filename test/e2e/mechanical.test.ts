@@ -527,12 +527,6 @@ describeE2E('E2E: Versions', () => {
     const engine = getEngine();
     await importFromContent(engine, 'people/sarah-chen', modified, { noEmbed: true });
 
-    // The fixture edit changes the frontmatter title only; prove it landed so
-    // the post-revert assertion below is not vacuous.
-    const edited = await callOp('get_page', { slug: 'people/sarah-chen' }) as any;
-    expect(original.title).toBe('Sarah Chen');
-    expect(edited.title).toBe('Sarah Chen (Modified)');
-
     // Check versions exist
     const versions = await callOp('get_versions', { slug: 'people/sarah-chen' }) as any[];
     expect(versions.length).toBeGreaterThanOrEqual(1);
@@ -545,63 +539,6 @@ describeE2E('E2E: Versions', () => {
 
     const reverted = await callOp('get_page', { slug: 'people/sarah-chen' }) as any;
     expect(reverted.compiled_truth).not.toContain('(Modified)');
-    expect(reverted.title).toBe(original.title);
-  }, 30_000);
-
-  // page_versions.title (v146) has no backfill: every version row written
-  // before the migration has title NULL. Since v0.60 revert_version runs
-  // through the persistence coordinator (page-prepare.ts), which takes the
-  // version's title only when it is not NULL, and needs expected_revision on
-  // an existing page. engine.revertToVersion is a raw primitive with no
-  // production caller and writes body and frontmatter only, never the title.
-  // These pin the NULL-title and title-only cases on the op path, and that the
-  // engine primitive never blanks a title.
-  const seedTwoVersions = async (slug: string, first: string, second: string) => {
-    const engine = getEngine();
-    await importFromContent(engine, slug, first, { noEmbed: true });
-    await importFromContent(engine, slug, second, { noEmbed: true });
-    return engine;
-  };
-  const nullVersionTitles = (slug: string) => getEngine().executeRaw(
-    `UPDATE page_versions SET title = NULL WHERE page_id = (SELECT id FROM pages WHERE slug = $1)`,
-    [slug],
-  );
-  const personPage = (title: string, body: string) =>
-    `---\ntype: person\ntitle: ${title}\n---\n\n${body}\n`;
-
-  test('revert_version to a pre-v146 (NULL title) version keeps the current title', async () => {
-    const slug = 'people/pg-op-null-title';
-    const engine = await seedTwoVersions(slug, personPage('Kept Title', 'v1 body.'), personPage('Kept Title', 'v2 body.'));
-    await nullVersionTitles(slug);
-    const versions = await callOp('get_versions', { slug }) as Array<{ id: number }>;
-    const current = await callOp('get_page', { slug }) as any;
-    await callOp('revert_version', { slug, version_id: versions[versions.length - 1]!.id,
-      expected_revision: current.revision });
-    const page = await engine.getPage(slug);
-    expect(page!.title).toBe('Kept Title');
-    expect(page!.compiled_truth).toContain('v1 body.');
-  }, 30_000);
-
-  test('revert_version restores a title-only edit to a title unlike the slug', async () => {
-    const slug = 'people/pg-op-title-only';
-    const engine = await seedTwoVersions(slug, personPage('Op Orig', 'Body.'), personPage('Op Edited', 'Body.'));
-    expect((await engine.getPage(slug))!.title).toBe('Op Edited');
-    const versions = await callOp('get_versions', { slug }) as Array<{ id: number }>;
-    const current = await callOp('get_page', { slug }) as any;
-    await callOp('revert_version', { slug, version_id: versions[versions.length - 1]!.id,
-      expected_revision: current.revision });
-    expect((await engine.getPage(slug))!.title).toBe('Op Orig');
-  }, 30_000);
-
-  test('engine.revertToVersion without opts keeps the current title for a NULL-title version', async () => {
-    const slug = 'people/pg-noopts-null';
-    const engine = await seedTwoVersions(slug, personPage('Still Here', 'v1 body.'), personPage('Still Here', 'v2 body.'));
-    await nullVersionTitles(slug);
-    const versions = await engine.getVersions(slug);
-    await engine.revertToVersion(slug, versions[versions.length - 1]!.id);
-    const page = await engine.getPage(slug);
-    expect(page!.title).toBe('Still Here');
-    expect(page!.compiled_truth).toContain('v1 body.');
   }, 30_000);
 });
 

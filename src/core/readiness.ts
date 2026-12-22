@@ -48,6 +48,8 @@ import { validateMountId } from './brain-registry.ts';
 import { agentProcessMarker } from './interaction.ts';
 import { resolveGbrainBin } from './gbrain-bin.ts';
 import { resolveWritebackConfigFromFile } from './facts/writeback-config.ts';
+import { requireLegacyPart5Sql } from './legacy-part5-surface.ts';
+import { isEngineCapabilityRefusal } from './engine-capability-refusal.ts';
 import { liveStatusMarkers, type HttpStatusMarker } from './serve-http-status-marker.ts';
 import { initialStatusState, statusFix, statusHeadline, type StatusReason } from '../mcp/status-mode.ts';
 
@@ -95,7 +97,7 @@ export const BACKUP_REASONS = [
   'verified', 'covered', 'no_remote', 'unpushed', 'dirty', 'failing', 'unverified', 'info',
   'engine_unreachable', 'probe_failed', 'probe_timeout',
 ] as const;
-export const TOOL_SURFACE_REASONS = ['surface_full', 'surface_starter', 'surface_verbs', 'remote_brain'] as const;
+export const TOOL_SURFACE_REASONS = ['surface_full', 'surface_starter', 'surface_core', 'surface_verbs', 'remote_brain'] as const;
 export const SYNC_REASONS = [
   'git_sources', 'no_repo_sources', 'remote_brain', 'engine_unreachable', 'probe_failed', 'probe_timeout',
 ] as const;
@@ -348,7 +350,8 @@ function toolSurfaceEntry(cfg: GBrainConfig): ReadinessEntry {
   const surface = cfg.mcp_surface ?? 'full';
   const why = surface === 'full' ? 'gbrain serve exposes every operation by default.'
     : surface === 'starter' ? 'gbrain serve defaults to the starter surface (the daily-driver tool set); `--surface full` exposes everything.'
-      : 'gbrain serve defaults to the seven memory verbs; `--surface full` exposes everything.';
+      : surface === 'core' ? 'gbrain serve defaults to the core surface (the essential memory tool set, under 5K tokens); `--surface full` exposes everything.'
+        : 'gbrain serve defaults to the seven memory verbs; `--surface full` exposes everything.';
   return { ...base, reason: `surface_${surface}`, why };
 }
 
@@ -414,6 +417,7 @@ const MEMORY_VERBS_INSTALL = 'docs/protocol/MEMORY_VERBS_v1.md#install-the-4-com
 
 const SURFACE_GLOSS: Record<McpSurface, string> = {
   verbs: 'the seven memory verbs',
+  core: 'the core memory tools (verbs, search, query, pages and graph)',
   starter: 'the seven memory verbs plus page, timeline-write, skill and agent tools',
   full: 'every operation',
 };
@@ -597,7 +601,8 @@ async function bounded(probe: Prober, engine: BrainEngine): Promise<ReadinessEnt
     const out = await Promise.race([probe.run(engine), timeout]);
     if (out === 'timeout') return [failedEntry(probe.capability, 'probe_timeout')];
     return Array.isArray(out) ? out : [out];
-  } catch {
+  } catch (error) {
+    if (isEngineCapabilityRefusal(error)) throw error;
     return [failedEntry(probe.capability, 'probe_failed')];
   } finally {
     clearTimeout(timer);
@@ -605,6 +610,7 @@ async function bounded(probe: Prober, engine: BrainEngine): Promise<ReadinessEnt
 }
 
 async function countWaitingJobs(engine: BrainEngine): Promise<number> {
+  requireLegacyPart5Sql(engine, 'countWaitingJobs');
   // PGLite facts-absorb jobs belong to the automatic facts drain (its own readiness entry), not a worker.
   const [row] = await engine.executeRaw<{ n: number }>(engine.kind === 'pglite'
     ? `SELECT count(*)::int AS n FROM minion_jobs WHERE status = 'waiting' AND name <> 'facts-absorb'`
@@ -724,6 +730,7 @@ const PROBERS: readonly Prober[] = [workerProbe, backupProbe, migrationsProbe, s
 
 async function runProbes(engine: BrainEngine): Promise<ReadinessEntry[]> {
   if (isEngineDegraded(engine)) return PROBERS.map(p => failedEntry(p.capability, 'engine_unreachable'));
+  requireLegacyPart5Sql(engine, 'countWaitingJobs');
   return (await Promise.all(PROBERS.map(p => bounded(p, engine)))).flat();
 }
 

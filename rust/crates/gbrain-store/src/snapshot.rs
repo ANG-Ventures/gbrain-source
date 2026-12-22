@@ -776,6 +776,12 @@ impl Store {
                 "FORMAT names a different brain than the record file",
             ));
         }
+        // `FORMAT` is read separately before the pin. A seed publishes the format-28 barrier before committing records,
+        // so the sidecar may be ahead, or the pin may see a later commit. The copy takes its number from pinned records.
+        let record = format::FormatRecord {
+            format_version: stored.format_version,
+            ..record
+        };
         let schema_version = config::read_config(pin.read(), "version")?
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);

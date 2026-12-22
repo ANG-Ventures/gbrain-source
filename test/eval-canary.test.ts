@@ -23,7 +23,6 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { execSync, spawnSync } from 'node:child_process';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { resetGateway } from '../src/core/ai/gateway.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { basisEmbedding, buildQrelsQueryEmbedFn, fnv1a } from '../src/eval/deterministic-embed.ts';
 import { parseLegacyQrels, seedCanaryCorpus } from '../scripts/run-eval-canary.ts';
@@ -104,12 +103,6 @@ describe('correctness gate through the queryEmbedFn seam', () => {
   let engine: PGLiteEngine;
 
   beforeAll(async () => {
-    // Victim-side guard: initSchema sizes the vector column from the AMBIENT
-    // process-global gateway, and this beforeAll runs before the preload's
-    // per-test restore. A preceding shard file that leaked a non-1536 embed
-    // model (models-doctor-v1-hint, #6) made every 1536-d seed insert fail
-    // with "expected 1280 dimensions, not 1536". Pin the baseline first.
-    resetGateway();
     engine = new PGLiteEngine();
     await engine.connect({});
     await engine.initSchema();
@@ -162,7 +155,7 @@ describe('run-eval-canary.ts (check mode)', () => {
     // Status scoped to the paths check mode could plausibly touch — a
     // whole-tree porcelain diff flakes when a concurrent shard sibling (or a
     // developer save) creates an unrelated file during the ~30s window.
-    const STATUS_SCOPE = 'git status --porcelain -- .gbrain-evals test/fixtures docs/eval';
+    const STATUS_SCOPE = 'git status --porcelain -- .gbrain-evals test/fixtures internal/docs/eval';
     statusBefore = execSync(STATUS_SCOPE, { cwd: ROOT, encoding: 'utf-8' });
     const child = spawnSync(
       process.execPath,

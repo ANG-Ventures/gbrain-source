@@ -47,31 +47,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Trunk Dynamic CI filter (docs/ci-event-parity.md#trunk-dynamic-ci): one output
-  # per gated job key; a gated job runs unless its output is exactly 'false', so it
-  # fails open. Learning mode records verdicts and skips nothing.
-  # Event parity (docs/ci-event-parity.md#trunk-dynamic-ci): pull_request only; the
-  # nightly and dispatch runs skip it and run every gated job as before.
-  # scripts/check-dynamic-ci.ts guards the wiring.
-  dynamic-ci:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      scale: ${{ steps.dynamic-ci.outputs.scale }}
-    steps:
-      - id: dynamic-ci
-        uses: trunk-io/dynamic-ci@09739668b8d766d05e3dbf6f3eb0159da6597aaf  # v1 (v0.1.12)
-        continue-on-error: true
-        timeout-minutes: 3
-        with:
-          token: ${{ secrets.TRUNK_API_TOKEN }}
-          job-keys: scale
-          enable-annotation: 'true'
-
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -132,7 +107,10 @@ jobs:
               ;;
             schedule)
               run=true
-              plan=$(bun scripts/scale/trend.ts --json) || plan='{}'
+              # No fallback: trend.ts already treats unreadable history as empty, so a
+              # non-zero exit is a crash and must fail this job (a swallowed crash kept
+              # every nightly on the default sizes from 2026-10-13 to 2026-12-06).
+              plan=$(bun scripts/scale/trend.ts --json)
               echo "trend: $plan"
               pages=$(printf '%s' "$plan" | jq -c '.tiers // [10000,20000]')
               ;;
@@ -146,7 +124,7 @@ jobs:
                 # The PR files API returns at most 3000 files; an unknown diff runs the tier.
                 run=true
               elif files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename'); then
-                if printf '%s\n' "$files" | grep -Eq "$paths"; then run=true; fi
+                if grep -Eq "$paths" <<< "$files"; then run=true; fi
               else
                 run=true
               fi
@@ -156,10 +134,9 @@ jobs:
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "pages=$pages" >> "$GITHUB_OUTPUT"
 
-  # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
   scale:
-    needs: [plan, dynamic-ci]
-    if: ${{ !cancelled() && needs.dynamic-ci.outputs.scale != 'false' && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' }}
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run == 'true' }}
     name: scale ${{ matrix.engine }} ${{ matrix.pages }}
     strategy:
       fail-fast: false

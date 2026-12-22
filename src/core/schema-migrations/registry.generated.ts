@@ -345,6 +345,20 @@ import { v341 } from './v341-atom-scan-input-digest.ts';
 import { v342 } from './v342-content-author-attribution.ts';
 import { v343 } from './v343-content-author-backfill.ts';
 import { v344 } from './v344-persistence-request-window-indexes.ts';
+import { v345 } from './v345-managed-read-indexes.ts';
+import { v346 } from './v346-model-batches.ts';
+import { v347 } from './v347-people-candidates.ts';
+import { v348 } from './v348-backfill-needs-rederive-source-id.ts';
+import { v349 } from './v349-index-unfinished-persistence-effects.ts';
+import { v350 } from './v350-scope-page-withdrawal-guards.ts';
+import { v351 } from './v351-conversation-publication-clock.ts';
+import { v352 } from './v352-facts-keyword-leaf.ts';
+import { v353 } from './v353-pages-source-lower-path-index.ts';
+import { v354 } from './v354-chunk-fts-projection.ts';
+import { v355 } from './v355-engineering-episodes.ts';
+import { v356 } from './v356-write-gate-receipt-acknowledgments.ts';
+import { v357 } from './v357-continuity-ledger.ts';
+import { v358 } from './v358-derived-coverage-state.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
@@ -688,4 +702,18 @@ export const MIGRATIONS: Migration[] = [
   v342,
   v343,
   v344,
+  v345,
+  v346,
+  v347,
+  v348,
+  v349,
+  v350,
+  v351,
+  v352,
+  v353,
+  v354,
+  v355,
+  v356,
+  v357,
+  v358,
 ];

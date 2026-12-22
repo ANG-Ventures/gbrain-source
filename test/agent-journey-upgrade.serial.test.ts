@@ -184,16 +184,35 @@ describe('(1) existing scripts after the upgrade', () => {
     const assets = (backup.json as { assets: Array<Record<string, unknown>> }).assets;
     expect(assets.length).toBeGreaterThan(0);
     for (const asset of assets) expect('fix_argv' in asset).toBe(true);
+    // GST-6435: genuine nonexistent slug omits dead --include-deleted retry while keeping legacy error + suggestion keys.
     const err = (await run(h, ['call', 'get_page', JSON.stringify({ slug: 'no-such-page' })])).json as Record<string, any>;
     expect(err).toMatchObject({ error: 'page_not_found', code: 'page_not_found' });
     expect(typeof err.suggestion).toBe('string');
-    expect(err.fix?.argv).toEqual(['gbrain', 'get', 'no-such-page', '--include-deleted', '--brain', 'host', '--source', 'default']);
+    expect(err.fix).toBeUndefined();
+    // Seeded soft-deleted page still emits the legacy pinned --include-deleted fix.argv.
+    const seeded = await run(h, ['call', 'put_page', JSON.stringify({ slug: 'tombstone-legacy', content: '---\ntype: note\ntitle: Tombstone Legacy\n---\n\nDeleted note.' })]);
+    expect(seeded.exitCode, seeded.stderr).toBe(0);
+    const rev = (seeded.json as Record<string, any>).revision;
+    const deleted = await run(h, ['call', 'delete_page', JSON.stringify({ slug: 'tombstone-legacy', expected_revision: rev })]);
+    expect(deleted.exitCode, deleted.stderr).toBe(0);
+    const delErr = (await run(h, ['call', 'get_page', JSON.stringify({ slug: 'tombstone-legacy' })])).json as Record<string, any>;
+    expect(delErr).toMatchObject({ error: 'page_not_found', code: 'page_not_found' });
+    expect(delErr.fix?.argv).toEqual(['gbrain', 'get', 'tombstone-legacy', '--include-deleted', '--brain', 'host', '--source', 'default']);
   }, 120_000);
 });
 
 describe('(2) scheduled jobs: cron and autopilot invocations, non-TTY', () => {
   let h: DoctorHome;
-  beforeAll(async () => { h = await upgradedBrain('upgrade-cron'); }, 180_000);
+  beforeAll(async () => {
+    h = await upgradedBrain('upgrade-cron');
+    const engine = new PGLiteEngine();
+    await engine.connect({ engine: 'pglite', database_path: join(h.home, '.gbrain', 'brain.pglite') });
+    try {
+      await engine.executeRaw('UPDATE pages SET links_extracted_at = NULL');
+    } finally {
+      await engine.disconnect();
+    }
+  }, 180_000);
 
   test('the one listed flip: doctor --remediate with runnable work now stops for consent (exit 3, nothing submitted)', async () => {
     const table = changelogSection('### Behavior changes for scripts and agents');

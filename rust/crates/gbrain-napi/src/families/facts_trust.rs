@@ -82,6 +82,19 @@ impl Brain {
         })
     }
 
+    /// `listFactQuotedPageMatches(query)`: resolves each quoted page a fact was taken from, by fact id then page id.
+    #[napi]
+    pub fn list_fact_quoted_page_matches<'env>(
+        &self,
+        env: &'env Env,
+        query: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: QuotedPagesQuery = required(query, "listFactQuotedPageMatches query")?;
+            s.list_fact_quoted_page_matches(&a)
+        })
+    }
+
     /// `listOwnerTierFacts(query)`: resolves the fact ids at or above the floor, ascending.
     #[napi]
     pub fn list_owner_tier_facts<'env>(
@@ -108,14 +121,18 @@ impl Brain {
         })
     }
 
-    /// `matchHeadStems`: resolves `{ h, i }` per head, in `heads` order.
+    /// `matchHeadStems(heads, terms, config?)`: resolves `{ h, i }` per head, in `heads` order;
+    /// `config` is the text search configuration (absent: `english`).
     #[napi]
     pub fn match_head_stems<'env>(
         &self,
         env: &'env Env,
         heads: Vec<String>,
         terms: Vec<String>,
+        config: Option<String>,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.match_head_stems(&heads, &terms))
+        self.run(env, move |s| {
+            s.match_head_stems(&heads, &terms, config.as_deref())
+        })
     }
 }

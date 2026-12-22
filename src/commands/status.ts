@@ -37,8 +37,10 @@
  */
 
 import type { BrainEngine } from '../core/engine.ts';
+import { unwrapReadOnlyEngine } from '../core/read-only-state.ts';
 import { existsSync, readFileSync } from 'node:fs';
-import { gbrainPath, loadConfig, isThinClient } from '../core/config.ts';
+import { gbrainPath, isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
 import { VERSION } from '../version.ts';
 import {
@@ -382,15 +384,30 @@ export async function buildQueueDepths(engine: BrainEngine): Promise<QueueDepthR
  * `opts` exists as a test seam (scratch pidFile) — production callers take
  * the defaults.
  */
+function isSharedDatabaseEngine(kind: BrainEngine['kind'] | undefined): boolean {
+  if (!kind) return false;
+  switch (kind) {
+    case 'pglite':
+      return false;
+    case 'postgres':
+    case 'rust':
+      return true;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
 export async function buildWorkersSnapshot(
   engine: BrainEngine,
   opts: { pidFile?: string; queue?: string } = {},
 ): Promise<RemoteWorkersSnapshot> {
   const { readSupervisorPid } = await import('../core/minions/supervisor-pid.ts');
-  const { DEFAULT_PID_FILE, supervisorLockId, SUPERVISOR_LOCK_TTL_MIN } = await import(
+  const { resolveExistingSupervisorPidFile, supervisorLockId, SUPERVISOR_LOCK_TTL_MIN } = await import(
     '../core/minions/supervisor.ts'
   );
-  const pidStatus = readSupervisorPid(opts.pidFile ?? DEFAULT_PID_FILE);
+  const pidStatus = readSupervisorPid(opts.pidFile ?? resolveExistingSupervisorPidFile());
 
   let lockLive = false;
   try {
@@ -399,6 +416,39 @@ export async function buildWorkersSnapshot(
     lockLive = snap !== null && isLockHolderLive(snap, SUPERVISOR_LOCK_TTL_MIN);
   } catch {
     /* pre-migration brains lack the locks table — pidfile signal stands */
+  }
+
+  let autopilotReady = false;
+  if (!pidStatus.running && !lockLive && (opts.queue ?? 'default') === 'default') {
+    const { readAutopilotProcessingStatus } = await import('../core/minions/processing-state.ts');
+    const { isPidAlive } = await import('../core/autopilot-lock.ts');
+    const { databaseUrlFingerprint, readAutopilotHeartbeat } = await import('../core/autopilot-heartbeat.ts');
+    const status = readAutopilotProcessingStatus();
+    if (status?.processing_ready === true && status.worker_pid !== null && isPidAlive(status.worker_pid)) {
+      const hb = readAutopilotHeartbeat();
+      const isPg = isSharedDatabaseEngine(engine.kind);
+      let matchesBrain = true;
+      if (hb && hb.pid === status.owner_pid) {
+        if (hb.engine && engine.kind && hb.engine !== engine.kind) matchesBrain = false;
+        if (matchesBrain && hb.brain_id && typeof engine.readPersistenceBrainId === 'function') {
+          let brainId: string | null = null;
+          try { brainId = await engine.readPersistenceBrainId(); } catch { /* silent-read-ok: best-effort brain id match for autopilot worker probe */ }
+          if (brainId && brainId !== hb.brain_id) matchesBrain = false;
+        }
+        if (matchesBrain && hb.db_url_sha256 && isPg) {
+          const { loadConfig } = await import('../core/config.ts');
+          const rawEngine = unwrapReadOnlyEngine(engine) as { connectedDatabaseUrl?: unknown; databaseUrl?: unknown };
+          const engineUrl = typeof rawEngine.connectedDatabaseUrl === 'string' ? rawEngine.connectedDatabaseUrl
+            : typeof rawEngine.databaseUrl === 'string' ? rawEngine.databaseUrl : null;
+          const activeUrl = engineUrl ?? process.env.DATABASE_URL ?? tryLoadConfig()?.database_url ?? null;
+          const activeFp = activeUrl ? databaseUrlFingerprint(activeUrl, process.env) : null;
+          if (!activeFp || activeFp !== hb.db_url_sha256) matchesBrain = false;
+        }
+      } else if (isPg) {
+        matchesBrain = false;
+      }
+      autopilotReady = matchesBrain;
+    }
   }
 
   let lastCompleted: string | null = null;
@@ -413,7 +463,7 @@ export async function buildWorkersSnapshot(
   }
 
   return {
-    supervisor_alive: pidStatus.running || lockLive,
+    supervisor_alive: pidStatus.running || lockLive || autopilotReady,
     detected_via: pidStatus.running ? 'pidfile' : lockLive ? 'db_lock' : null,
     live_lock_active: lockLive,
     last_completed_at: lastCompleted,
@@ -575,7 +625,7 @@ async function buildLocalReport(
 }
 
 async function buildThinClientReport(
-  cfg: ReturnType<typeof loadConfig>,
+  cfg: ReturnType<typeof tryLoadConfig>,
   opts: BuildOpts,
 ): Promise<StatusReport> {
   const want = (s: Section) => !opts.sections || opts.sections.has(s);
@@ -921,7 +971,7 @@ export async function runStatus(
     return { exitCode: 2 };
   }
 
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   const useThinClient = cfg ? isThinClient(cfg) : false;
 
   let report: StatusReport;

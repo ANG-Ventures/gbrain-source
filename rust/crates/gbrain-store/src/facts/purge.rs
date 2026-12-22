@@ -19,8 +19,9 @@
 use super::embedding::{cosine_distance, float4_out};
 use super::privacy::PrivacyPolicy;
 use super::{
-    AUDIT_ROW_SOURCES, FactRecord, ROW, bigint, count_arg, fact_by_number, fact_fingerprint,
-    hidden_by_policy, invalid, opt_time, page_rows, real, rows_under, source_rows, write_fact,
+    AUDIT_ROW_SOURCES, FactRecord, OwnerOnlyCache, ROW, bigint, count_arg, fact_by_number,
+    hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine, invalid,
+    is_readers_sourced_fact, opt_time, page_rows, real, rows_under, source_rows, write_fact,
 };
 use crate::Store;
 use crate::env::iso;
@@ -29,6 +30,7 @@ use crate::keys;
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::read_page;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::trust::withdrawals::withdrawals_of;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -74,7 +76,7 @@ pub(super) fn fence_columns(out: &mut Map<String, Value>, r: &FactRecord) {
     out.insert("visibility".into(), json!(r.visibility));
     out.insert("notability".into(), json!(r.notability));
     out.insert("context".into(), json!(r.context));
-    out.insert("valid_from".into(), json!(iso(r.valid_from_us)));
+    out.insert("valid_from".into(), json!(r.valid_from().map(iso)));
     out.insert("valid_until".into(), json!(r.valid_until_us.map(iso)));
     out.insert("source".into(), json!(r.source));
     out.insert("confidence".into(), json!(real(r.confidence)));
@@ -87,8 +89,8 @@ pub(super) fn fence_columns(out: &mut Map<String, Value>, r: &FactRecord) {
 
 /// `SELECT * FROM facts` for one row, as the single-fact decision reads it: every column, the
 /// times as ISO text, `embedding` as the vector's text, and the stamped `trust_tier` and
-/// `write_origin`, and the write receipt (`write_receipt.rs`). The store keeps no `source_window`:
-/// it is NULL, as `listFactsByEntity` answers.
+/// `write_origin`, the write receipt (`write_receipt.rs`) and `source_window`, as
+/// `listFactsByEntity` answers.
 pub(crate) fn select_star(r: &FactRecord) -> Value {
     let time = |us: Option<i64>| us.map(iso);
     let mut out = Map::new();
@@ -118,7 +120,7 @@ pub(crate) fn select_star(r: &FactRecord) -> Value {
     out.insert("value_hash".into(), json!(r.value_hash));
     out.insert("dim_status".into(), json!(r.dim_status));
     r.receipt.extend_json(&mut out);
-    out.insert("source_window".into(), Value::Null);
+    out.insert("source_window".into(), json!(r.source_window));
     out.insert("write_origin".into(), json!(r.write_origin));
     out.insert("trust_tier".into(), json!(r.tier().as_str()));
     Value::Object(out)
@@ -245,10 +247,11 @@ impl Store {
     pub fn count_fact_fingerprint_leftovers(&self, q: &FactScopeArgs) -> Result<u64> {
         q.check("countFactFingerprintLeftovers")?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let all = q.subject == "*";
         let mut n = 0;
         for row in source_rows(&*read, &q.source_id)? {
-            if fact_fingerprint(&row.fact) != q.fact_hash || outcome_marker(&row) {
+            if matcher.current(&row.fact) != q.fact_hash || outcome_marker(&row) {
                 continue;
             }
             let other_subject = !all && row.entity_slug.as_deref().is_some_and(|e| e != q.subject);
@@ -260,15 +263,22 @@ impl Store {
     }
 
     /// `listDerivedRows(frontier, limit)`: the rows one hop of the derivation walk reaches from
-    /// the frontier (`derivation_inputs` rows whose input is a frontier row). The store keeps no
-    /// `derivation_inputs`: every SQL writer of it (`recordDerivationInputs`) goes through
-    /// `executeRaw`, which this engine refuses, so no row here has a recorded derivation and the walk
-    /// answers no rows. A NUL in a table or id is refused as a text column refuses it.
+    /// the frontier (`derivation_inputs` rows whose input is a frontier row, read from the input
+    /// index `h 0x0B`), distinct, in byte order of (derived_table, derived_id), at most `limit`. A
+    /// NUL in a table or id is refused as a text column refuses it, and a negative limit as
+    /// `LIMIT` refuses it.
     pub fn list_derived_rows(&self, q: &DerivedRowsQuery) -> Result<Vec<Value>> {
         for r in &q.frontier {
             no_nul("listDerivedRows", &[("table", &r.table), ("id", &r.id)])?;
         }
-        Ok(Vec::new())
+        let limit = crate::generations::hop_limit(q.limit)?;
+        let read = self.read()?;
+        Ok(
+            crate::generations::derived_from(&*read, &q.frontier, limit)?
+                .into_iter()
+                .map(|(table, id)| json!({ "derived_table": table, "derived_id": id }))
+                .collect(),
+        )
     }
 
     /// `loadPurgeTarget(id, sourceId)`: the fact row `id` of the source unless it is an outcome
@@ -290,7 +300,7 @@ impl Store {
             "fact": row.fact,
             "entity_slug": row.entity_slug,
             "source_markdown_slug": row.source_markdown_slug,
-            "fact_hash": fact_fingerprint(&row.fact),
+            "fact_hash": WithdrawalMatcher::load(&*read)?.current(&row.fact),
             "embedding": row.embedding.as_deref().map(vector_text),
             "embedding_model": row.embedding_model,
         }))
@@ -302,10 +312,11 @@ impl Store {
     pub fn plan_fact_purge_ids(&self, q: &FactScopeArgs) -> Result<Vec<Value>> {
         q.check("planFactPurgeIds")?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let mut ids = Vec::new();
         for row in source_rows(&*read, &q.source_id)? {
             if row.visibility != q.visibility
-                || fact_fingerprint(&row.fact) != q.fact_hash
+                || matcher.current(&row.fact) != q.fact_hash
                 || outcome_marker(&row)
             {
                 continue;
@@ -332,17 +343,34 @@ impl Store {
         let limit = count_arg(OP, "limit", q.limit)?;
         let read = self.read()?;
         let now = self.env.now_micros();
-        let mut rows: Vec<FactRecord> = source_rows(&*read, &q.source_id)?
-            .into_iter()
-            .filter(|r| {
-                r.entity_slug.is_none()
-                    && r.active(now)
-                    && r.row_num.is_none()
-                    && r.source_markdown_slug.is_none()
-                    && i64::try_from(r.id).is_ok_and(|id| id > after)
-                    && since.is_none_or(|at| r.created_at_us >= at)
-            })
-            .collect();
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut rows: Vec<FactRecord> = Vec::new();
+        for r in source_rows(&*read, &q.source_id)? {
+            if r.entity_slug.is_none()
+                && r.active(now)
+                && r.row_num.is_none()
+                && r.source_markdown_slug.is_none()
+                && i64::try_from(r.id).is_ok_and(|id| id > after)
+                && since.is_none_or(|at| r.created_at_us >= at)
+                && !hidden_by_deleted_page(&*read, &r)?
+                && !hidden_by_quarantine(&*read, &r)?
+                && !super::hidden_by_rederive(&*read, &r)?
+                && !super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+                && !is_readers_sourced_fact(&*read, &r)?
+                && super::privacy::fact_origin_allowed_on_target_opt(
+                    &*read,
+                    &r,
+                    None,
+                    None,
+                    crate::owner_only::OwnerOnlyForm::Fn,
+                    false,
+                    &mut owner_only,
+                )?
+            {
+                rows.push(r);
+            }
+        }
         rows.sort_by_key(|r| r.id);
         Ok(rows
             .iter()
@@ -403,6 +431,8 @@ impl Store {
             return Ok(json!({ "anchor": described, "rows": [] }));
         };
         let mut ranked: Vec<(f64, u64)> = Vec::new();
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for row in source_rows(&*read, &q.source_id)? {
             let Some(vector) = row.embedding.as_deref() else {
                 continue;
@@ -423,7 +453,12 @@ impl Store {
                     target.len()
                 )));
             }
-            if hidden_by_policy(&*read, &row, &q.exclude_private)? {
+            if super::hidden_by_deleted_page(&*read, &row)?
+                || super::hidden_by_quarantine(&*read, &row)?
+                || super::hidden_by_rederive(&*read, &row)?
+                || super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
+                || hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
+            {
                 continue;
             }
             let distance = cosine_distance(vector, target);
@@ -466,9 +501,12 @@ impl Store {
         no_nul(OP, &[("sourceId", &q.source_id), ("fact", &q.fact)])?;
         let read = self.read()?;
         let now = self.env.now_micros();
-        let hash = fact_fingerprint(&q.fact);
+        let matcher = WithdrawalMatcher::load(&*read)?;
+        let hash = matcher.current(&q.fact);
         let page = q.page_slug.as_deref();
         let mut found: Option<FactRecord> = None;
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for row in source_rows(&*read, &q.source_id)? {
             let fits_page = match page {
                 Some("") => false,
@@ -482,7 +520,7 @@ impl Store {
                     .as_ref()
                     .is_none_or(|who| row.attributed_to.as_ref().is_none_or(|a| a == who))
                 && fits_page
-                && fact_fingerprint(&row.fact) == hash
+                && matcher.current(&row.fact) == hash
                 && found.as_ref().is_none_or(|best| {
                     if q.newest {
                         row.id > best.id
@@ -490,7 +528,11 @@ impl Store {
                         row.id < best.id
                     }
                 })
-                && !hidden_by_policy(&*read, &row, &q.remote_floor)?
+                && !hidden_by_deleted_page(&*read, &row)?
+                && !hidden_by_quarantine(&*read, &row)?
+                && !super::hidden_by_rederive(&*read, &row)?
+                && !super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
+                && !hidden_by_policy(&*read, &row, &q.remote_floor, &mut owner_only)?
             {
                 found = Some(row);
             }
@@ -511,10 +553,38 @@ impl Store {
             }
             None => rows_under(&*read, &[keys::FACT, ROW])?,
         };
-        let mut rows: Vec<FactRecord> = candidates
-            .into_iter()
-            .filter(|r| r.row_num.is_none() && r.expired_at_us.is_none() && r.dimension.is_none())
-            .collect();
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut rows: Vec<FactRecord> = Vec::new();
+        for r in candidates {
+            if r.row_num.is_none()
+                && r.expired_at_us.is_none()
+                && r.dimension.is_none()
+                && !hidden_by_deleted_page(&*read, &r)?
+                && !hidden_by_quarantine(&*read, &r)?
+                && !super::hidden_by_rederive(&*read, &r)?
+                && !super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+            {
+                let target_ok = match &r.entity_slug {
+                    Some(slug) => match read_page(&*read, &r.source_id, slug)? {
+                        Some(target) if target.deleted_at_us.is_none() => {
+                            super::privacy::fact_origin_allowed_on_target(
+                                &*read,
+                                &r,
+                                &target,
+                                false,
+                                &mut owner_only,
+                            )?
+                        }
+                        _ => true,
+                    },
+                    None => true,
+                };
+                if target_ok {
+                    rows.push(r);
+                }
+            }
+        }
         rows.sort_by(|a, b| {
             a.source_id
                 .cmp(&b.source_id)
@@ -574,10 +644,11 @@ impl Store {
     pub fn list_withdrawal_slugs(&self, q: &FactScopeArgs) -> Result<Vec<Value>> {
         q.check("listWithdrawalSlugs")?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let mut slugs = BTreeSet::new();
         for row in source_rows(&*read, &q.source_id)? {
             if row.visibility != q.visibility
-                || fact_fingerprint(&row.fact) != q.fact_hash
+                || matcher.current(&row.fact) != q.fact_hash
                 || row.expired_at_us.is_some()
             {
                 continue;
@@ -614,14 +685,15 @@ impl Store {
             ],
         )?;
         let now = self.env.now_micros();
-        let hash = fact_fingerprint(&q.fact);
         let trust = &self.write_trust()?;
         self.write(|tx| {
+            let matcher = WithdrawalMatcher::load(tx)?;
+            let hash = matcher.current(&q.fact);
             let mut expired = Vec::new();
             for old in source_rows(tx, &q.source_id)? {
                 if old.visibility != q.visibility
                     || old.expired_at_us.is_some()
-                    || fact_fingerprint(&old.fact) != hash
+                    || matcher.current(&old.fact) != hash
                     || !withdrawal_covers(tx, &old, &q.subject)?
                 {
                     continue;
@@ -639,12 +711,25 @@ impl Store {
 }
 
 /// The earliest withdrawal `gbrain_preserve_fact_withdrawal` finds for `row`, as the time it was
-/// made: a withdrawal of the same source and visibility, with the claim's fingerprint (or its v1
-/// fingerprint), and a subject that reaches the row. A row on a member page (`memory/members/..`)
-/// matches only that page's own withdrawals (GST-2346); any other row matches subject `*`, its
-/// entity, or, on an unbacked name key, any subject but an owned memory page (GBRA-574).
+/// made: a withdrawal of the same source and visibility, with one of the claim's fingerprints (its
+/// v1 fingerprint and the hashes a Postgres primary on `en_US.utf8` stored and a shadow seed copied
+/// included: [`withdrawals_of`]), and a subject that covers the row ([`earliest_covering`]).
 pub(crate) fn earliest_withdrawal(read: &dyn KvRead, row: &FactRecord) -> Result<Option<i64>> {
     let ledger = withdrawals_of(read, &row.source_id, &row.visibility, &row.fact)?;
+    earliest_covering(read, row, &ledger)
+}
+
+/// The earliest time of the `(subject, withdrawn_at)` withdrawals of `row`'s claim whose subject covers
+/// `row`, forget's one rule (`withdrawalCoversRowSql`, src/core/facts/withdrawal-schema.ts): a row on a
+/// member page (`memory/members/..`) only by that page's own withdrawals (GST-2346); any other row as
+/// [`withdrawal_covers`] says. The insert guard ([`earliest_withdrawal`]) reads it, and so does
+/// `embed_backfill.rs` `embedding_withdrawn`, the check behind doctor's stale-embedding count and the
+/// stale-fact census, batch and install.
+pub(crate) fn earliest_covering(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    ledger: &[(String, i64)],
+) -> Result<Option<i64>> {
     if ledger.is_empty() {
         return Ok(None);
     }
@@ -653,34 +738,33 @@ pub(crate) fn earliest_withdrawal(read: &dyn KvRead, row: &FactRecord) -> Result
         .as_deref()
         .filter(|s| s.starts_with(MEMBER_PAGE_PREFIX));
     let unbacked = member.is_none() && unbacked(read, row)?;
-    let mut earliest: Option<i64> = None;
-    for (subject, at) in ledger {
-        let covers = match member {
+    Ok(ledger
+        .iter()
+        .filter(|(subject, _)| match member {
             Some(slug) => subject == slug,
-            None => {
-                subject == "*"
-                    || row.entity_slug.as_deref() == Some(subject.as_str())
-                    || (unbacked && !owned_memory_subject(&subject))
-            }
-        };
-        if covers {
-            earliest = Some(earliest.map_or(at, |e| e.min(at)));
-        }
-    }
-    Ok(earliest)
+            None => reaches(row, subject, unbacked),
+        })
+        .map(|(_, at)| *at)
+        .min())
 }
 
-/// A withdrawal under `subject` reaches `row`: every subject, the row's entity, an unbacked name
-/// key (unless the subject is an owned memory page), or the owned memory page the row sits on.
+/// A withdrawal under `subject` reaches `row` (`withdrawalReachedRowSql`): every subject, the row's
+/// entity, an unbacked name key (unless the subject is an owned memory page), or the owned memory page
+/// the row sits on.
 pub(super) fn withdrawal_covers(
     read: &dyn KvRead,
     row: &FactRecord,
     subject: &str,
 ) -> Result<bool> {
-    Ok(subject == "*"
+    Ok(reaches(row, subject, false) || (!owned_memory_subject(subject) && unbacked(read, row)?))
+}
+
+/// [`withdrawal_covers`] with `unbacked`, the row's [`unbacked`] test, already read.
+fn reaches(row: &FactRecord, subject: &str, unbacked: bool) -> bool {
+    subject == "*"
         || row.entity_slug.as_deref() == Some(subject)
-        || (unbacked(read, row)? && !owned_memory_subject(subject))
-        || (row.on_owned_memory_page() && row.source_markdown_slug.as_deref() == Some(subject)))
+        || (unbacked && !owned_memory_subject(subject))
+        || (row.on_owned_memory_page() && row.source_markdown_slug.as_deref() == Some(subject))
 }
 
 #[cfg(test)]
@@ -693,36 +777,134 @@ mod tests {
         assert_eq!(vector_text(&[]), "[]");
     }
 
-    /// The store keeps no `derivation_inputs`, so the derivation walk from any stored row answers
-    /// no rows: a page and a fact derived in SQL from it would be linked only by that table.
-    #[test]
-    fn list_derived_rows_answers_no_rows_because_the_store_keeps_no_derivation_inputs() {
-        let store = crate::test_support::store();
+    fn put_note(store: &Store, source: &str, slug: &str) -> u64 {
         let input: crate::pages::PageInput = serde_json::from_value(json!({
-            "type": "note", "title": "Input", "compiled_truth": "input body", "frontmatter": {},
+            "type": "note", "title": slug, "compiled_truth": "body", "frontmatter": {},
         }))
         .unwrap();
         let options: crate::pages::PutPageOptions =
-            serde_json::from_value(json!({ "sourceId": "default" })).unwrap();
-        let page = store.put_page("notes/input", &input, &options).unwrap();
-        let page_id = page["id"].to_string();
-        let q: DerivedRowsQuery = serde_json::from_value(json!({
-            "frontier": [{ "table": "pages", "id": page_id }, { "table": "facts", "id": "1" }],
-            "limit": 1001,
+            serde_json::from_value(json!({ "sourceId": source })).unwrap();
+        store.put_page(slug, &input, &options).unwrap()["id"]
+            .as_u64()
+            .unwrap()
+    }
+
+    fn record(
+        store: &Store,
+        source: Option<&str>,
+        derived: (&str, String),
+        inputs: &[(&str, String)],
+    ) {
+        let args: crate::generations::DerivationInputsArgs = serde_json::from_value(json!({
+            "derived": { "table": derived.0, "id": derived.1 },
+            "sourceId": source,
+            "inputs": inputs.iter().map(|(t, i)| json!({ "table": t, "id": i })).collect::<Vec<_>>(),
         }))
         .unwrap();
-        assert_eq!(store.list_derived_rows(&q).unwrap(), Vec::<Value>::new());
-        let empty: DerivedRowsQuery =
-            serde_json::from_value(json!({ "frontier": [], "limit": 1 })).unwrap();
+        assert_eq!(store.record_derivation_inputs(&args).unwrap(), Value::Null);
+    }
+
+    fn hop(store: &Store, frontier: Value, limit: i64) -> Result<Vec<Value>> {
+        let q: DerivedRowsQuery =
+            serde_json::from_value(json!({ "frontier": frontier, "limit": limit })).unwrap();
+        store.list_derived_rows(&q)
+    }
+
+    /// `recordDerivationInputs` stores each edge once (ON CONFLICT DO NOTHING), and one hop of the
+    /// walk reads the rows derived from any frontier row, distinct, in byte order, at most `limit`.
+    #[test]
+    fn list_derived_rows_reads_the_recorded_derivation_inputs() {
+        let store = crate::test_support::store();
+        let input = put_note(&store, "default", "notes/input").to_string();
         assert_eq!(
-            store.list_derived_rows(&empty).unwrap(),
+            hop(&store, json!([{ "table": "pages", "id": input }]), 1001).unwrap(),
             Vec::<Value>::new()
         );
-        let nul: DerivedRowsQuery = serde_json::from_value(
-            json!({ "frontier": [{ "table": "pages", "id": "1\u{0}" }], "limit": 1 }),
-        )
-        .unwrap();
-        assert!(store.list_derived_rows(&nul).is_err());
+        record(
+            &store,
+            Some("default"),
+            ("pages", "9".into()),
+            &[("pages", input.clone()), ("facts", "1".into())],
+        );
+        record(
+            &store,
+            Some("default"),
+            ("facts", "10".into()),
+            &[("pages", input.clone())],
+        );
+        record(
+            &store,
+            None,
+            ("pages", "9".into()),
+            &[("pages", input.clone())],
+        );
+        let rows = store.derivation_rows().unwrap();
+        assert_eq!(rows.len(), 3, "a repeated edge is stored once: {rows:?}");
+        assert_eq!(
+            rows.iter().filter(|r| r[4] == Value::Null).count(),
+            0,
+            "the first write of an edge wins"
+        );
+        let both = json!([{ "table": "pages", "id": input }, { "table": "facts", "id": "1" }]);
+        assert_eq!(
+            hop(&store, both.clone(), 1001).unwrap(),
+            vec![
+                json!({ "derived_table": "facts", "derived_id": "10" }),
+                json!({ "derived_table": "pages", "derived_id": "9" }),
+            ]
+        );
+        assert_eq!(hop(&store, both.clone(), 1).unwrap().len(), 1);
+        assert_eq!(hop(&store, both.clone(), 0).unwrap(), Vec::<Value>::new());
+        assert!(hop(&store, both, -1).is_err());
+        assert_eq!(hop(&store, json!([]), 1).unwrap(), Vec::<Value>::new());
+        assert!(hop(&store, json!([{ "table": "pages", "id": "1\u{0}" }]), 1).is_err());
+        // No inputs writes nothing.
+        record(&store, Some("default"), ("pages", "11".into()), &[]);
+        assert_eq!(store.derivation_rows().unwrap().len(), 3);
+    }
+
+    /// A source delete removes that source's edges and their index rows; an edge with another
+    /// source or none stays (`derivation_inputs.source_id -> sources ON DELETE CASCADE`).
+    #[test]
+    fn a_source_delete_removes_its_derivation_inputs() {
+        let store = crate::test_support::store();
+        let source: crate::sources::SourceInput =
+            serde_json::from_value(json!({ "id": "side", "config": {} })).unwrap();
+        store.upsert_source(&source).unwrap();
+        record(
+            &store,
+            Some("side"),
+            ("pages", "2".into()),
+            &[("pages", "1".into())],
+        );
+        record(
+            &store,
+            Some("default"),
+            ("pages", "3".into()),
+            &[("pages", "1".into())],
+        );
+        record(
+            &store,
+            None,
+            ("pages", "4".into()),
+            &[("pages", "1".into())],
+        );
+        store
+            .write(|tx| crate::cascade::remove_source_rows(tx, "side"))
+            .unwrap();
+        let rows = store.derivation_rows().unwrap();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.iter().all(|r| r[4] != json!("side")));
+        let ids: Vec<Value> = hop(&store, json!([{ "table": "pages", "id": "1" }]), 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| r["derived_id"].clone())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![json!("3"), json!("4")],
+            "the index row of a removed edge goes too"
+        );
     }
 
     #[test]

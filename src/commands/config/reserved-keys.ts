@@ -1,20 +1,32 @@
 /**
- * Reserved config keys (agent policy, L1): `policy.approved.*` (the owner's policy approvals) and
- * `brain_first.*` (what the brain-first block tells agents). `config set|unset` never writes an
- * approval: only `gbrain policy` does, after the owner confirms. A brain_first setting changes
- * only after the owner confirms it at their own terminal, in a process with no agent marker.
- * Handled before any engine is opened.
+ * Reserved config keys (agent policy, L1): `policy.approved.*` (the owner's policy approvals), `policy.enforcement` and
+ * `policy.approval.*` (the enforcement mode and one-time action approvals, written only by gbrain policy), plus
+ * `facts.scoped_withdrawn_ids` (engine-maintained index of withdrawn scoped corrections). `config set|unset` never
+ * writes reserved keys. While `policy.enforcement` is `enforced`, changing `memory_moment.correction_mode` requires
+ * an interactive owner terminal (general local-CLI tenancy/memory owner-proof hardening is tracked separately).
  */
-import { createHash } from 'node:crypto';
+import type { BrainEngine } from '../../core/engine.ts';
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { writeCliError } from '../../cli/cli-error.ts';
+import { CORRECTION_MODE_CONFIG_KEY, CORRECTION_MODES } from '../../core/memory-moment/correction-mode.ts';
 import { opError, OperationError } from '../../core/ops/contract.ts';
-import { assertConfigKeyWritable, BRAIN_FIRST_CONFIG_PREFIX, confirmOnTerminal, POLICY_APPROVAL_PREFIX, withOwnerProof } from '../../core/policy/authority.ts';
-import { BRAIN_FIRST_POLICY_LINE_KEY, readPolicyLineSetting } from '../../core/setup/policy-line.ts';
+import {
+  ACTION_APPROVAL_PREFIX,
+  assertConfigKeyWritable,
+  POLICY_APPROVAL_PREFIX,
+  POLICY_ENFORCEMENT_KEY,
+  terminalAuthorityProblem,
+  type TerminalProbe,
+} from '../../core/policy/authority.ts';
+import { readEnforcement } from '../../core/policy/enforcement.ts';
 
-const RESERVED_PREFIXES = [POLICY_APPROVAL_PREFIX, BRAIN_FIRST_CONFIG_PREFIX];
+export const SCOPED_WITHDRAWN_IDS_RESERVED_KEY = 'facts.scoped_withdrawn_ids';
+const RESERVED_PREFIXES = [POLICY_APPROVAL_PREFIX, POLICY_ENFORCEMENT_KEY, ACTION_APPROVAL_PREFIX];
+const ENFORCED_OWNER_TERMINAL_KEYS = [
+  CORRECTION_MODE_CONFIG_KEY,
+] as const;
 
-/** A `--pattern` prefix covers a reserved key when either one is a prefix of the other. */
+/** A `--pattern` prefix covers a reserved policy prefix when either one is a prefix of the other. */
 function patternCoversReserved(prefix: string): boolean {
   return RESERVED_PREFIXES.some(r => r.startsWith(prefix) || prefix.startsWith(r));
 }
@@ -24,7 +36,32 @@ function fail(error: OperationError, argv: string[]): true {
   return true;
 }
 
-/** Returns true when the args named a reserved key and this handled them (written, or refused with the exit verdict set). */
+function enforcedTerminalError(args: string[], problem: { reason: 'agent_marker'; marker: string } | { reason: 'no_terminal' }): OperationError {
+  const argv = ['gbrain', 'config', ...args];
+  const command = argv.join(' ');
+  const cause = problem.reason === 'agent_marker'
+    ? `this process carries the agent marker ${problem.marker}, so it may be the agent itself`
+    : 'no interactive terminal is attached to confirm owner authority';
+  return opError(
+    'policy_confirm_required',
+    `The configuration was not changed while policy.enforcement is enforced: ${cause}.`,
+    `Ask the owner to run ${command} in their own interactive terminal, outside the agent session. Do not retry it here.`,
+    {
+      fix: {
+        argv,
+        consent: [],
+        actor: 'user',
+        requires_exclusive: false,
+        why: `Changing ${CORRECTION_MODE_CONFIG_KEY} while policy.enforcement is enforced requires the owner's own terminal (${cause}).`,
+        user_message: `Run this in your own terminal, outside the agent session: ${command}`,
+      },
+      reason: problem.reason,
+      ...(problem.reason === 'agent_marker' ? { detail: `marker: ${problem.marker}` } : {}),
+    },
+  );
+}
+
+/** Returns true when the args named a reserved key and this handled them (refused with the exit verdict set). */
 export async function runReservedConfigKey(args: string[]): Promise<boolean> {
   const action = args[0];
   if (action !== 'set' && action !== 'unset') return false;
@@ -35,34 +72,72 @@ export async function runReservedConfigKey(args: string[]): Promise<boolean> {
     return fail(opError('policy_approval_reserved', `The pattern "${prefix}" covers reserved policy keys (${RESERVED_PREFIXES.join(', ')}), so nothing was deleted.`,
       'Use a narrower pattern; policy approvals change only through gbrain policy, run by the owner.'), args);
   }
-  const key = args.filter(a => a !== '--raw')[1];
-  if (!key || !RESERVED_PREFIXES.some(r => key.startsWith(r))) return false;
+  const key = args.slice(1).find(a => !a.startsWith('-'));
+  if (!key) return false;
+  if (key === SCOPED_WITHDRAWN_IDS_RESERVED_KEY) {
+    return fail(
+      opError(
+        'policy_approval_reserved',
+        `${SCOPED_WITHDRAWN_IDS_RESERVED_KEY} is maintained internally by scoped-correction withdrawals, so nothing was changed.`,
+        'Use gbrain rules retire in your own terminal to withdraw a scoped correction; plain config writers cannot edit this key.',
+      ),
+      args,
+    );
+  }
+  if (!RESERVED_PREFIXES.some(r => key.startsWith(r))) return false;
   try {
-    if (key.startsWith(POLICY_APPROVAL_PREFIX)) assertConfigKeyWritable(key);
-    if (key !== BRAIN_FIRST_POLICY_LINE_KEY) {
-      throw opError('invalid_params', `Unknown config key ${key}.`, `The one brain_first setting is ${BRAIN_FIRST_POLICY_LINE_KEY} (on or off).`);
-    }
-    const value = action === 'unset' ? null : args.slice(2).find(a => !a.startsWith('-')) ?? null;
-    if (action === 'set' && value !== 'on' && value !== 'off') {
-      throw opError('invalid_params', `${key} takes on or off, not ${value ?? '(nothing)'}.`, `Run gbrain config set ${key} off to drop the policy line from your agents' instructions.`);
-    }
-    const before = readPolicyLineSetting().value;
-    const argv = action === 'unset' ? ['gbrain', 'config', 'unset', key] : ['gbrain', 'config', 'set', key, value!];
-    const digest = createHash('sha256').update(`${key}=${value ?? ''}`).digest('hex');
-    const proof = await confirmOnTerminal({ argv, digest, summary: [`${key}: ${before} → ${value ?? 'the default'}`,
-      'This decides whether your agents\' brain-first instructions tell them to call policy_check before outside actions. It applies at the next gbrain setup or upgrade.'] });
-    await withOwnerProof(proof, async () => {
-      const { loadConfigFileOnly, saveConfig } = await import('../../core/config.ts');
-      const cfg = (loadConfigFileOnly() ?? { engine: 'pglite' }) as Parameters<typeof saveConfig>[0];
-      const next = { ...(cfg.brain_first ?? {}) };
-      if (value === null) delete next.policy_line; else next.policy_line = value;
-      cfg.brain_first = next;
-      saveConfig(cfg);
-    });
-    console.log(`${action === 'unset' ? 'Unset' : 'Set'} ${key}${value ? ` = ${value}` : ''} (file plane: ~/.gbrain/config.json). Run gbrain setup <harness> --instructions-only, or wait for the next upgrade, to rewrite the instruction block.`);
+    assertConfigKeyWritable(key);
     return true;
   } catch (error) {
     if (!(error instanceof OperationError)) throw error;
     return fail(error, args);
   }
+}
+
+/**
+ * Validates memory_moment.correction_mode values and, while policy.enforcement is 'enforced',
+ * requires an interactive owner terminal (no agent marker) before changing memory_moment.correction_mode.
+ */
+export async function enforcePolicyProtectedConfigKeys(
+  engine: BrainEngine,
+  args: string[],
+  probe?: TerminalProbe,
+): Promise<boolean> {
+  const action = args[0];
+  if (action !== 'set' && action !== 'unset') return false;
+  const patternAt = action === 'unset' ? args.indexOf('--pattern') : -1;
+  const rest = args.slice(1);
+  const keyIdx = patternAt >= 0 ? -1 : rest.findIndex((a) => !a.startsWith('-'));
+  const key = keyIdx >= 0 ? rest[keyIdx] : undefined;
+  const value = action === 'set' && keyIdx >= 0
+    ? (rest.slice(keyIdx + 1).find((a) => !a.startsWith('-')) ?? rest[keyIdx + 1])
+    : undefined;
+
+  if (action === 'set' && key === CORRECTION_MODE_CONFIG_KEY && value !== undefined) {
+    const normalized = value.trim().toLowerCase();
+    if (!(CORRECTION_MODES as readonly string[]).includes(normalized)) {
+      return fail(
+        opError(
+          'invalid_params',
+          `Invalid ${CORRECTION_MODE_CONFIG_KEY} value "${value}".`,
+          `Use one of: ${CORRECTION_MODES.join(', ')}.`,
+        ),
+        args,
+      );
+    }
+  }
+
+  const coversProtected = patternAt >= 0
+    ? (() => {
+        const prefix = args[patternAt + 1];
+        return Boolean(prefix && ENFORCED_OWNER_TERMINAL_KEYS.some((k) => k.startsWith(prefix) || prefix.startsWith(k)));
+      })()
+    : Boolean(key && (ENFORCED_OWNER_TERMINAL_KEYS as readonly string[]).includes(key));
+
+  if (!coversProtected) return false;
+  const enforcement = await readEnforcement(engine);
+  if (enforcement.mode !== 'enforced') return false;
+  const problem = terminalAuthorityProblem(probe);
+  if (!problem) return false;
+  return fail(enforcedTerminalError(args, problem), args);
 }
