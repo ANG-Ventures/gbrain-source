@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -1144,6 +1145,17 @@ def test_watch_pages_each_failure_once(watch, capsys):
     assert rc == 1 and "rerank-tunnel NOT RUNNING" in out
 
 
+def test_watch_does_not_page_a_deferred_pg_backup(watch, capsys):
+    """t_710a0b8f: the host re-runs it; a second missed night comes back as `fail` and pages."""
+    mod, _, rd = watch
+    rd.mkdir()
+    (rd / "ARMED-AT").write_text("")
+    for job in mod.PERIOD_GRACE_S:
+        (rd / f"{job}.json").write_text(json.dumps({"result": "ok"}))
+    (rd / "pg-backup.json").write_text(json.dumps({"result": "deferred", "rc": 76, "ended": "2026-12-22T04:15:09"}))
+    assert _run_watch(mod, capsys) == (0, "")
+
+
 def test_watch_check_reports_every_finding_and_keeps_no_state(watch, capsys):
     """--check (cutover C14, Prism 5fd839303bc5): the same finding twice is rc 1 twice, and no episode file."""
     mod, st, rd = watch
@@ -1167,6 +1179,39 @@ def test_watch_state_write_does_not_follow_a_planted_symlink(watch, tmp_path):
     assert victim.read_text() == "keep\n"
     assert json.loads(state.read_text())["open"] == ["k"] and not state.is_symlink()
     assert sorted(p.name for p in rd.iterdir()) == sorted([mod.STATE_FILE, mod.STATE_FILE + ".tmp"])
+
+
+# ---- t_710a0b8f: a dark NAS defers one night (rc 76, result=deferred); everything else still fails -----------------
+@pytest.mark.parametrize("nas_up,age_h,result", [
+    (False, 24, "deferred"),     # 12-22 04:15: the planned NAS window
+    (False, 45, "fail"),         # the night before was missed too
+    (False, None, "fail"),       # never a good dump
+    (True, 24, "fail"),          # the NAS answers, the repo does not
+])
+def test_pg_backup_defers_one_night_while_the_nas_is_dark(tmp_path, nas_up, age_h, result):
+    """The real job under the real gbrainjob, with a restic that cannot open the repo."""
+    b, stamps, st = _fake_bin(tmp_path / "bin", {}), tmp_path / "stamps", tmp_path / "state"
+    stamps.mkdir()
+    (b / "restic").write_text("#!/bin/sh\nexit 1\n")
+    (b / "restic").chmod(0o755)
+    (tmp_path / "pw").write_text("pw")
+    if age_h is not None:
+        (stamps / "last-success-gbrain-pg-backup").write_text(f"{int(time.time()) - age_h * 3600} snapshot=0 processed=1\n")
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    if nas_up:
+        srv.listen(4)            # bound but not listening = connection refused
+    env = {**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "GBRAIN_STATE_DIR": str(st), "GBRAIN_RESTIC_HOST": "h",
+           "GBRAIN_RESTIC_REPO": "sftp:truenas_admin@127.0.0.1:/mnt/x", "GBRAIN_NAS_PORT": str(srv.getsockname()[1]),
+           "RESTIC_PASSWORD_FILE": str(tmp_path / "pw"), "GBRAIN_BACKUP_STAMP_DIR": str(stamps),
+           "GBRAIN_JOBS_DIR": str(STACK / "cron" / "jobs"), "GBRAIN_RECEIPTS_DIR": str(tmp_path / "receipts")}
+    r = subprocess.run([sys.executable, str(STACK / "cron" / "gbrainjob"), "run", "pg-backup"], env=env,
+                       capture_output=True, text=True, timeout=60)
+    srv.close()
+    rec = json.loads((tmp_path / "receipts" / "pg-backup.json").read_text())
+    assert (r.returncode, rec["rc"], rec["result"]) == ((76, 76, "deferred") if result == "deferred" else (1, 1, "fail")), r
+    assert ("deferred: NAS 127.0.0.1 does not answer (last dump 24 h old)" in r.stdout) == (result == "deferred"), r.stdout
+    assert ("FAILED: restic repo unreadable" in r.stdout) == (result == "fail"), r.stdout
 
 
 # ---- t_d3252f19 fix 5: pg-backup fails a dump below 80% of the last good run's processed bytes ------------------
