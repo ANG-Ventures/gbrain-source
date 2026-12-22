@@ -197,6 +197,8 @@ def resolve(schema: dict, h: dict, reader: OpReader | None, site: dict, refs: di
     off: list[str] = []
     for f in schema.get("file", []):
         label = f"secrets/{f['path']}"
+        if "hosts" in f and h.get("name") not in f["hosts"]:
+            continue
         feat = f.get("when")
         if feat and not h.get(feat):
             files[f["path"]] = b""

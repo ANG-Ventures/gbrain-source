@@ -66,7 +66,10 @@ def test_compose_secrets_equal_schema_files():
     top = compose.split("\nsecrets:\n", 1)[1].split("\nvolumes:\n", 1)[0]
     declared = set(re.findall(r"^  ([a-z0-9.-]+):$", top, re.M))
     paths = set(re.findall(r"file: \./secrets/([a-z0-9.-]+)", top))
-    assert declared == files == paths
+    # t_d1a377fd: the door key is the one file only the Studio overlay mounts, in openai-key's place
+    overlay = (STACK / "docker-compose.studio.yaml").read_text().split("\nsecrets:\n", 1)[1]
+    assert re.findall(r"file: \./secrets/([a-z0-9.-]+)", overlay) == ["openai-door-key"]
+    assert declared == paths == files - {"openai-door-key"}
 
 
 @pytest.fixture()
@@ -194,23 +197,37 @@ def test_compose_config_accepts_rendered_env(tmp_path, fake_op, capsys, host):
     assert r.returncode == 0, r.stderr[-400:]
 
 
+DOOR_URL = "http://host.docker.internal:18829/c/gbrain/v1"
+
+
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
-def test_embeddings_door_on_the_studio_overlay_only(tmp_path, fake_op, capsys):
-    # t_d1a377fd: server and cron embed through the openai-elr door. It listens on the Studio's loopback, so no other
-    # compose file may name it.
-    stack = _pre_site_stack(tmp_path, capsys, drop=())
-    h = tomllib.loads((STACK / "site" / "hosts" / "studio-proof.toml").read_text())
-    r = subprocess.run(gbrainctl.compose_argv({**h, "_file": "studio-proof"}, stack) + ["config", "--format", "json"],
-                       capture_output=True, text=True)
+@pytest.mark.parametrize("host", ["studio", "studio-proof", "nas-fleet"])
+def test_embeddings_door_url_and_key_move_together(tmp_path, fake_op, capsys, host):
+    # t_d1a377fd: a profile that loads the Studio overlay gets the door's URL and the door's key; every other one gets
+    # neither, and its render has no trace of the door key
+    stack = tmp_path / "stack"
+    shutil.copytree(STACK, stack, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    assert render(host, stack, capsys)[0] == 0
+    h = tomllib.loads((STACK / "site" / "hosts" / f"{host}.toml").read_text())
+    r = subprocess.run(gbrainctl.compose_argv({**h, "_file": host}, stack)
+                       + ["--profile", "promoted", "config", "--format", "json"], capture_output=True, text=True)
     if _no_compose(r.stderr):
         pytest.skip("docker compose plugin missing")
     assert r.returncode == 0, r.stderr[-400:]
-    services = json.loads(r.stdout)["services"]
+    cfg = json.loads(r.stdout)
+    door = "docker-compose.studio.yaml" in h["compose_files"]
+    assert door == host.startswith("studio")
     for name in ("server", "cron"):
-        assert services[name]["environment"]["OPENAI_BASE_URL"] == "http://host.docker.internal:18829/c/gbrain/v1"
-        assert "ANTHROPIC_BASE_URL" in services[name]["environment"]   # the overlay merges, it does not replace
-    named = [p.name for p in STACK.glob("docker-compose*.yaml") if "OPENAI_BASE_URL" in p.read_text()]
-    assert named == ["docker-compose.studio.yaml"]
+        env = cfg["services"][name]["environment"]
+        assert env.get("OPENAI_BASE_URL") == (DOOR_URL if door else None)
+        assert "ANTHROPIC_BASE_URL" in env   # the overlay merges, it does not replace
+        assert "openai-key" in {s["source"] for s in cfg["services"][name]["secrets"]}
+    mounted = Path(cfg["secrets"]["openai-key"]["file"])
+    assert mounted.name == ("openai-door-key" if door else "openai-key")
+    refs = tomllib.loads((STACK / "site" / "secrets.toml").read_text())["refs"]
+    ref = refs["openai-door-key" if door else "openai-key"]
+    assert mounted.read_text() == subprocess.run([str(fake_op), ref], capture_output=True, text=True).stdout
+    assert (stack / "secrets" / "openai-door-key").exists() == door
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
