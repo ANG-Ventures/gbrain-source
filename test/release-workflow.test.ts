@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import { load } from 'js-yaml';
 import { EXPECTED_BUILDER_IDS, expectedArchiveName, expectedAssetName } from '../src/core/binary-self-update.ts';
 import { RELEASE_ADDON_TARGETS, RUST_ADDON_MANIFEST_ASSET, rustAddonAssetName } from '../src/core/rust-engine/addon-manifest.ts';
+import { forkRunsOn } from './helpers/fork-runners.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const WORKFLOW = readFileSync(join(ROOT, '.github/workflows/release.yml'), 'utf8');
@@ -784,7 +785,7 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
     expect(SOAK_WF.concurrency).toEqual({ group: '${{ github.workflow }}-${{ github.ref }}', 'cancel-in-progress': true });
     expect(SOAK_WF.permissions).toEqual({ contents: 'read', actions: 'read' });
     expect(SOAK_WF.jobs.plan['runs-on']).toBe('ubuntu-latest');
-    expect(SOAK_WF.jobs.soak['runs-on']).toBe('ubicloud-standard-16-ubuntu-2404');
+    expect(SOAK_WF.jobs.soak['runs-on']).toBe(forkRunsOn('ubicloud-standard-16-ubuntu-2404'));
 
     const SCHED_WF = load(readFileSync(SOAK_SCHED_PATH, 'utf8')) as any;
     expect(SCHED_WF.name).toBe('Production soak schedule');

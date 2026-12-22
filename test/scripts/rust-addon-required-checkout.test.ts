@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { load } from 'js-yaml';
+import { forkRunsOn } from '../helpers/fork-runners.ts';
 
 // The required addon check must test the commit under review across prepare, every shard, and the required aggregator.
 // On a pull request, actions/checkout without a ref gets the synthetic merge of the pull request into master, so a green
@@ -34,14 +35,14 @@ describe('rust-addon-required tests the commit under review across prepare, shar
 
   test('workflow splits into shared prepare, K=4 shard matrix on standard-4, and required rust-addon-required aggregator on ubicloud-standard-2 for cache co-location', () => {
     for (const jobId of expectedJobs) expect(workflow.jobs[jobId], jobId).toBeDefined();
-    expect(workflow.jobs['rust-addon-prepare']!['runs-on']).toBe('ubicloud-standard-4-ubuntu-2404');
+    expect(workflow.jobs['rust-addon-prepare']!['runs-on']).toBe(forkRunsOn('ubicloud-standard-4-ubuntu-2404'));
     expect(workflow.jobs['rust-addon-prepare']!.services).toBeUndefined();
-    expect(workflow.jobs['rust-addon-shard']!['runs-on']).toBe('ubicloud-standard-4-ubuntu-2404');
+    expect(workflow.jobs['rust-addon-shard']!['runs-on']).toBe(forkRunsOn('ubicloud-standard-4-ubuntu-2404'));
     expect(workflow.jobs['rust-addon-shard']!.needs).toBe('rust-addon-prepare');
     expect(workflow.jobs['rust-addon-shard']!.strategy?.matrix?.shard).toEqual([1, 2, 3, 4]);
     expect(workflow.jobs['rust-addon-shard']!.strategy?.['fail-fast']).toBe(false);
     expect(workflow.jobs['rust-addon-required']!.name).toBe('rust-addon-required');
-    expect(workflow.jobs['rust-addon-required']!['runs-on']).toBe('ubicloud-standard-2-ubuntu-2404');
+    expect(workflow.jobs['rust-addon-required']!['runs-on']).toBe(forkRunsOn('ubicloud-standard-2-ubuntu-2404'));
     expect(workflow.jobs['rust-addon-required']!.needs).toEqual(['rust-addon-prepare', 'rust-addon-shard']);
     expect(workflow.jobs['rust-addon-required']!.if).toBe('always()');
   });

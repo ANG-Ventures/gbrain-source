@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { load as loadYaml } from 'js-yaml';
-import { FORK_GITHUB_HOSTED } from '../helpers/fork-runners.ts';
+import { FORK_GITHUB_HOSTED, forkRunsOn } from '../helpers/fork-runners.ts';
 
 // Fork (t_85e7b5f0): Ubicloud machine sizes do not exist on GitHub-hosted runners.
 const sized = FORK_GITHUB_HOSTED ? test.skip : test;
@@ -255,7 +255,7 @@ describe('CI runner routing', () => {
       const expr = rustJobs[jobName]!['runs-on']!;
       expect(expr.startsWith('${{'), jobName).toBe(true);
       for (const tc of trustedContexts) {
-        expect(ghaNullSafe(expr, { github: tc.github }), `${jobName}: ${tc.label}`).toBe(pooled);
+        expect(ghaNullSafe(expr, { github: tc.github }), `${jobName}: ${tc.label}`).toBe(forkRunsOn(pooled));
       }
       for (const tc of untrustedContexts) {
         expect(ghaNullSafe(expr, { github: tc.github }), `${jobName}: ${tc.label}`).toBe('ubuntu-latest');
@@ -268,7 +268,7 @@ describe('CI runner routing', () => {
       expect(
         ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'linux-x64-glibc' } }),
         `addon linux: ${tc.label}`,
-      ).toBe(pooled);
+      ).toBe(forkRunsOn(pooled));
       expect(
         ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'darwin-arm64' } }),
         `addon darwin: ${tc.label}`,
