@@ -63,6 +63,7 @@ import { takesOperations } from './ops/takes.ts';
 import { tagsOperations } from './ops/tags.ts';
 import { linksOperations } from './ops/links.ts';
 import { timelineOperations } from './ops/timeline.ts';
+import { viewsOperations } from './ops/views.ts';
 
 // MANAGED_LINK_SOURCES moved to ops/links.ts with the add_link op; re-exported
 // so every existing importer of operations.ts is unchanged.
@@ -86,6 +87,7 @@ import { syncStatusOperations } from './ops/sync-status.ts';
 import { rawDataOperations } from './ops/raw-data.ts';
 import { chunksOperations } from './ops/chunks.ts';
 import { whoisOperations } from './ops/whois.ts';
+import { knownNamesOperations } from './ops/known-names.ts';
 import { ingestLogOperations } from './ops/ingest-log.ts';
 import { usageOperations } from './ops/usage.ts';
 import { filesOperations } from './ops/files.ts';
@@ -107,6 +109,7 @@ import { salienceOperations } from './ops/salience.ts';
 
 import { volunteer_context, find_experts, find_contradictions, find_trajectory } from './ops/insights.ts';
 import { transcriptsOperations } from './ops/transcripts.ts';
+import { episodesOperations } from './ops/episodes.ts';
 import { connectorsOperations } from './ops/connectors.ts';
 import { sourcesOperations } from './ops/sources.ts';
 import { factsOperations } from './ops/facts.ts';
@@ -120,8 +123,7 @@ import { skilloptOperations } from './ops/skillopt.ts';
 import { loopsOperations } from './ops/loops.ts';
 import { householdOperations } from './ops/household.ts';
 import { learnedOperations } from './ops/learned.ts';
-import { onboardingOperations } from './ops/onboarding.ts';
-import { proposeOperations } from './ops/propose.ts';
+import { onboardingOperations } from './ops/onboarding.ts'; import { proposeOperations } from './ops/propose.ts'; import { continuityOperations } from './ops/continuity.ts';
 import { questionsOperations } from './ops/questions.ts';
 import { chronicleOperations } from './ops/chronicle.ts';
 import { extractionOperations } from './ops/extraction.ts';
@@ -174,6 +176,7 @@ export const operations: Operation[] = [
   ...linksOperations,
   // Timeline (add_timeline_entry, get_timeline) — ops/timeline.ts
   ...timelineOperations,
+  ...viewsOperations,
   // Admin (get_stats, get_health, run_doctor, get_versions, revert_version
   // + get_brain_identity) — ops/admin.ts; get_write_attribution — ops/attribution.ts; confirm_memory — ops/trust.ts
   ...adminOperations, ...attributionOperations, ...trustOperations,
@@ -186,7 +189,7 @@ export const operations: Operation[] = [
   // Raw data (put_raw_data, get_raw_data) — ops/raw-data.ts
   ...rawDataOperations,
   // Resolution & chunks (resolve_slugs, get_chunks) — ops/chunks.ts; whois — ops/whois.ts
-  ...chunksOperations, ...whoisOperations,
+  ...chunksOperations, ...whoisOperations, ...knownNamesOperations,
   // Ingest log (log_ingest, get_ingest_log) — ops/ingest-log.ts
   ...ingestLogOperations,
   // Usage accounting (get_usage, #4218) — ops/usage.ts
@@ -212,7 +215,7 @@ export const operations: Operation[] = [
   ...requestToolsOperations,
   // v0.29: Salience + anomalies (get_recent_salience, find_anomalies —
   // ops/salience.ts) + recent transcripts (ops/transcripts.ts)
-  ...salienceOperations, ...transcriptsOperations, ...connectorsOperations,
+  ...salienceOperations, ...transcriptsOperations, ...episodesOperations, ...connectorsOperations,
   // v0.42.x (#2390): Life Chronicle timeline reads + ontology +
   // volunteer_chronicle/backfill — ops/chronicle.ts
   ...chronicleOperations,
@@ -247,7 +250,7 @@ export const operations: Operation[] = [
   ...skilloptOperations,
   // v0.47: open-loop engine (who is waiting on you) — ops/loops.ts
   ...loopsOperations, ...householdOperations, ...questionsOperations, ...noticesOperations, ...learnedOperations, // + agent contract v1 A6 mute_notice — ops/notices.ts; nightly learning — ops/learned.ts
-  ...onboardingOperations, ...proposeOperations, // onboarding PR 2: first-session suggestion status and stop — ops/onboarding.ts; lane 5 O2 job proposals — ops/propose.ts
+  ...onboardingOperations, ...proposeOperations, ...continuityOperations, // onboarding PR 2, O2 job proposals, HARNESS-287038 continuity
 ];
 
 // Area taxonomy + output redaction: one finalize step shared with the CLI's

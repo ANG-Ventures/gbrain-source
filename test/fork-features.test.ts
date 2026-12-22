@@ -4,6 +4,7 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { rankOpenAIChatModels } from '../src/core/ai/openai-latest.ts';
 import { CANONICAL_PRICING } from '../src/core/model-pricing.ts';
 import { FORK_GITHUB_HOSTED } from './helpers/fork-runners.ts';
 
@@ -26,8 +27,14 @@ describe('fork: GitHub-hosted runners (no Ubicloud account)', () => {
 });
 
 describe('fork: model pricing', () => {
-  test('gpt-6.1-terra keeps its fork-local price row (the fleet Terra slot, t_527a3fd3)', () => {
-    expect(CANONICAL_PRICING['openai:gpt-6.1-terra']).toEqual({ input: 1.0, output: 5.0 });
+  test('gpt-6.1-terra stays priced (the fleet Terra slot, t_527a3fd3; upstream carries the row since v0.60.879.0)', () => {
+    expect(CANONICAL_PRICING['openai:gpt-6.1-terra']).toMatchObject({ input: 1.0, output: 5.0 });
+  });
+
+  // Upstream excludes gpt-6.1-terra from tier discovery (METERED_ONLY), which moves every routine tier to gpt-6.2-sol.
+  test('gpt-6.1-terra is a routine tier pick, not metered-only (t_a1eba3c0)', () => {
+    const { tiers } = rankOpenAIChatModels(['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra']);
+    expect(tiers).toMatchObject({ reasoning: 'openai:gpt-6.1-terra' });
   });
 });
 

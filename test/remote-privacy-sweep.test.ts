@@ -130,6 +130,7 @@ async function sweepCall(name: string, params: Record<string, unknown>, shape: S
     takesHoldersAllowList: ['world'],
     sourceId: 'default',
     metaHook: getBrainHotMemoryMeta,
+    includeMeta: true,
     ...(shape === 'federated'
       ? {
           auth: {
@@ -188,9 +189,14 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   get_chunks: { slug: WORLD_FENCE_SLUG },
   resolve_slugs: { partial: 'world-page' },
   whois: { query: WORLD.pageTitle },
+  known_names: {},
   policy_check: { verb: 'send' },
   log_action: { verb: 'send', summary: 'Sent the sweep note', request_id: '6007a5e0-0000-4000-8000-0000000000a1' },
   policy_reserve: { verb: 'spend', amount: 1, currency: 'USD', summary: 'Sweep hold', request_id: '6007a5e0-0000-4000-8000-0000000000a2' },
+  task_context: { task_id: '00000000-0000-0000-0000-000000000000' },
+  action_propose: { task_id: '00000000-0000-0000-0000-000000000000', op_id: 'sweep-intent-1', intent_kind: 'calendar.event.create', channel: 'calendar', audience: ['a@example.com'], payload: { title: 'sweep' } },
+  get_action: { action_id: 'actions/2026/01/01kdz00000aaaaaaaaaaaaaaaa' },
+  episode_query: { source_id: 'default', project: 'demo', view: 'timeline' },
   volunteer_context: { window: 'Recent discussion about WORLDSWEEP topics and pages.' },
   chronicle_day: { date: '2026-01-02' },
   chronicle_since: { date: '2020-01-01' },
@@ -198,6 +204,8 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   chronicle_last_seen: { entity: WORLD_PAGE_SLUG },
   find_experts: { topic: 'WORLDSWEEP' },
   find_trajectory: { entity_slug: WORLD_PAGE_SLUG },
+  find_conflicts: { slug: WORLD_PAGE_SLUG },
+  entity_timeline: { slug: WORLD_PAGE_SLUG },
   learned: { since: '2000-01-01' },
   find_contradictions: {},
   search_by_image: {},
@@ -255,6 +263,8 @@ const EXPECTED_BY_SHAPE: Record<string, Partial<Record<Shape, Outcome>>> = {
   list_jobs: { scalar: 'error', federated: 'ok' },
   // The switch needs a connection that can call remember: the read-only federated grant cannot.
   memory_conversation_mode: { scalar: 'ok', federated: 'error' },
+  // known_names_unavailable/source_bound: the scalar default read cannot reach every source that holds pages.
+  known_names: { scalar: 'error', federated: 'data' },
 };
 
 // ── Expected outcome per op ──────────────────────────────────────────────
@@ -299,6 +309,7 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   get_chunks: 'data',
   resolve_slugs: 'data',
   whois: 'data',
+  known_names: 'data',
   get_backlinks: 'data',
   traverse_graph: 'data',
   rank_entities: 'data',
@@ -315,10 +326,16 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   propose_jobs: 'error', // propose_owner_only: the sweep's remote caller is not the install's owner
   propose_decide: 'error', // propose_owner_only, as above
   agent_policy: 'ok',
+  policy_snapshot: 'ok',
   capabilities: 'ok',
   ledger: 'ok',
+  episode_query: 'error',
+  get_action: 'error', // ledger_action_not_found: the sweep's caller passes an action_id that names no action
+  ledger_entries: 'ok',
   log_action: 'ok',
   policy_reserve: 'ok',
+  task_context: 'ok',
+  action_propose: 'error', // continuity_task_not_found: sweep passes a synthetic non-existent task_id
   sources_list: 'ok',
   sources_status: 'ok',
   sources_resolve_path: 'error',
@@ -327,6 +344,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   find_contradictions: 'ok',
   find_experts: 'ok',
   find_trajectory: 'ok',
+  find_conflicts: 'ok',
+  entity_timeline: 'ok',
   learned: 'ok',
   find_anomalies: 'ok',
   get_recent_salience: 'ok',
@@ -366,12 +385,6 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   run_doctor: 'ok',
   get_brain_health: 'ok', // bands only: counts as ranges, no slugs or stored text
   get_ingest_log: 'ok',
-  code_callers: 'error',
-  code_callees: 'error',
-  code_def: 'error',
-  code_refs: 'error',
-  code_blast: 'error',
-  code_flow: 'error',
   schema_lint: 'ok',
   schema_explain_type: 'error',
   schema_review_orphans: 'ok',
@@ -462,6 +475,7 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   // GST-3825 H1: the fixture holds no household record, so household_due answers empty and household_mark finds none.
   household_due: 'ok',
   household_add: 'ok',
+  at_risk: 'ok',
   // C2: an unbound credential's rule is saved proposed (the owner approves it), so the call succeeds.
   correct: 'ok',
   household_mark: 'error',
@@ -564,6 +578,7 @@ beforeAll(async () => {
   await engine.setConfig('mcp.publish_skills', 'false');
   await engine.setConfig('mcp.publish_advisor', 'false');
   await engine.setConfig('mcp.publish_memory_settings', 'false');
+  await engine.setConfig('mcp.publish_episodes', 'false');
 
   // ── Seed the corpus (source: default) ──────────────────────────────
   const put = operationsByName['put_page'];
@@ -742,6 +757,7 @@ async function runCase(opName: string, shape: Shape) {
   const readOnlyRefusal = shape === 'federated' && COORDINATED_WRITES.has(opName);
   const expected = readOnlyRefusal ? 'error' : EXPECTED_BY_SHAPE[opName]?.[shape] ?? EXPECTED_OUTCOME[opName];
   const isError = res.isError === true;
+  if (opName === 'episode_query') expect(serialized).toContain('episodes_disabled');
   if (expected === 'data') {
     expect(isError).toBe(false);
     const hasMarker = WORLD_MARKERS.some(m => serialized.includes(m));

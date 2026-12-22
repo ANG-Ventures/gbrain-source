@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { addSizeState, type PageSizeState, type SyncSizeStates } from '../page-embedding-budget.ts';
 import type { BrainEngine, PageSnapshot } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
-import { loadConfig } from '../config.ts';
+import { loadConfig, type GBrainConfig } from '../config.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { RegistryCode } from '../error-registry.ts';
@@ -21,7 +21,7 @@ import { managedCursorKey, resolveManagedCursor } from './sync-cursor-key.ts';
 import { isImageFilePath, isMultimodalEnabled } from '../sync.ts';
 import { assertSyncPageOrigin, sameSyncOrigin, sharedOriginExit, syncOriginScope } from './sync-origin.ts';
 import { activeManagedBrainId, assertManagedSyncActive, assertSyncDispatchActive, managedSyncAuthority, validateSyncAuthority, validateManagedSyncOptions, syncProcessingOptions, SYNC_PROCESSING_KEYS, type SyncAuthority, type SyncProcessingOptions } from './sync-authority.ts';
-import { prepareManagedSyncMutation, type SyncCursorOptions, type SyncIntent } from './sync-prepare.ts';
+import { prepareManagedSyncMutation, type PassStamp, type SyncCursorOptions, type SyncIntent } from './sync-prepare.ts';
 import { streamedSyncBodyRef, type SyncBodyRef } from './sync-streamed.ts';
 import { startClaimPhase } from './claim-phase.ts';
 import { screeningRequest } from './noop-kernel.ts';
@@ -39,7 +39,6 @@ import { isTerminalWriteState, publicWriteReceipt, type WriteReceipt } from './t
 import { principalKey, type WriteRequest } from './model.ts';
 import { readJournalLimits } from './limits.ts';
 import { assertManagedSyncAllowed } from './worktree-refresh.ts';
-import type { GBrainConfig } from '../config.ts';
 import { admitGroup, dependencyKeys, freezeFollowers, groupableIntent, nextGroupSize, type BulkSettings } from './sync-group.ts';
 import { admittedBy, localResumeRequired, readAdmitted, withoutUnadmitted } from './sync-admitted.ts';
 import { cursorFenceCause, isSyncKnockOn } from './sync-knock-on.ts';
@@ -73,9 +72,10 @@ import { withSyncTail } from './sync-tail.ts';
 import { assertDrainLease, currentDrainLease, leaseHeldResult, readDrainHolder, withDrainLease } from './sync-lease.ts';
 import { LockUnavailableError, syncLockId } from '../db-lock.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
+import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { assertPassAdmission, isPassBatchKey, passBatchStep, passedOverBefore, passRequestId, readPassBatch, setPassBatch, type PassEntry } from './sync-pass-batch.ts';
-import type { PassStamp } from './sync-prepare.ts';
 import { runSyncPass } from './sync-pass-run.ts';
+import { maybeRebindLocalCheckout } from './checkout-rebind.ts';
 import { serr } from '../console-prefix.ts';
 import { noteIdentityDowngrades } from '../sync-identity-downgrades.ts';
 import { isContentRefusal } from '../import-screen.ts';
@@ -863,7 +863,7 @@ async function sameContentAtOrigin(engine: BrainEngine, cursor: Cursor, entry: C
     const budgetMs = await syncPreparationBudgetMs(engine);
     const prepared = await raceSyncBudget(prepareManagedSyncMutation(engine, screeningRequest({ source_id: cursor.sourceId, source_incarnation: cursor.incarnation, slug: snapshot.page.slug,
       page_id: snapshot.page.id, worktree_id: cursor.binding.worktree_id, authority: cursor.authority.writer, intent }), { engine: engine.kind }, startClaimPhase(Date.now(), undefined, budgetMs)), budgetMs, signal);
-    return (pageOnly ? prepared.pageUnchanged === true || prepared.noop === true : (prepared.contentUnchanged === true || prepared.noop === true) && !prepared.file) && prepared.observedRevision === snapshot.revision;
+    return (pageOnly ? (prepared.pageUnchanged ?? prepared.noop === true) : (prepared.contentUnchanged === true || prepared.noop === true) && !prepared.file) && prepared.observedRevision === snapshot.revision;
   } catch (error) {
     if (signal?.aborted) throw error;
     return false;
@@ -883,8 +883,7 @@ function cursorIntent(cursor: Cursor, key: string): Pick<SyncIntent, 'cursorKey'
 function countCommitted(counts: Cursor['counts'], pending: Pending, outcome: WriteRequest['outcome']): void {
   if (outcome?.noop !== true) {
     if (pending.intent.kind === 'managed_sync_delete') counts.deleted++;
-    else if (pending.intent.renameFrom) counts.renamed = (counts.renamed ?? 0) + 1;
-    else if (pending.pageId === null) counts.added++; else counts.modified++;
+    else { if (pending.intent.renameFrom) counts.renamed = (counts.renamed ?? 0) + 1; else if (pending.pageId === null) counts.added++; else counts.modified++; recordF6SyncCommitted(pending.slug, { pageId: pending.pageId, revision: typeof outcome?.revision === 'string' && outcome.revision ? outcome.revision : null }); }
   }
   counts.chunks += Number(outcome?.chunks ?? 0); if (outcome?.pass_stamp === 'folded') counts.folded = true;
   if ((outcome?.recovered_frontmatter || outcome?.comment_value) && pending.intent.path) counts.recovered = addRecovered(counts.recovered,
@@ -921,7 +920,7 @@ async function waiveRun(engine: BrainEngine, cursor: Cursor, head: Pending, key:
   frozenRun: Parameters<typeof freezeEntry>[4], drainStartedAt: number, limit: number, onProgress: SyncOpts['onProgress']): Promise<Cursor | 'admit' | null> {
   // The run's screens share one memo of root-level path facts (screening-paths.ts); waiveNoopRun re-validates each entry.
   // GBRA-75 wave 9: and one bounded-read session (bounded-reads.ts), so the run's screens share one transaction.
-  const run = await withScreeningPaths(() => withBoundedReadSession(engine, session => screenWaiverRun(session, cursor, head, key, config, assertActive, frozenRun, limit)));
+  const run = await withScreeningPaths(() => withBoundedReadSession(engine, session => screenWaiverRun(session, cursor, head, key, config, assertActive, frozenRun, limit), frozenRun.signal));
   if (!run) return 'admit';
   assertActive(); stampDrainStep('waiver_run', frozenRun.signal);
   const observedAt = frozenRun.observedAt ?? new Date().toISOString();
@@ -1435,6 +1434,7 @@ async function runManagedSync(engine: BrainEngine, opts: SyncOpts, slice: { maxP
     managedSyncAuthority(engine, context.sourceId, context.incarnation, opts.repoPath ?? context.root, (active as PromiseFulfilledResult<string>).value)] as const);
   for (const read of reads) if (read.status === 'rejected') throw read.reason;
   const authority = (reads[1] as PromiseFulfilledResult<SyncAuthority>).value;
+  await maybeRebindLocalCheckout(engine, { context, authority, opts, brainId: (active as PromiseFulfilledResult<string>).value });
   const company = currentCompanyBrainSync(context.sourceId);
   const processingOptions = syncProcessingOptions(opts);
   const syncOptions = syncCursorOptions(opts);

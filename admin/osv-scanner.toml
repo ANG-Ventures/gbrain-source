@@ -1,8 +1,0 @@
-# Advisories ignored for admin/bun.lock only (never the root lockfile).
-# OSV-Scanner reads this file for the lockfile beside it and stops ignoring an
-# entry after its ignoreUntil date; scripts/ci-dependency-audit.sh passes the
-# same ids to the admin bun audit and fails once a date has passed.
-# Each entry needs Garry's approval and an expiry (docs/ci-event-parity.md).
-#
-# No entries: GHSA-fc5q-39xc-vjpf (picomatch) was withdrawn by GitHub, so
-# bun audit no longer reports it (removed 2026-12-16).

@@ -48,14 +48,14 @@ the same registry.
 ## Install (the 4-command quickstart)
 
 ```bash
-gbrain init --pglite                                      # 2-second local brain
+gbrain init --pglite                                      # local brain; finishes its setup and checks memory
 gbrain setup claude-code                                  # registers serve behind gbrain's launcher; lists the verbs, the daily-driver tools stay callable
-gbrain remember "gbrain install check" --provenance install-check
-gbrain recall --query "gbrain install check"              # …now ask your agent in a NEW session
 ```
 
-The marker is a test value, never a fact about the user; ask the agent to
-`forget` it once the new session recalled it.
+Init's first-run check saves a note on a throwaway check brain, recalls it and
+deletes that brain (`Memory check: passed` in its readout), so your brain holds
+no test fact. Then ask your agent, in a NEW session, to remember something and
+recall it.
 
 > Memories agents save are readable by every agent connected to this brain;
 > pass `visibility: "private"` for local-CLI-only facts.
@@ -87,23 +87,18 @@ plus `request_tools`, which describes the rest; all of `--surface` stays callabl
 
 **Surface modes:** `--surface verbs` exposes EXACTLY the seven verbs —
 advertised list AND dispatch are filtered fail-closed (a hidden op returns
-`unknown_tool` even when called by name). `--surface starter` exposes the
-40-op daily-driver set (`STARTER_OPS` in `src/mcp/surface.ts`): the seven
-verbs plus the daily brain-tool slice, the agent lane, `whoami`, `capture`, and the
-`request_tools` discovery meta-op (re-derivable from production usage via
-`scripts/derive-starter-ops.ts`). Monotonic by construction: verbs ⊆ starter ⊆ full
-(pinned by test) — starter extends the ladder ABOVE verbs and never changes
-verb semantics. `--surface full` (the default for a bare `serve`) exposes
-every operation, verbs included. Every stdio registration gbrain writes
-(`gbrain init`'s quickstart, readiness, `gbrain bootstrap hooks`, the plugins)
-pins `full`, callable and advertised: in the held-out agent benchmark, listing
-only `starter` or `verbs` lowered task success and saved no tokens. A harness
-that caps its tool count can register `--surface starter` or `--surface verbs`.
+`unknown_tool` even when called by name). `--surface core` adds the pure-memory
+graph and write tools (25 ops). `--surface starter` exposes the 35-op
+daily-driver memory set (`STARTER_OPS` in `src/mcp/surface.ts`): `core` plus
+the daily read/graph/write-receipt slice, the agent lane, `whoami`, `capture`,
+and `request_tools`. Household, action-policy/ledger, and skill-management tools
+live in opt-in packs loaded on demand via `request_tools {"pack":"household"|"action-policy"|"skills"}`.
+Monotonic by construction: `verbs ⊂ core ⊂ starter ⊂ full` (pinned by test).
+`--surface full` (default for bare `serve`) exposes every operation.
 Persist a default for bare `serve` with `gbrain config set mcp_surface verbs`.
-On stdio, `GBRAIN_SURFACE` in the server's env overrides `--surface` (a
-`.env` file in the working directory cannot set it); a
-session widens itself with `request_tools {"surface":"full"}` (see
-`docs/operations/mcp-surface-runbook.md`).
+On stdio, `GBRAIN_SURFACE` in the server's env overrides `--surface` (a `.env`
+file in cwd cannot set it); a session loads packs or widens with `request_tools`
+(see `docs/operations/mcp-surface-runbook.md`).
 
 **Ceiling semantics (OAuth HTTP transport):** the server-resolved surface
 is a CEILING, not the final answer. Each request resolves
@@ -141,11 +136,17 @@ Retrieve saved facts and (with `query`) budget-packed page snippets.
   first: cosine to the question's embedding plus whole-word term share, plus
   0.1 when the fact carries a writer-supplied date. Facts below the admission
   rule are not returned, so an empty `facts[]` is a valid answer. `entity`,
-  `session_id`, `since` and `grep` filter before ranking. `question` does not
-  search pages; `query` does, and both may be passed. `supersessions: true`
+  `session_id`, `since` and `grep` filter before ranking. When `query` is omitted
+  and no fact-only selector (`entity`, `session_id`, `since`, `grep`,
+  `supersessions`) is passed, `question` also runs the page-search arm as literal
+  prose (no query operators) and adds `results` when pages match while keeping
+  `facts_first` budget packing; pass `query` for explicit page queries, query
+  operators, or `query_first` budget packing, and both may be passed. `supersessions: true`
   with `question` is `invalid_params` (the supersession log is not ranked); the
-  error's `fix.mcp` is the call without it. One query
-  embedding per call, no model call. Without an embedding provider, with
+  error's `fix.mcp` is the call without it. For fact ranking: one query
+  embedding per call, no model call (when the additive page-search arm also runs
+  on a provider-backed brain, it uses the brain's configured hybrid search
+  pipeline). Without an embedding provider, with
   embeddings turned off, or when the embed fails, facts rank by term share and
   `facts_degraded.reason` says why. A question over 12 content words is searched
   on its last 24 and scored on the 12 of those the fewest candidate facts hold,
@@ -273,7 +274,7 @@ error messages, suggestions, details and documentation references are retained,
 including ordinary read errors without mutation receipts.
 
 **evidence** (enum, zero-LLM heuristic): `alias_hit` \| `exact_title_match` \|
-`high_vector_match` \| `keyword_exact` \| `weak_semantic` — why each result
+`high_vector_match` \| `keyword_exact` \| `weak_semantic` \| `weak_keyword` — why each result
 matched. **create_safety** (enum): `exists` (a page for this already exists)
 \| `probable` (likely exists; check before creating) \| `unknown` (no
 signal). The derivation of both is implementation-defined and may improve;
@@ -402,6 +403,10 @@ text equal to the target is `status: duplicate` and changes nothing. On success
 `replaced_by_caller` is `true`; the replaced fact is expired with
 `superseded_by` and its `## Facts` row is struck with `superseded by #N` in
 the same publication. Every `superseded` response carries `superseded_fact_id`.
+`replaces` is left out of the starter surface's schema, but a starter client
+that passes it (per call or per `items[]` entry) is honored under the same
+target checks, so the `remember {fact, replaces}` call that `correct`'s
+rule-less refusal names works there.
 
 Remembering a claim with an entity (given or inferred) when the same claim is
 an active fact saved without an entity, in the same source and visibility,
@@ -552,7 +557,8 @@ threads: call `entity` with `name` for the full card.
 
 Every found row and each of its `siblings` carries `referenced_by_count` (the
 full card's count, every link source) and a row-level `next`, `{ tool: "entity",
-arguments: { name: <slug> } }`, the call that returns that page's full card,
+arguments: { name: <slug>, include_meta: true } }` on remote MCP (without
+`include_meta` locally), the call that returns that page's full card,
 under `entity.names_references` (default on; `false` drops both). When
 `entity.record_types` names page types (empty by default, so records are off),
 each found row and sibling also carries `records[]` (below). The found page and
@@ -617,7 +623,7 @@ record view, below):
 
 - `referenced_by_count` — distinct pages with any inbound link to the entity,
   every link source included (`backlink_count` keeps excluding mentions).
-- `referenced_by[]` — those pages grouped by pack-canonical type:
+- `referenced_by[]` (omitted by default on lean remote MCP; pass `include_meta: true`, and likewise for complete non-degraded `coverage`, `aka_sources`, `alias_guidance`, `identity_excerpt`, and edge `context`) — those pages grouped by pack-canonical type:
   `{ canonical_type, total, rows[], next? }`, groups ordered by their newest
   row. Each row: `{ slug, title, type, canonical_type, date, date_source,
   preview }`; `date` is `COALESCE(effective_date, updated_at)`, rows newest
@@ -629,7 +635,7 @@ record view, below):
   `requires_surface: "starter"`.
 - `coverage` — `{ state, pending_pages, last_pass_at, degraded? }` with
   `state` one of `complete`, `pending`, `disabled`, `type_not_linkable`,
-  `failed`. A miss carries `coverage` at the top level. Any state but
+  `failed`. A miss carries `coverage` at the top level (degraded/incomplete by default on lean remote MCP; pass `include_meta: true` for complete). Any state but
   `complete` sets `degraded: true` and adds a `[gbrain notice mention_index]`
   block. Coverage means recognized names within the caller's source.
 - `open_threads` (best-effort in v1): active commitment-kind facts + timeline
@@ -670,7 +676,7 @@ the full surface does, and every surface accepts them.
 Every card carries `card.entity.source_id`, every `names` row `source_id`,
 and each suggestion its `source_id`: `(source_id, slug)` is the entity's
 identity, and two pages sharing a slug in two sources are two entities. A
-row's `next` names `source_id` when the page is outside the home source.
+row's `next` names `source_id` when `source_id` was pinned or the page is outside the home source.
 
 #### entity open_threads loop backing (additive)
 
@@ -803,9 +809,9 @@ on. Callers that cannot rate see no new fields. Pass the id to the `rate_answer`
 operation to rate how useful the answer's evidence was; see
 [retrieval feedback](../guides/retrieval-feedback.md).
 
-### forget(id, reason?, request_id?) — write
+### forget(fact_id | id, reason?, request_id?) — write
 
-Expire a fact by its opaque string id (from `remember` or
+Expire a fact by its opaque string `fact_id` (alias `id`, from `remember` or
 `recall.facts[].fact_id` — never a page slug). Idempotent: re-forgetting an
 already-expired fact returns `expired: false` (success); unknown id ⇒
 `not_found`. Facts are expired with an audit trail, never deleted.
@@ -966,17 +972,25 @@ gbrain put notes/example --request-id 7f3c0e9a-0000-4000-8000-000000000001 --wai
 <a id="partial-page-edits-edit_page"></a>
 #### Partial page edits: edit_page (additive)
 
-`edit_page {slug, expected_revision, edits: [{old_text, new_text}], request_id?}`
+`edit_page {slug, expected_revision, edits?: [{old_text, new_text, expect_matches?}], section?: {heading, mode, content, occurrence?, create_if_missing?}, request_id?}`
 changes part of an existing page without resending it; agents should prefer it
-over `put_page` for small changes. Read `get_page` with `include_content:true`
-and pass its `revision`. Each edit replaces `old_text` (non-empty) with
-`new_text`; 1 to 50 edits apply in order, each against the text the previous
-edit produced, and all publish together or none do. Each `old_text` must match
-exactly once in the content `get_page` returned to you. Protected takes and
-facts sections never match and are preserved in place (use the `takes_*`
-operations or `remember`/`forget`); remote callers match against their
-sanitized view, so private facts and non-world takes are never matched,
-echoed or diffed. The write goes through the same receipts, revision check,
+over `put_page` for small changes. Pass either `edits` or `section` (mutually
+exclusive) with `expected_revision` from `get_page`. Each `edits[]` item
+replaces `old_text` (non-empty) with `new_text`; 1 to 50 edits apply in order,
+each against the text the previous edit produced, and all publish together or
+none do. By default each `old_text` must match exactly once; setting
+`expect_matches` (1 to 100, callable on starter via the reviewed nested-param
+allowance) replaces that exact non-overlapping count atomically and stops
+scanning at `expect_matches + 1`. Passing `section` edits one Markdown ATX
+heading section (`mode`: `replace`, `append`, or `prepend`) using the same
+heading scanner as `get_page section:` (case-insensitive, code-fence aware,
+stopping at `<!-- timeline -->`). Duplicate headings require explicit 1-based
+`occurrence`; `create_if_missing: true` appends a new `## <heading>` at the end
+of `compiled_truth` before `<!-- timeline -->`. Protected takes and facts
+sections never match in `edits`, and a `section` target containing a takes or
+facts fence refuses with `protected_fence_in_section`; remote callers match
+against their sanitized view, so private facts and non-world takes are never
+matched, echoed or diffed. The write goes through the same receipts, revision check,
 fences, write-through and grants as `put_page`, with revision-bound editing
 semantics: removing a materialized timeline bullet removes its timeline row.
 
@@ -992,6 +1006,7 @@ Refusals name the edit and never include protected text:
 | `edit_no_match` | `edit_index=<i> match_count=0` | Copy `old_text` exactly from the current content, remembering earlier edits in the call. |
 | `edit_ambiguous_match` | `edit_index=<i> match_count=<n>` | Quote more surrounding text. |
 | `edit_protected_span` | `edit_index=<i>` | The text touches a takes or facts section; use the scoped operations. |
+| `protected_fence_in_section` | `heading=<json>` | The target section contains a protected takes or facts fence; use `edits` outside the fence or `remember`/`forget`/`takes_*`. |
 | `edit_invalid` | `edit_index=<i>` when one edit is malformed | Pass 1 to 50 `{old_text, new_text}` objects with non-empty `old_text`. |
 | `revision_conflict` | `current_revision=<uuid>` | Read the page again, rebuild the edits, resend. |
 | `revision_required` | — | The page exists and the call named no `expected_revision` (`put_page`; additive since #5385, formerly reported as `revision_conflict`). Read the page, then resend with its revision, or `force: true` for an intentional overwrite. |
@@ -1017,7 +1032,7 @@ entities — entity cards + open threads + hot facts. Built for **session
 boundaries**: call it at session start and right after compaction. Never
 calls an LLM.
 
-`entities` is comma-separated, capped at 8 (the response echoes the capped list). `budget_tokens` packs
+`entities` accepts a string array or comma-separated string, capped at 8 (the response echoes the capped list). `budget_tokens` packs
 server-side (cards first, then facts; each item costs its rendered line after the
 envelope and headers are reserved, so `text` fits) and reports `budget_used`
 (tokens of `text`) + `dropped_count`. `since` filters
@@ -1317,10 +1332,12 @@ real tokens.
 
 Conformance is a LIVE test that WRITES: it seeds a marker-suffixed synthetic
 entity page (`people/conformance-<marker>`, when the target exposes
-`put_page`) and writes/expires facts through `remember`/`forget`. Point it at
-write-capable credentials and a brain you're comfortable leaving those
-synthetic artifacts in — they're marker-named for easy cleanup, not
-auto-deleted. The fixture set ships as data
+`put_page`) and writes/expires facts through `remember`/`forget`. At the end
+of the run it forgets its remaining world fact and soft-deletes the synthetic
+page using the revision tracked from its own writes (when cleanup is skipped,
+pending, or fails, it prints a `Cleanup:` note with `gbrain delete`
+guidance). Point it at write-capable credentials and a brain you're
+comfortable running live writes against. The fixture set ships as data
 (`test/fixtures/memory-verbs/cases.json`) and seeds BrainBench's
 protocol-compliance arm. gbrain's CI certifies its own stdio + HTTP
 transports; external certification is best-effort tooling until a second

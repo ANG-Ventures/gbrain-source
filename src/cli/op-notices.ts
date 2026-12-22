@@ -14,12 +14,12 @@
 import { createHash } from 'node:crypto';
 import { cliRenderContext, renderAction, renderNotice, type Action, type Notice, type RenderedNotice } from '../core/agent-output.ts';
 import { renderCliNotices } from '../core/agent-markers.ts';
-import { isInteractive } from '../core/interaction.ts';
+import { isHumanStderr } from '../core/interaction.ts';
 import { admitAcrossCliCalls, processNoticeLedger, mutedNoticeCodes } from '../core/notice-ledger.ts';
 import { takeChatFallbackHopNotices } from '../core/ai/fallback-hop-queue.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { loadConfig } from '../core/config.ts';
-import type { RetrievalCoverage } from '../core/search/retrieval-coverage.ts';
+import { isPendingProjectionCappedZero, type RetrievalCoverage } from '../core/search/retrieval-coverage.ts';
 import { degradedStampFor, degradedStampLine, type DegradedStamp } from '../core/degraded-stamp.ts';
 
 let pending: Notice[] = [];
@@ -28,10 +28,18 @@ export function captureOpNotice(n: Notice): void {
   pending.push(n);
 }
 
-/** #6696 (A4): a local write's output carries the capacity notices (60 s snapshot, hourly per scope); a failed read adds none. */
+/** #6696 (A4) / #11380: a local write's output carries capacity notices (cross-process cached, skipped when `write_capacity_low` is muted); a failed read adds none. */
 export async function captureCapacityNotices(engine: import('../core/engine.ts').BrainEngine): Promise<void> {
-  const { capacityNotices, CAPACITY_READ_WAIT_MS } = await import('../core/persistence/capacity-snapshot.ts');
-  for (const notice of await capacityNotices(engine, { throttle: true, deadlineAt: Date.now() + CAPACITY_READ_WAIT_MS }).catch(() => [])) pending.push(notice);
+  const [{ capacityNotices, CAPACITY_READ_WAIT_MS }, { fileSharedCapacityCache }] = await Promise.all([
+    import('../core/persistence/capacity-snapshot.ts'),
+    import('./capacity-shared-cache.ts'),
+  ]);
+  for (const notice of await capacityNotices(engine, {
+    throttle: true,
+    deadlineAt: Date.now() + CAPACITY_READ_WAIT_MS,
+    muted: mutedNoticeCodes(),
+    sharedCache: fileSharedCapacityCache,
+  }).catch(() => [])) pending.push(notice);
 }
 
 /**
@@ -82,7 +90,7 @@ export function withDelegatedMeta(op: string, result: unknown, meta: Record<stri
   if (rendered.length === 0) return stamped;
   const isObject = typeof stamped.result === 'object' && stamped.result !== null && !Array.isArray(stamped.result);
   if (json && isObject) return { ...stamped, result: { ...(stamped.result as Record<string, unknown>), notices: rendered } };
-  const stderr = (stamped.stderr ?? '') + (renderCliNotices(rendered, { json: false, tty: isInteractive(), stdoutIsData: true }).stderr ?? '');
+  const stderr = (stamped.stderr ?? '') + (renderCliNotices(rendered, { json: false, tty: isHumanStderr(), stdoutIsData: true }).stderr ?? '');
   return stderr ? { result: stamped.result, stderr } : { result: stamped.result };
 }
 
@@ -108,14 +116,14 @@ function applyAdmittedNotices(result: unknown, json: boolean, captured: Notice[]
   if (rendered.length === 0) return { result };
   const isObject = typeof result === 'object' && result !== null && !Array.isArray(result);
   if (json && isObject) return { result: { ...(result as Record<string, unknown>), notices: rendered } };
-  const out = renderCliNotices(rendered, { json: false, tty: isInteractive(), stdoutIsData: true });
+  const out = renderCliNotices(rendered, { json: false, tty: isHumanStderr(), stdoutIsData: true });
   return { result, stderr: out.stderr };
 }
 
 /** The brain this CLI call reads: its id plus a hash of its database location (never the location itself). */
 function cliBrainKey(): string {
   let location = '';
-  try { const cfg = loadConfig(); location = cfg?.database_url ?? cfg?.database_path ?? ''; } catch { /* unreadable config: one key for the home */ }
+  try { const cfg = loadConfig(); const raw = cfg?.database_url ?? cfg?.database_path; location = typeof raw === 'string' ? raw : ''; } catch { /* unreadable config: one key for the home */ }
   return `${getCliOptions().brain ?? process.env.GBRAIN_BRAIN_ID ?? 'host'}-${createHash('sha256').update(location).digest('hex').slice(0, 12)}`;
 }
 
@@ -130,7 +138,7 @@ const INCOMPLETE_STAGES: ReadonlySet<string> = new Set(['vector_candidates_incom
 export function retrievalIncompleteLine(meta: Record<string, unknown> | null | undefined): string {
   const coverage = meta?.coverage as RetrievalCoverage | undefined;
   const total = coverage?.pending_projection, could = coverage?.could_affect?.pending_projection;
-  const counted = typeof total === 'number' && typeof could === 'number';
+  const counted = typeof total === 'number' && typeof could === 'number' && !isPendingProjectionCappedZero(coverage);
   const stages = (Array.isArray(meta?.degraded) ? [...new Set((meta.degraded as Array<{ stage?: string }>).map(d => d?.stage))] : [])
     .filter((s): s is string => typeof s === 'string' && INCOMPLETE_STAGES.has(s))
     .filter(s => s !== 'projection_pending' || !counted || (could > 0 && admitAcrossCliCalls(`${cliBrainKey()}|projection_pending`, total)));

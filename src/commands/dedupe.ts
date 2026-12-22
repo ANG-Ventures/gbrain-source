@@ -31,6 +31,7 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import { parseSourceConfig } from '../core/sources-load.ts';
 import { APPLE_CONTACTS_LINK_ORIGIN, unlinkContact } from '../core/apple-contacts/identity-match.ts';
 import { GOOGLE_CONTACTS_LINK_ORIGIN, IDENTITY_LINKS_CONFIG_KEY, identityLinksOn, linkGoogleContacts, unlinkGoogleContacts } from '../core/google/contact-identity.ts';
+import { syncLockId, withRefreshingLock } from '../core/db-lock.ts';
 import { decideContacts } from './dedupe-decide.ts';
 import { classifyPairs, samplePairs, seededPick, type ClassesReport, type ClassifyOptions } from '../core/entities/evidence/classes.ts';
 import { AUTO_CLASSES, AUTO_DECIDED_BY, CORRECTS_PREFIX, applyAutoLinks, autoLinksSince, autoSwitchKey, collapsesSince, correctionsSince, parseAutoClass, planAutoLinks, switchAutoClassOff } from '../core/entities/evidence/auto.ts';
@@ -122,7 +123,7 @@ auto                list the pairs of person pages joined automatically, in the 
                     sources, is linked; C7, two pages in one source with the same name and a shared id, is collapsed
                     (the newer page gets merged_into the older one, which gains its name as an alias; only
                     frontmatter changes, in one commit on a source with a repository); a pair with a family, minor or
-                    non-person page, names that disagree unless one is a handle, a contradiction, a page in two such
+                    non-person page, names that disagree unless one is a handle, transliteration or recorded former name, a contradiction, a page in two such
                     pairs (in any source), or a page already in an identity group is set aside; changes nothing
   --apply           do it: one "same" decision per C2 pair (decided_by dedupe:auto:<class>) and one write per
                     collapse, each printed with the gbrain dedupe undo command that takes it back (a later --apply
@@ -134,7 +135,7 @@ Companies link automatically: each sync links the cross-source company groups it
 they are clean, share a LinkedIn company page or their own site's domain, and name no different countries
 (identity rows established_by dedupe:auto, in the database only). gbrain dedupe reject undoes one.
 People are linked automatically only by gbrain dedupe auto --apply, and contact pages by exactly the same email or
-phone (Apple Contacts, and Google Contacts after link-contacts --apply).
+phone (Apple Contacts, and Google Contacts by default; link-contacts --unlink turns Google Contacts linking off).
 
 Decisions are kept in .gbrain/identity/ in the brain's repository (committed through gbrain git commit-push),
 or in the database on a brain with no repository. Nothing renames or deletes a page; only auto collapses one.
@@ -413,16 +414,22 @@ async function runConfirm(engine: BrainEngine, args: string[]): Promise<void> {
   if (!chosen.length) { if (f.json) console.log(JSON.stringify({ confirmed: [] })); else console.log('Nothing to confirm.'); return; }
   const decisions: DecisionInput[] = [];
   for (const g of chosen) {
-    decisions.push({ verdict: 'same', members: g.members, group_id: g.id, entity_id: entityFor(g), canonical: await canonicalOf(engine, g.members, home?.sourceId ?? null), decided_by: DECIDED_BY });
+    decisions.push({ verdict: 'same', members: g.members, group_id: g.id, entity_id: entityFor(g), canonical: await canonicalOf(engine, g.members, home?.sourceId ?? 'default'), decided_by: DECIDED_BY });
   }
   const r = await recordDecisions(engine, decisions, `dedupe: confirm ${decisions.length} duplicate group(s) as one person or company`);
   const pending = (await engine.listIdentityDecisions()).pending;
+  const effectiveCanonical = new Map<string, IdentityMemberRef>();
+  for (const entityId of new Set(decisions.map(d => d.entity_id).filter((id): id is string => !!id))) {
+    const current = (await listEntityIdentities(engine, { entityId })).find(m => m.canonical);
+    if (current) effectiveCanonical.set(entityId, { source_id: current.source_id, slug: current.slug });
+  }
+  const canonicalFor = (d: DecisionInput): IdentityMemberRef => (d.entity_id ? effectiveCanonical.get(d.entity_id) : undefined) ?? d.canonical!;
   if (f.json) {
-    console.log(JSON.stringify({ confirmed: decisions.map(d => ({ group_id: d.group_id, entity_id: d.entity_id, canonical: d.canonical, members: d.members })), store: r.store,
+    console.log(JSON.stringify({ confirmed: decisions.map(d => ({ group_id: d.group_id, entity_id: d.entity_id, canonical: canonicalFor(d), members: d.members })), store: r.store,
       ...(r.receipt ? { commit: r.receipt.commit, outcome: r.receipt.outcome, ...(r.receipt.note ? { note: r.receipt.note } : {}) } : {}), pending }, null, 2));
     return;
   }
-  for (const d of decisions) console.log(`Confirmed ${d.group_id} as one: ${d.members.map(memberText).join(', ')} (identity ${d.entity_id}, canonical ${memberText(d.canonical!)}).`);
+  for (const d of decisions) console.log(`Confirmed ${d.group_id} as one: ${d.members.map(memberText).join(', ')} (identity ${d.entity_id}, canonical ${memberText(canonicalFor(d))}).`);
   console.log(storedText(r));
   if (pending.length) console.log(`${pending.length} member page(s) are not linked yet (page missing or in another group); gbrain doctor lists them.`);
 }
@@ -523,14 +530,21 @@ async function runLinkContacts(engine: BrainEngine, args: string[]): Promise<voi
   if (!sourceId || (apply && unlink)) { console.error(`gbrain dedupe link-contacts: pass --source <id>, with at most one of --apply and --unlink.\n\n${HELP}`); setCliExitVerdict(2); return; }
   await assertGoogleSource(engine, 'link-contacts', sourceId);
   if (unlink) {
-    const unlinked = await unlinkGoogleContacts(engine, sourceId);
-    await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'off');
+    const unlinked = await withRefreshingLock(engine, syncLockId(sourceId), async (signal) => {
+      signal.throwIfAborted();
+      await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'off');
+      return unlinkGoogleContacts(engine, sourceId, signal);
+    });
     if (json) console.log(JSON.stringify({ source_id: sourceId, mode: 'unlink', unlinked, identity_links: 'off' }, null, 2));
     else console.log(`Removed the links of ${unlinked} contact page(s) of ${sourceId} and set ${IDENTITY_LINKS_CONFIG_KEY} off; syncs no longer link contacts.`);
     return;
   }
-  const counts = await linkGoogleContacts(engine, sourceId, { apply, listReviews: json && !apply });
-  if (apply) await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'on');
+  const runLink = async (signal?: AbortSignal) => {
+    const c = await linkGoogleContacts(engine, sourceId, { apply, listReviews: json && !apply, ...(signal ? { signal } : {}) });
+    if (apply) { signal?.throwIfAborted(); await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'on'); }
+    return c;
+  };
+  const counts = apply ? await withRefreshingLock(engine, syncLockId(sourceId), (signal) => runLink(signal)) : await runLink();
   if (json) { console.log(JSON.stringify({ source_id: sourceId, mode: apply ? 'apply' : 'dry_run', ...counts, ...(apply ? { identity_links: 'on' } : {}) }, null, 2)); return; }
   const would = apply ? '' : 'would be ';
   console.log([

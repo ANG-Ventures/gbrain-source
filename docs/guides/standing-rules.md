@@ -64,7 +64,8 @@ a remote connection cannot clear the problem itself).
 
 - **You, at your own terminal** (`gbrain correct` with no agent marker in the environment): you type a short code,
   and the rule is active and loaded by your agents straight away.
-- **Your own agent** (your credential speaking for itself, or the CLI run by an agent): the rule is active for search at once
+- **Your own agent** (your credential speaking for itself, the CLI run by an agent, or, on a brain with one user, an
+  MCP server your agent runs locally over stdio): the fact is fixed and the rule is active for search at once
   and reads as "you told your agent this". It joins the standing-rules section only after you approve that exact
   revision: `gbrain rules approve <id>@<revision>`. The receipt's `next` names the command. A call your credential
   makes for an audience, for an attested person, or through a subagent or slug fence proposes the rule instead, as
@@ -87,7 +88,9 @@ a remote connection cannot clear the problem itself).
   lock so calls sent together cannot pass it (`correct_proposals_capped`). A member's `me` rule loads only for that member's
   agents, never for yours; a shared credential acting for you saves your `me` rule private to you, and a connection that
   acts for no member cannot save a `me` rule (`invalid_params`), except on a brain with no owner set and no members,
-  where it is the brain's one user and the rule is proposed private for you to approve. A team rule
+  where it is the brain's one user and the rule is saved private to you. A brain has one user when it has no owner set,
+  no members, and `access.serves` is not `several`; there a local stdio MCP server counts as your own agent (above),
+  while a token that acts for no member still proposes and leaves the fact unchanged until you approve. A team rule
   a member proposes is readable by every agent of the brain, never only by the member who wrote it.
 - **Guests**, and calls made on behalf of a guest, cannot correct anything (`correct_guest_refused`). A rule page a caller
   cannot write (a member limited to labelled pages proposing a team rule, for example) fails the call and leaves no receipt.
@@ -117,7 +120,10 @@ approved in the last 7 days are named at the end.
 - `context_pack` with `include_rules: true` adds a `rules` field.
 - `gbrain compile-context --include-rules` adds them to a compiled context file (never into a file git tracks).
 - The session-start pack adds a standing-rules section only when you switch it on with
-  `gbrain config set rules.session_start on`. It is off by default until our cross-harness test shows it helps.
+  `gbrain config set rules.session_start on` (`off` switches it off again). It stays off by default because, tested in
+  Claude Code and Codex, it helped with one kind of rule only: agents already followed rules about roles and values
+  without it, but followed ways-of-working rules (how to do the work, such as "run the tests before you commit") clearly
+  more often with it on, and coding tasks went no worse. If most of your rules are ways of working, switch it on.
 
 ## Managing rules
 
@@ -177,3 +183,42 @@ running. Retry in a few seconds.
 ### correct_proposals_capped
 This connection already has 20 corrections waiting. Ask the owner to approve or retire them (`gbrain rules list`),
 or finish a stopped one with `correct {"receipt_id": ..., "resume": true}`.
+
+## Draft-only mode
+
+Scoped owner corrections (`rule_meta:v1`, inspectable locally with `gbrain correct explain`) are controlled by a
+single configuration enum, `memory_moment.correction_mode`, with three modes:
+
+- `draft_only` (default for eligible personal brains on fresh and upgraded installs): silent no-op when no active
+  scoped corrections exist; non-personal or shared brains (`access.serves` / `brain.audience`) and group or
+  unverified rooms fail closed silently. On personal brains, suppresses raw `rule_meta:v1` preference noise from hot
+  memory, `context_pack`, and `delta`; for verified local owner-direct `turn_context` sessions, injects matched
+  active owner corrections directly beneath the turn-context envelope with pre-reserved byte budget and provenance
+  citations (`<date> · <provenance> · fact #<id> · "<excerpt>"`); and when `policy.enforcement` is `enforced` and
+  live `gbrain serve` answers the hook, monotonically narrows mapped `send` tool calls in `gbrain hook pre-tool` so
+  outbound sends ask or deny before execution (`side_effects: none`).
+- `shadow`: local zero-mutation observation writing allowlisted zero-PII `correction_shadow` counters to
+  `correction-shadow.jsonl`. Inspect active rules and shadow counters locally with `gbrain correct explain`.
+- `off`: explicit opt-out disabling scoped-correction observation, suppression, citation, and send narrowing.
+
+Rollback:
+
+- When `GBRAIN_MEMORY_MOMENT_CORRECTION_MODE` is unset in `gbrain serve`'s environment, setting the database
+  config takes effect immediately on the next turn or pre-tool check with no restart:
+  `gbrain config set memory_moment.correction_mode off`.
+- Because the environment variable takes precedence over database config, if `gbrain serve` was started with
+  `GBRAIN_MEMORY_MOMENT_CORRECTION_MODE=draft_only`, restart `gbrain serve` with
+  `GBRAIN_MEMORY_MOMENT_CORRECTION_MODE=off` (or unset).
+
+### Harness send-enforcement coverage
+
+Hard pre-tool send narrowing reuses `gbrain hook pre-tool` inside `gbrain serve` strictly after `evaluatePolicy`.
+It requires `policy.enforcement` set to `enforced` (`gbrain policy enforce enforced`) and an owner-approved
+`policy.tool_map` naming the send tools.
+
+| Harness | Pre-tool enforcement | Shared-room privacy | Recovery when blocked |
+|---|---|---|---|
+| **Claude Code** | `PreToolUse` -> `gbrain hook pre-tool --harness claude-code` via live `gbrain serve` (`ask` / `deny`, fail-closed; offline `served.json` fallback uses base policy) | Host `session_scope` gates private citations | Show draft and confirm in session |
+| **Codex** | `PreToolUse` -> `gbrain hook pre-tool --harness codex` (every `ask` is hard `deny`, `side_effects: none`) | Host `session_scope` gates private citations | Owner runs `gbrain policy approve <action_id>` and retries once |
+| **OpenClaw** | `before_tool_call` runs `policyGuard` before `openclaw-send-guard` (`owner-direct`) | Shared groups, channels, relays, unverified DMs, and missing `session_key` skip private rule evaluation and citation | Approve card or update correction in owner terminal |
+| **Raw / standalone MCP** | Out of scope for third-party send tools (no host `PreToolUse` hook) | N/A | Use a hooked harness (`claude-code`, `codex`, or `openclaw`) for hard send blocking |

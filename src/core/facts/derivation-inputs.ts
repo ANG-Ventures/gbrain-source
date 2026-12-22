@@ -11,6 +11,8 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { noteBelief } from '../belief/ledger.ts';
+import { extractedFromPageSql } from './gone-page-facts.ts';
 
 /** A row reference: `table` is the owning table name, `id` its primary key (stringified). */
 export interface DerivationRef { table: string; id: string | number }
@@ -49,16 +51,51 @@ export interface DerivedRow { table: string; id: string; depth: number }
  * the walk; the caller reports the remainder as unverified.
  */
 export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly DerivationRef[],
-  opts: { limit?: number; maxDepth?: number } = {}): Promise<{ rows: DerivedRow[]; truncated: boolean }> {
+  opts: { limit?: number; maxDepth?: number; excludeOwnOf?: { sourceId: string; slugs: readonly string[]; pageIds?: readonly number[]; includeUnfencedAbout?: boolean } } = {}): Promise<{ rows: DerivedRow[]; truncated: boolean }> {
   const limit = opts.limit ?? 1_000, maxDepth = opts.maxDepth ?? 8;
   const seen = new Set(inputs.map(i => `${i.table}:${i.id}`));
+  const ownSource = opts.excludeOwnOf && (opts.excludeOwnOf.slugs.length > 0 || (opts.excludeOwnOf.pageIds?.length ?? 0) > 0)
+    ? opts.excludeOwnOf.sourceId : null;
+  const ownSlugs = opts.excludeOwnOf?.slugs ?? [];
+  const ownPageIds = opts.excludeOwnOf?.pageIds ?? [];
+  const includeUnfencedAbout = opts.excludeOwnOf?.includeUnfencedAbout === true;
   const rows: DerivedRow[] = [];
   let frontier = inputs.map(refKey);
   for (let depth = 1; frontier.length && depth <= maxDepth; depth++) {
-    const next = await engine.executeRaw<{ derived_table: string; derived_id: string }>(`SELECT DISTINCT d.derived_table,d.derived_id
+    const fetchLimit = (limit - rows.length) + seen.size + 1;
+    const frontierJson = JSON.stringify(frontier.map(f => ({ input_table: f.table, input_id: f.id })));
+    const next = await engine.executeRaw<{ derived_table: string; derived_id: string }>(
+      ownSource
+        ? `SELECT DISTINCT d.derived_table,d.derived_id
       FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)
         ON d.input_table=f.input_table AND d.input_id=f.input_id
-      ORDER BY d.derived_table,d.derived_id LIMIT $2`, [JSON.stringify(frontier.map(f => ({ input_table: f.table, input_id: f.id }))), limit + 1]);
+      WHERE NOT (
+        (d.derived_table='facts' AND EXISTS (
+          SELECT 1 FROM facts own
+           WHERE own.id=(CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
+             AND own.source_id=$3
+             AND (own.source_markdown_slug=ANY($4::text[])
+                  OR ($6::boolean AND own.source_markdown_slug IS NULL AND own.entity_slug=ANY($4::text[]))
+                  OR EXISTS (SELECT 1 FROM unnest($4::text[]) AS ex(slug) WHERE ${extractedFromPageSql('own', 'ex.slug')}))
+        ))
+        OR (d.derived_table='takes' AND EXISTS (
+          SELECT 1 FROM takes own
+           WHERE own.id=(CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
+             AND own.page_id=ANY($5::int[])
+        ))
+        OR (d.derived_table='timeline_entries' AND EXISTS (
+          SELECT 1 FROM timeline_entries own
+           WHERE own.id=(CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
+             AND own.page_id=ANY($5::int[])
+        ))
+      )
+      ORDER BY d.derived_table,d.derived_id LIMIT $2`
+        : `SELECT DISTINCT d.derived_table,d.derived_id
+      FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)
+        ON d.input_table=f.input_table AND d.input_id=f.input_id
+      ORDER BY d.derived_table,d.derived_id LIMIT $2`,
+      ownSource ? [frontierJson, fetchLimit, ownSource, ownSlugs, ownPageIds, includeUnfencedAbout] : [frontierJson, fetchLimit],
+    );
     frontier = [];
     for (const r of next) {
       const key = `${r.derived_table}:${r.derived_id}`;
@@ -119,14 +156,31 @@ export async function hideDerivedRows(tx: BrainEngine, rows: readonly DerivedRow
         SELECT id, true AS now FROM hid UNION ALL SELECT id, false AS now FROM gone`, [numeric, mark.sourceId]);
       hiddenNow = pages.filter(row => row.now).map(row => String(row.id));
       count = pages.length;
+      if (hiddenNow.length) noteBelief({ kind: 'derived_hidden', table: 'pages', ids: hiddenNow.map(Number) });
     }
     if (count) hidden[table] = count;
     if (count < ids.length) markedOnly[table] = ids.length - count;
-    await tx.executeRaw(`INSERT INTO needs_rederive(derived_table,derived_id,source_id,request_id,reason,marked_at)
-      SELECT $1,d.id,$3,$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id::text=d.id),now()) FROM unnest($2::text[]) AS d(id)
-      ON CONFLICT (derived_table,derived_id) DO UPDATE SET reason=EXCLUDED.reason,request_id=EXCLUDED.request_id,
-        marked_at=CASE WHEN EXCLUDED.derived_id=ANY($6::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END`,
-    [table, ids, mark.sourceId, mark.requestId, mark.reason, hiddenNow]);
+    const rowIds = ids.map(id => /^(0|[1-9]\d{0,18})$/.test(id) && BigInt(id) <= 9223372036854775807n ? id : null);
+    await tx.executeRaw(`WITH marked AS (
+      INSERT INTO needs_rederive(derived_table,derived_id,source_id,request_id,reason,marked_at)
+      SELECT $1,d.id,COALESCE(CASE $1
+        WHEN 'pages' THEN (SELECT p.source_id FROM pages p WHERE p.id=d.row_id)
+        WHEN 'facts' THEN (SELECT f.source_id FROM facts f WHERE f.id=d.row_id)
+        WHEN 'takes' THEN (SELECT p.source_id FROM takes t JOIN pages p ON p.id=t.page_id WHERE t.id=d.row_id)
+        WHEN 'timeline_entries' THEN (SELECT p.source_id FROM timeline_entries te JOIN pages p ON p.id=te.page_id WHERE te.id=d.row_id)
+        END,$3),$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id=d.row_id),now())
+      FROM unnest($2::text[],$7::bigint[]) AS d(id,row_id)
+      ON CONFLICT (derived_table,derived_id) DO UPDATE SET source_id=EXCLUDED.source_id,
+        reason=CASE WHEN EXCLUDED.reason<>'input_lowered' AND needs_rederive.reason LIKE '%:scrubbed' AND EXCLUDED.reason NOT LIKE '%:scrubbed' THEN EXCLUDED.reason || ':scrubbed' ELSE EXCLUDED.reason END,
+        request_id=EXCLUDED.request_id,
+        marked_at=CASE WHEN EXCLUDED.derived_id=ANY($6::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END
+      RETURNING derived_table, derived_id
+    )
+    UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL
+     WHERE $1 = 'takes'
+       AND id IN (SELECT DISTINCT t.page_id FROM takes t JOIN marked m ON m.derived_table = 'takes' AND m.derived_id = t.id::text)
+       AND (emotional_weight <> 0.0 OR emotional_weight_recomputed_at IS NOT NULL)`,
+    [table, ids, mark.sourceId, mark.requestId, mark.reason, hiddenNow, rowIds]);
   }
   return { hidden, markedOnly };
 }

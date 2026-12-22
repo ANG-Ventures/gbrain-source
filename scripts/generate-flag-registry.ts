@@ -81,6 +81,8 @@ const DELEGATED_MODULES: Record<string, string[]> = {
   // post-upgrade shares upgrade.ts and never takes it. A plain `upgrade --dry-run`
   // is the channel preview, parsed by runUpgradeDryRun in upgrade-channel.ts.
   upgrade: ['src/commands/upgrade-restart.ts', 'src/commands/upgrade-channel.ts'],
+  // `transcripts audit-unwritten` parses its own flags in transcripts-audit-unwritten.ts (Stage-1 pre-connect).
+  transcripts: ['src/commands/transcripts-audit-unwritten.ts'],
 };
 
 /**
@@ -104,8 +106,10 @@ const DELEGATED_MODULES: Record<string, string[]> = {
  * names other commands' flags (auth rescope, mcp grant, doctor) in warning
  * text that setup, mcp, connect, skillpack and auth print. shadow/replay-spawn.ts builds the replay child's argv
  * (`--no-env-file` is a Bun runtime flag for that child, not a flag `engine` parses).
+ * upgrade-binary-hints.ts prints scripts/install.sh recovery commands (`--no-init`,
+ * `--prefix`, `--version`) for another executable, not flags parsed by upgrade or post-upgrade.
  */
-const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts', 'replay-spawn.ts'];
+const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts', 'replay-spawn.ts', 'upgrade-binary-hints.ts', 'transcripts-audit-unwritten.ts'];
 
 function isExcludedModule(p: string): boolean {
   // Basename comparison is path-separator agnostic: on Windows p ends in
@@ -174,6 +178,12 @@ function facadeExpansion(p: string): string[] {
   if (rel === 'src/commands/mcp.ts') return [
     join(ROOT, 'src/commands/mcp-admin.ts'),
     join(ROOT, 'src/commands/mcp-admin-http.ts'),
+  ];
+  if (rel === 'src/commands/relay.ts') return [
+    join(ROOT, 'src/commands/relay-v2.ts'),
+    join(ROOT, 'src/commands/relay-v2-worker.ts'),
+    join(ROOT, 'src/commands/relay-v2-mailbox.ts'),
+    join(ROOT, 'src/commands/relay-v2-webhook.ts'),
   ];
   if (rel === 'src/commands/doctor.ts') return collect(join(ROOT, 'src/commands/doctor'));
   if (rel === 'src/commands/decide.ts') return collect(join(ROOT, 'src/commands/decide'));
@@ -437,6 +447,8 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
     'post-upgrade': ['--type', '--aliases'],
     // bundled-skill's skill_not_found hint names setup's refresh command; it parses its own flags strictly.
     'bundled-skill': ['--skill-loading', '--skills-index-only', '--install'],
+    // propose's job hints name other commands' flags (skillify scaffold's --description); propose never reads it.
+    propose: ['--description'],
   };
   const consumes = (text: string, flag: string): boolean =>
     new RegExp(`['"\`]${flag}['"\`]`).test(text);

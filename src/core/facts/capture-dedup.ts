@@ -34,8 +34,17 @@ import type { BrainEngine, FactAttribution, FactRow, FactVisibility } from '../e
 import { corpusFileSessionId } from '../context/corpus-segments.ts';
 import { writeHeartbeat } from '../context/hook-heartbeat.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
+import { pageReadFilter } from '../search/read-policy-sql.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import {
+  evaluateDedupVeto, readDedupVetoMode,
+  type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,
+} from './idf-veto.ts';
 
 export const CAPTURE_LANES = ['hook:writeback', 'sweep:corpus', 'hook:compact'] as const;
 export const CAPTURE_DEDUP_WINDOW_MS = 15 * 60 * 1000;
@@ -63,13 +72,58 @@ export function canonicalConversationKey(sessionId: string | null | undefined): 
 
 const NEGATION_TOKENS = /\b(?:no longer|not|no|never|stopped|isn't|doesn't|won't|isnt|doesnt|wont)\b/g;
 const DATE_WORDS = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|today|tomorrow|yesterday)\b/g;
-const NUMBER_TOKENS = /[$€£¥]?\d[\d,.:/-]*\s?(?:k|m|bn|b|%|percent)?\b/g;
+const NUMBER_CORE_RE = /[$€£¥]?\d[\d,.:/-]*/g;
+const NUMBER_UNIT_PREFIX_RE = /^(?:\s?(?:percent|bn|k|m|b)\b|\s?%\b)/;
+const ASCII_WORD_CHAR_RE = /[A-Za-z0-9_]/;
+const NUMBER_SEP_CHARS = ',.:/-';
 const NUMBER_WORDS = /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|hundred|thousand|million|billion|dozen|half|twice|first|second|third|last)\b/g;
+
+function trimTrailingDotComma(s: string): string {
+  let end = s.length;
+  while (end > 0 && (s[end - 1] === '.' || s[end - 1] === ',')) end--;
+  return end === s.length ? s : s.slice(0, end);
+}
+
+function extractNumberTokens(t: string): string[] {
+  const out: string[] = [];
+  NUMBER_CORE_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = NUMBER_CORE_RE.exec(t)) !== null) {
+    const core = m[0];
+    const end = m.index + core.length;
+    const firstDigitIdx = core[0]! >= '0' && core[0]! <= '9' ? 0 : 1;
+    const unit = NUMBER_UNIT_PREFIX_RE.exec(t.slice(end, end + 9));
+    if (unit) {
+      NUMBER_CORE_RE.lastIndex = end + unit[0].length;
+      out.push(trimTrailingDotComma((core + unit[0]).replace(/\s+/g, '')));
+      continue;
+    }
+    const nextChar = end < t.length ? t[end]! : '';
+    const nextIsWord = nextChar !== '' && ASCII_WORD_CHAR_RE.test(nextChar);
+    const lastIsWord = ASCII_WORD_CHAR_RE.test(core[core.length - 1]!);
+    if (lastIsWord !== nextIsWord) {
+      out.push(trimTrailingDotComma(core));
+      continue;
+    }
+    // Linear single-pass equivalent of regex backtracking across [\d,.:/-]* for \b:
+    // find the rightmost word/non-word transition inside core after the first digit.
+    let k = core.length - 1;
+    while (k > firstDigitIdx) {
+      const chIsWord = !NUMBER_SEP_CHARS.includes(core[k - 1]!);
+      if (chIsWord !== nextIsWord) {
+        out.push(trimTrailingDotComma(core.slice(0, k)));
+        break;
+      }
+      k--;
+    }
+  }
+  return out;
+}
 
 function guardTokens(text: string): string {
   const t = text.normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'");
-  const pick = (re: RegExp) => (t.match(re) ?? []).map(s => s.replace(/\s+/g, '').replace(/[.,]+$/, ''));
-  return JSON.stringify([pick(NEGATION_TOKENS).sort(), [...pick(NUMBER_TOKENS), ...pick(NUMBER_WORDS), ...pick(DATE_WORDS).map(d => d.replace(/days$/, 'day'))].sort()]);
+  const pick = (re: RegExp) => (t.match(re) ?? []).map(s => trimTrailingDotComma(s.replace(/\s+/g, '')));
+  return JSON.stringify([pick(NEGATION_TOKENS).sort(), [...extractNumberTokens(t), ...pick(NUMBER_WORDS), ...pick(DATE_WORDS).map(d => d.replace(/days$/, 'day'))].sort()]);
 }
 
 /** V1 guard: true when two claims differ in a negation, number, date or amount token. */
@@ -77,18 +131,68 @@ export function claimsDiverge(a: string, b: string): boolean {
   return guardTokens(a) !== guardTokens(b);
 }
 
+/**
+ * Combined guard (sb2-02, GST-5459): runs `claimsDiverge` first, then the
+ * zero-DB structural/proper-noun/symbol discriminator veto (plus Tier B when a
+ * corpus-DF provider is supplied). `mode: 'shadow'` invokes `onVeto` without
+ * blocking; `mode: 'off'` skips the discriminator veto.
+ */
+export function claimsDivergeWithVeto(a: string, b: string, opts?: DedupVetoContext): boolean {
+  if (claimsDiverge(a, b)) return true;
+  const mode = opts?.mode ?? 'on';
+  if (mode === 'off') return false;
+  const veto = evaluateDedupVeto(a, b, { dfLookup: opts?.dfLookup });
+  if (!veto.vetoed) return false;
+  opts?.onVeto?.(veto);
+  return mode === 'on';
+}
+
 export type CosineVerdict = 'duplicate' | 'near_duplicate' | 'distinct';
+
+export interface CosineVerdictOptions {
+  /**
+   * 'default': preserves existing explicit-lane behavior (remember same-kind supersession under B1).
+   * 'drop_only': applies the divergence + discriminator veto on explicit lanes that would silently drop.
+   */
+  mode?: 'default' | 'drop_only';
+  veto?: DedupVetoContext;
+}
 
 /**
  * The one cosine policy for every fact-write decision point. Capture lanes
  * never return `duplicate`. Explicit lanes return `duplicate` at or above
  * `explicitThreshold`, the embedding model's calibrated supersession
  * threshold (supersession-threshold.ts); null (an uncalibrated model) never
- * returns `duplicate`.
+ * returns `duplicate`. Passing `opts.mode === 'drop_only'` applies the
+ * divergence + discriminator veto on explicit silent-drop paths.
  */
-export function cosineVerdict(source: string | null | undefined, score: number, claim: string, existing: string, explicitThreshold: number | null): CosineVerdict {
-  if (!isCaptureLane(source)) return explicitThreshold !== null && score >= explicitThreshold ? 'duplicate' : 'distinct';
-  return score >= NEAR_DUPLICATE_THRESHOLD && !claimsDiverge(claim, existing) ? 'near_duplicate' : 'distinct';
+export function cosineVerdict(
+  source: string | null | undefined,
+  score: number,
+  claim: string,
+  existing: string,
+  explicitThreshold: number | null,
+  opts?: CosineVerdictOptions,
+): CosineVerdict {
+  if (!isCaptureLane(source)) {
+    if (explicitThreshold === null || score < explicitThreshold) return 'distinct';
+    if (opts?.mode === 'drop_only') {
+      const vetoMode = opts.veto?.mode ?? 'on';
+      if (vetoMode !== 'off') {
+        const veto = evaluateDedupVeto(claim, existing, { dfLookup: opts.veto?.dfLookup });
+        if (veto.vetoed) {
+          opts.veto?.onVeto?.(veto);
+          if (vetoMode === 'on') return 'distinct';
+        } else if (claimsDiverge(claim, existing)) {
+          opts.veto?.onVeto?.({ vetoed: true, reason: 'symbol', tokens: [] });
+          if (vetoMode === 'on') return 'distinct';
+        }
+      }
+    }
+    return 'duplicate';
+  }
+  if (score < NEAR_DUPLICATE_THRESHOLD) return 'distinct';
+  return !claimsDivergeWithVeto(claim, existing, opts?.veto) ? 'near_duplicate' : 'distinct';
 }
 
 /** #6333 shadow floor: same-page rewordings sit at cosine 0.86–0.93 (lane C), under every calibrated dedup threshold. */
@@ -97,21 +201,24 @@ export const SAME_PAGE_REWORDING_THRESHOLD = 0.85;
 /**
  * #6333 [UC2] shadow predicate, never a drop: would the deterministic rule
  * "same source-qualified provenance (lane + session + visibility), cosine at
- * or above SAME_PAGE_REWORDING_THRESHOLD, no diverging guard token" have
- * treated `claim` as a duplicate of `existing`? The backstop counts it as
- * `would_dedup_same_page` on explicit lanes only. Measured false positives
- * (Lisbon→Porto, approved→rejected, email→phone, all invisible to
- * claimsDiverge) are why the rule measures and does not act.
+ * or above SAME_PAGE_REWORDING_THRESHOLD, no diverging guard/discriminator
+ * token" have treated `claim` as a duplicate of `existing`? The backstop
+ * counts it as `would_dedup_same_page` on explicit lanes only. Mid-sentence
+ * proper nouns (Lisbon→Porto) are vetoed under default `facts.dedup_veto = on`,
+ * while common-word flips (approved→rejected, email→phone) remain documented
+ * false positives that keep the automatic drop out.
  */
 export function wouldDedupSamePage(
   ctx: { source: string | null | undefined; sessionId: string | null | undefined; visibility: FactVisibility },
   existing: { source: string; source_session: string | null; visibility: FactVisibility; fact: string },
   score: number,
   claim: string,
+  veto?: DedupVetoContext,
 ): boolean {
   if (!ctx.source || !ctx.sessionId || isCaptureLane(ctx.source)) return false;
   if (existing.source !== ctx.source || existing.source_session !== ctx.sessionId || existing.visibility !== ctx.visibility) return false;
-  return score >= SAME_PAGE_REWORDING_THRESHOLD && !claimsDiverge(claim, existing.fact);
+  if (score < SAME_PAGE_REWORDING_THRESHOLD) return false;
+  return !claimsDivergeWithVeto(claim, existing.fact, veto);
 }
 
 function nameKey(text: string): string {
@@ -127,22 +234,36 @@ export function claimNamesEntity(claim: string, names: readonly string[]): boole
   });
 }
 
+export interface CollapseReadScope {
+  excludePrivate?: boolean;
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
+}
+
 /** Title + aliases of each live entity page, keyed by slug. */
-export async function entityNames(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<Map<string, string[]>> {
+export async function entityNames(engine: BrainEngine, sourceId: string, slugs: string[], scope?: CollapseReadScope): Promise<Map<string, string[]>> {
   const names = new Map<string, string[]>();
   const wanted = [...new Set(slugs)];
-  if (!wanted.length) return names;
+  if (!wanted.length || (!scope?.beforeDate && lacksRawSql(engine))) return names;
   const add = (slug: string, name: string | null) => {
     if (name) names.set(slug, [...(names.get(slug) ?? []), name]);
   };
+  const params: unknown[] = [sourceId, wanted];
+  const filter = scope?.excludePrivate || scope?.beforeDate
+    ? pageReadFilter('p', { excludePrivate: scope.excludePrivate, beforeDate: scope.beforeDate, beforeDateInclusive: scope.beforeDateInclusive }, params, true)
+    : 'p.deleted_at IS NULL';
   const pages = await engine.executeRaw<{ slug: string; title: string | null }>(
-    'SELECT slug,title FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL', [sourceId, wanted]);
+    `SELECT p.slug, p.title FROM pages p WHERE p.source_id=$1 AND p.slug=ANY($2::text[]) AND ${filter}`, params);
   for (const page of pages) add(page.slug, page.title);
+  if (!pages.length) return names;
   try {
     const aliases = await engine.executeRaw<{ slug: string; alias_norm: string }>(
       'SELECT slug,alias_norm FROM page_aliases WHERE source_id=$1 AND slug=ANY($2::text[])', [sourceId, pages.map(p => p.slug)]);
     for (const alias of aliases) add(alias.slug, alias.alias_norm);
-  } catch { /* pre-v110 brain: titles only */ }
+  } catch (err) {
+    if (scope?.beforeDate) rethrowCapabilityRefusal(err);
+    /* pre-v110 brain: titles only */
+  }
   return names;
 }
 
@@ -172,12 +293,17 @@ export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'
 export async function findCaptureDuplicate(scope: CaptureScope, candidate: CaptureCandidate): Promise<CaptureMatch | null> {
   const visibilities = candidate.visibility === 'world' ? ['world'] : ['world', 'private'];
   const rows = await scope.engine.executeRaw<{ id: number; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
-    `SELECT id,entity_slug,source,source_session,created_at FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
-      AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND expired_at IS NULL AND (valid_until IS NULL OR valid_until>now())
-      AND ($4::text IS NULL OR attributed_to IS NULL OR attributed_to=$4)
-      AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
-      AND NOT ${onOwnedMemoryPageSql('facts')}
-      ORDER BY created_at DESC, id DESC LIMIT ${CAPTURE_DEDUP_SCAN_LIMIT}`,
+    `WITH cand AS MATERIALIZED (
+      SELECT *
+      FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
+        AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND expired_at IS NULL AND (valid_until IS NULL OR valid_until>now())
+        AND ($4::text IS NULL OR attributed_to IS NULL OR attributed_to=$4)
+        AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
+        AND NOT ${onOwnedMemoryPageSql('facts')}
+    )
+    SELECT id,entity_slug,source,source_session,created_at FROM cand facts
+    WHERE ${projectionEligibleSql('facts', 'facts', undefined)}
+    ORDER BY created_at DESC, id DESC LIMIT ${CAPTURE_DEDUP_SCAN_LIMIT}`,
     [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]);
   const conversation = canonicalConversationKey(scope.sessionId);
   const anchor = scope.anchor;
@@ -193,20 +319,26 @@ export async function findCaptureDuplicate(scope: CaptureScope, candidate: Captu
 }
 
 /** Shadow mode: the id of a same-entity near duplicate, never a drop. */
-export async function findNearDuplicate(scope: CaptureScope, candidate: CaptureCandidate): Promise<number | null> {
+export async function findNearDuplicate(
+  scope: CaptureScope,
+  candidate: CaptureCandidate,
+  opts?: { vetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void },
+): Promise<number | null> {
   if (!candidate.entitySlug || !candidate.embedding || candidate.entityInferred) return null;
   const found = await scope.engine.findCandidateDuplicates(scope.sourceId, candidate.entitySlug, candidate.fact,
-    { embedding: candidate.embedding, embeddingModel: candidate.embeddingModel, k: 5, attributedTo: candidate.attributedTo ?? null });
+    { embedding: candidate.embedding, embeddingModel: candidate.embeddingModel, k: 5, attributedTo: candidate.attributedTo ?? null, excludeMemberPages: true });
   let best: { id: number; score: number; fact: string } | null = null;
   for (const row of found) {
     if (!row.embedding || row.expired_at || candidate.visibility === 'world' && row.visibility !== 'world') continue;
     const score = cosineSimilarity(candidate.embedding, row.embedding);
     if (!best || score > best.score) best = { id: row.id, score, fact: row.fact };
   }
-  return best && cosineVerdict(scope.lane, best.score, candidate.fact, best.fact, null) === 'near_duplicate' ? best.id : null;
+  if (!best) return null;
+  const mode = opts?.vetoMode ?? await readDedupVetoMode(scope.engine);
+  return cosineVerdict(scope.lane, best.score, candidate.fact, best.fact, null, { veto: { mode, onVeto: opts?.onVeto } }) === 'near_duplicate' ? best.id : null;
 }
 
-export interface CaptureDedupResult<T> { kept: T[]; duplicateIds: number[]; nearDuplicates: number; }
+export interface CaptureDedupResult<T> { kept: T[]; duplicateIds: number[]; nearDuplicates: number; dedupVetoed: number; }
 
 /**
  * The shared pre-branch check. `resolve` maps an extracted entity reference
@@ -216,7 +348,8 @@ export async function applyCaptureDedup<T extends { fact: string; entity_slug?: 
   scope: CaptureScope, facts: T[], visibility: 'private' | 'world', resolve: (entity: string | null | undefined) => Promise<string | null>,
 ): Promise<CaptureDedupResult<T>> {
   const started = Date.now();
-  const result: CaptureDedupResult<T> = { kept: [], duplicateIds: [], nearDuplicates: 0 };
+  const result: CaptureDedupResult<T> = { kept: [], duplicateIds: [], nearDuplicates: 0, dedupVetoed: 0 };
+  const vetoMode = await readDedupVetoMode(scope.engine);
   let failed = false;
   for (const fact of facts) {
     const candidate: CaptureCandidate = { fact: fact.fact, entitySlug: await resolve(fact.entity_slug), visibility,
@@ -228,17 +361,20 @@ export async function applyCaptureDedup<T extends { fact: string; entity_slug?: 
         console.warn(`[facts] capture dedup: lane=${scope.lane} dropped a duplicate of fact #${match.id} (rule=${match.rule})`);
         continue;
       }
-      if (await findNearDuplicate(scope, candidate) !== null) result.nearDuplicates++;
+      if (await findNearDuplicate(scope, candidate, { vetoMode, onVeto: () => { result.dedupVetoed++; } }) !== null) {
+        result.nearDuplicates++;
+      }
     } catch (err) {
       failed = true;
       console.warn(`[facts] capture dedup read failed: lane=${scope.lane} inserting the candidate (${err instanceof Error ? err.message : String(err)})`);
     }
     result.kept.push(fact);
   }
-  if (result.duplicateIds.length || result.nearDuplicates || failed) {
+  if (result.duplicateIds.length || result.nearDuplicates || result.dedupVetoed || failed) {
     await writeHeartbeat({ ts: new Date().toISOString(), event: 'writeback_dedup', outcome: failed ? 'degraded' : 'ok',
       reason: failed ? `${scope.lane}:read_failed` : scope.lane, duration_ms: Date.now() - started,
-      duplicate: result.duplicateIds.length, near_duplicate: result.nearDuplicates }, { trim: false });
+      duplicate: result.duplicateIds.length, near_duplicate: result.nearDuplicates,
+      ...(result.dedupVetoed ? { dedup_vetoed: result.dedupVetoed } : {}) }, { trim: false });
   }
   return result;
 }
@@ -282,15 +418,16 @@ export type CollapsedHotFact<R extends CollapsibleFact> = R & { entity_slugs?: s
  * assistant) also splits by speaker, so one never hides the other.
  */
 /** `members` (optional) receives raw row id -> emitted representative id, so delta can advance its facts keyset through raw rows. */
-export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainEngine, sourceId: string, rows: R[], members?: Map<number, number>): Promise<CollapsedHotFact<R>[]> {
+export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainEngine, sourceId: string, rows: R[], members?: Map<number, number>, scope?: CollapseReadScope): Promise<CollapsedHotFact<R>[]> {
   const byFingerprint = new Map<string, R[]>();
   for (const row of rows) {
     const key = row.fact_fingerprint ?? `id:${row.id}`;
     byFingerprint.set(key, [...(byFingerprint.get(key) ?? []), row]);
   }
   const multiEntity = [...byFingerprint.values()].filter(group => new Set(group.map(r => r.entity_slug)).size > 1);
-  const names = multiEntity.length
-    ? await entityNames(engine, sourceId, multiEntity.flatMap(group => group.flatMap(r => r.entity_slug ? [r.entity_slug] : []))).catch(() => new Map<string, string[]>())
+  const names = multiEntity.length && (scope?.beforeDate || !lacksRawSql(engine))
+    ? await entityNames(engine, sourceId, multiEntity.flatMap(group => group.flatMap(r => r.entity_slug ? [r.entity_slug] : [])), scope)
+        .catch(err => { if (scope?.beforeDate) rethrowCapabilityRefusal(err); return new Map<string, string[]>(); })
     : new Map<string, string[]>();
   const clusterOf = new Map<R, R[]>();
   for (const group of byFingerprint.values()) {
@@ -336,16 +473,26 @@ export type CollapsedFactRead<R> = R & { entity_slugs?: string[]; collapsed_coun
  * rows it stands for, so collapsing a merged list of two collapsed reads
  * counts each row once. A failed fingerprint read returns the rows unchanged.
  */
-export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngine, rows: R[]): Promise<CollapsedFactRead<R>[]> {
+export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngine, rows: R[], scope?: CollapseReadScope): Promise<CollapsedFactRead<R>[]> {
   const now = Date.now();
-  const active = rows.filter(r => !r.expired_at && (!r.valid_until || new Date(r.valid_until).getTime() > now));
+  const refMs = scope?.beforeDate ? Math.min(now, cutoffTimestampMs(scope) ?? now) : now;
+  const active = rows.filter(r => {
+    const expiredAtMs = r.expired_at ? new Date(r.expired_at).getTime() : null;
+    const validUntilMs = r.valid_until ? new Date(r.valid_until).getTime() : null;
+    const activeAtRef = scope?.beforeDate
+      ? (expiredAtMs === null || expiredAtMs > refMs)
+      : expiredAtMs === null;
+    return activeAtRef && (validUntilMs === null || validUntilMs > refMs);
+  });
   if (active.length < 2) return rows;
   const missing = active.filter(r => !r.fact_fingerprint);
+  if (missing.length && !scope?.beforeDate && lacksRawSql(engine)) return rows;
   let computed: string[] = [];
   try {
     if (missing.length) computed = (await engine.executeRaw<{ fp: string }>(
       'SELECT gbrain_fact_fingerprint(c) AS fp FROM unnest($1::text[]) WITH ORDINALITY AS t(c, n) ORDER BY n', [missing.map(r => r.fact)])).map(r => r.fp);
-  } catch {
+  } catch (err) {
+    if (scope?.beforeDate) rethrowCapabilityRefusal(err);
     return rows;
   }
   const fingerprints = new Map(missing.map((r, i) => [r.id, computed[i]]));
@@ -356,7 +503,7 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
       created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint ?? fingerprints.get(r.id) ?? null }]);
   }
   const members = new Map<number, number>();
-  for (const [key, part] of partitions) await collapseHotFacts(engine, key.slice(0, key.indexOf('\u0000')), part, members);
+  for (const [key, part] of partitions) await collapseHotFacts(engine, key.slice(0, key.indexOf('\u0000')), part, members, scope);
   const byId = new Map(rows.map(r => [r.id, r]));
   const groups = new Map<number, R[]>();
   for (const [id, rep] of members) groups.set(rep, [...(groups.get(rep) ?? []), byId.get(id)!]);

@@ -14,8 +14,8 @@
 use super::privacy::page_hidden;
 use super::repair::{PAGE_EXTRACTION_SOURCES, context_head};
 use super::{
-    FactRecord, PrivacyPolicy, hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine,
-    source_rows, write_fact,
+    FactRecord, OwnerOnlyCache, PrivacyPolicy, hidden_by_deleted_page, hidden_by_policy,
+    hidden_by_quarantine, source_rows, write_fact,
 };
 use crate::Store;
 use crate::env::{civil_from_days, days_from_civil};
@@ -119,20 +119,31 @@ fn conflict_pairs(
     now: i64,
 ) -> Result<Vec<Value>> {
     let rows = source_rows(read, source_id)?;
-    let claims: Vec<Claim> = rows
-        .iter()
-        .filter(|r| r.active(now) && !audits.contains(&r.source))
-        .filter_map(|r| {
-            let value = r.claim_value?;
-            r.entity_slug.as_ref()?;
-            r.claim_metric.as_ref()?;
-            Some(Claim {
-                row: r,
-                value,
-                bucket: claim_bucket(r.claim_period.as_deref(), r.valid_from_us),
-            })
-        })
-        .collect();
+    let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+    let mut claims: Vec<Claim> = Vec::new();
+    for r in &rows {
+        if !r.active(now) || audits.contains(&r.source) {
+            continue;
+        }
+        let Some(value) = r.claim_value else {
+            continue;
+        };
+        if r.entity_slug.is_none() || r.claim_metric.is_none() {
+            continue;
+        }
+        if super::hidden_by_deleted_page(read, r)?
+            || super::hidden_by_quarantine(read, r)?
+            || super::hidden_by_rederive(read, r)?
+            || super::hidden_by_withdrawal(read, r, &mut withdrawals)?
+        {
+            continue;
+        }
+        claims.push(Claim {
+            row: r,
+            value,
+            bucket: claim_bucket(r.claim_period.as_deref(), r.at_us()),
+        });
+    }
     let proposed: HashSet<(i64, i64)> = all_proposals(read)?
         .into_iter()
         .filter(|p| p.source_id == source_id)
@@ -173,8 +184,8 @@ fn conflict_pairs(
                 {
                     continue;
                 }
-                let older = o.row.valid_from_us < n.row.valid_from_us
-                    || (o.row.valid_from_us == n.row.valid_from_us && o.row.id < n.row.id);
+                let older = o.row.at_us() < n.row.at_us()
+                    || (o.row.at_us() == n.row.at_us() && o.row.id < n.row.id);
                 if !older {
                     continue;
                 }
@@ -352,12 +363,16 @@ impl Store {
         let trust = TrustPolicy::parse(q.min_trust.as_deref(), q.suppress_flagged)?;
         let now = self.env.now_micros();
         let read = self.read()?;
-        let readable = |row: &FactRecord| -> Result<bool> {
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut readable = |row: &FactRecord| -> Result<bool> {
             Ok(row.active(now)
                 && (!q.remote || row.visibility == "world")
-                && !hidden_by_policy(&*read, row, &q.exclude_private)?
+                && !hidden_by_policy(&*read, row, &q.exclude_private, &mut owner_only)?
                 && !hidden_by_deleted_page(&*read, row)?
                 && !hidden_by_quarantine(&*read, row)?
+                && !super::hidden_by_rederive(&*read, row)?
+                && !super::hidden_by_withdrawal(&*read, row, &mut withdrawals)?
                 && trust.admits(&*read, "facts", row.id, row.tier())?)
         };
         let mut out = Vec::new();

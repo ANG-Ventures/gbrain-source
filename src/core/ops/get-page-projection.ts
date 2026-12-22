@@ -1,6 +1,7 @@
 import type { Page } from '../types.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isQuarantined, pageQuarantinedNotice, QUARANTINE_KEY } from '../quarantine.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { hasScope } from '../scope.ts';
 import type { OperationContext } from './contract.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
@@ -10,7 +11,8 @@ import { loadPageTrust } from '../eligibility/stamp.ts';
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
 import { admitsTrust } from '../trust/tier.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { fenceTranscriptText, isQuotedPageType, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
+import { fenceTranscriptText, isQuotedPageType, isUnfencedFrontmatterScalar, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
+import { isOperatorAuthoredMeetingPage } from '../search/operator-meetings.ts';
 
 /**
  * #6259: how a get_page reader sees a page the content-quality gate hid as junk.
@@ -41,7 +43,7 @@ const quarantinedReads = createAuditWriter<{ ts: string; slug: string; source_id
 export function readQuarantined(ctx: Pick<OperationContext, 'remote' | 'auth' | 'emitNotice'>, page: Pick<Page, 'slug' | 'frontmatter' | 'source_id'>, includeQuarantined: boolean): QuarantinedView | null {
   const scopes = ctx.auth?.scopes ?? [];
   const authorized = hasScope(scopes, 'admin') || hasScope(scopes, MEMORY_CONFIRM_SCOPE);
-  const view = quarantinedView(page, { remote: ctx.remote !== false, admin: authorized, includeQuarantined });
+  const view = quarantinedView(page, { remote: appliesRemoteReadPolicy(ctx.remote), admin: authorized, includeQuarantined });
   if (view) ctx.emitNotice?.(pageQuarantinedNotice(page.slug, view, 'read'));
   if (view?.body_enveloped) quarantinedReads.log({ slug: page.slug, source_id: page.source_id, client_id: ctx.auth?.clientId ?? '', reason: view.reason });
   return view;
@@ -57,7 +59,7 @@ export function historyQuarantine(ctx: Pick<OperationContext, 'remote' | 'auth' 
   return frontmatter => {
     const page = isQuarantined(live.frontmatter as Record<string, unknown> | null) ? live : isQuarantined(frontmatter) ? { ...live, frontmatter: frontmatter! } : null;
     if (!page) return null;
-    if (noticed) return quarantinedView(page, { remote: ctx.remote !== false, admin: false, includeQuarantined: false });
+    if (noticed) return quarantinedView(page, { remote: appliesRemoteReadPolicy(ctx.remote), admin: false, includeQuarantined: false });
     noticed = true;
     return readQuarantined(ctx, page, false);
   };
@@ -68,7 +70,7 @@ export function historyQuarantine(ctx: Pick<OperationContext, 'remote' | 'auth' 
  * GST-687: so is a page whose trust tier is below the owner's (an agent-written note; `trust` from pageTrustForRead).
  */
 export function quotesBody(ctx: Pick<OperationContext, 'remote'>, page: Pick<Page, 'type'>, trust: Pick<TrustFields, 'trust_tier'> | undefined): boolean {
-  return ctx.remote !== false && (isQuotedPageType(page.type) || quotesTier(trust?.trust_tier));
+  return appliesRemoteReadPolicy(ctx.remote) && (isQuotedPageType(page.type) || quotesTier(trust?.trust_tier));
 }
 
 /**
@@ -76,7 +78,7 @@ export function quotesBody(ctx: Pick<OperationContext, 'remote'>, page: Pick<Pag
  * trust, its source unclaimed) says, once per session, which owner command clears it. The quoting itself is unchanged.
  */
 export function unverifiedOriginNotice(ctx: Pick<OperationContext, 'remote' | 'emitNotice'>, page: Pick<Page, 'type' | 'slug'>, trust: Pick<TrustFields, 'trust_tier'> | undefined): void {
-  if (ctx.remote === false || isQuotedPageType(page.type) || (trust?.trust_tier ?? 'unknown') !== 'unknown') return;
+  if (!appliesRemoteReadPolicy(ctx.remote) || isQuotedPageType(page.type) || (trust?.trust_tier ?? 'unknown') !== 'unknown') return;
   ctx.emitNotice?.({ code: 'quoted_unverified_origin', kind: 'info', dedupe_key: 'quoted_unverified_origin',
     why: `${page.slug} is quoted as source material because its origin is unverified: it was saved before gbrain tracked trust and its source is not claimed. If these are the owner's own notes, the brain host's operator runs gbrain trust claim-sources (preview with gbrain trust claim-sources --dry-run --json); gbrain trust backfill classifies the rest. Until then such pages stay quoted.` });
 }
@@ -87,7 +89,18 @@ export function unverifiedOriginNotice(ctx: Pick<OperationContext, 'remote' | 'e
  * view 'markdown') and gbrain's own thin client keep the stored bytes inside the fence.
  */
 export function neutralizesBody(ctx: Pick<OperationContext, 'remote' | 'thinClient'>, page: Pick<Page, 'type'>): boolean {
-  return ctx.remote !== false && ctx.thinClient !== true && isQuotedPageType(page.type);
+  return appliesRemoteReadPolicy(ctx.remote) && ctx.thinClient !== true && isQuotedPageType(page.type);
+}
+
+/**
+ * GST-4961: quotesBody and neutralizesBody for one read of get_page or fetch, except that a `meeting` page verified as the
+ * operator's own notes (search/operator-meetings.ts: stored trust, source, frontmatter and body, read here) is neither
+ * quoted nor summarized for its type. A page that fails any gate, or whose check fails, reads as before.
+ */
+export async function resolvePageQuoteFlags(ctx: Pick<OperationContext, 'engine' | 'remote' | 'thinClient'>, page: Page, trust: TrustFields | undefined): Promise<{ quote: boolean; neutralize: boolean }> {
+  const quote = quotesBody(ctx, page, trust);
+  if (!quote || page.type !== 'meeting' || !await isOperatorAuthoredMeetingPage(ctx.engine, page, trust)) return { quote, neutralize: neutralizesBody(ctx, page) };
+  return { quote: false, neutralize: false };
 }
 
 /** Wraps quarantined text for an untrusted reader as external data (eligibility/labels.ts). */
@@ -99,12 +112,20 @@ function enveloped(text: string, fields: TrustFields | undefined): string {
  * #8377: a quoted page's title and frontmatter (#8384: and its tags) as an untrusted reader gets them, each string fenced
  * as `slug`'s (frontmatter keys stay); with `quote` false, as stored. The round-trip `content` is fenced whole instead.
  */
-export function quotedPageMeta(page: Pick<Page, 'slug' | 'title' | 'frontmatter'>, quote: boolean, tags: string[] = []): Pick<Page, 'title' | 'frontmatter'> & { tags: string[] } {
+export function quotedPageMeta(
+  page: Pick<Page, 'slug' | 'title' | 'frontmatter'>,
+  quote: boolean,
+  tags: string[] = [],
+): Pick<Page, 'title' | 'frontmatter'> & { tags: string[] } {
   if (!quote) return { title: page.title, frontmatter: page.frontmatter, tags };
-  const fence = (value: unknown): unknown => typeof value === 'string' ? (value ? fenceTranscriptText(value, page.slug) : value)
-    : Array.isArray(value) ? value.map(fence)
-    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fence(v)])) : value;
-  return { title: fence(page.title) as string, frontmatter: fence(page.frontmatter ?? {}) as Page['frontmatter'], tags: fence(tags) as string[] };
+  const fenceStr = (value: string) => (value ? fenceTranscriptText(value, page.slug) : value);
+  const fenceFrontmatter = (value: unknown, key?: string): unknown => {
+    if (typeof value === 'string') return !value || isUnfencedFrontmatterScalar(value, key, page.slug) ? value : fenceTranscriptText(value, page.slug);
+    if (Array.isArray(value)) return value.map(v => fenceFrontmatter(v));
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fenceFrontmatter(v, k)]));
+    return value;
+  };
+  return { title: fenceStr(page.title), frontmatter: fenceFrontmatter(page.frontmatter ?? {}) as Page['frontmatter'], tags: tags.map(fenceStr) };
 }
 
 export interface GetPageProjectionOpts {
@@ -137,6 +158,8 @@ export interface GetPageProjectionOpts {
    */
   neutralize?: boolean;
   readingContent?: boolean;
+  /** Strip host local file: source_uri from remote get_page projections so local paths never leak over MCP. */
+  remote?: boolean;
 }
 
 /**
@@ -167,7 +190,7 @@ export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
   const content = () => wrap ? enveloped(markdown(), o.trust) : markdown();
   const extras = {
     ...(quarantined ? { quarantined } : {}), ...(o.quote ? { quoted: 'transcript' as const } : {}),
-    ...(o.timeline_entries !== undefined ? { timeline_entries: o.timeline_entries } : {}),
+    ...(!omitted && o.timeline_entries !== undefined ? { timeline_entries: o.timeline_entries } : {}),
     ...(o.file_held !== undefined ? { file_held: o.file_held } : {}),
     ...(o.fence_held !== undefined ? { fence_held: o.fence_held } : {}),
     ...(resolved_slug ? { resolved_slug } : {}), ...(content_flag ? { content_flag } : {}),
@@ -189,8 +212,10 @@ export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
     };
   }
   const text = o.includeContent && !omitted ? content() : undefined;
+  const redactFileUri = o.remote === true && typeof visibleBody.source_uri === 'string' && /^file:/i.test(visibleBody.source_uri.trim());
   return {
     ...visibleBody,
+    ...(redactFileUri ? { source_uri: null } : {}),
     revision,
     tags: shownTags,
     ...(text === undefined ? {} : { content: text }),

@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import { configDir, type GBrainConfig } from '../config.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
 import { getCliOptions } from '../cli-options.ts';
-import { loadMounts, type MountEntry } from '../brain-registry.ts';
+import { loadMounts, mountToEngineConfig, type MountEntry } from '../brain-registry.ts';
 import { inspectLockHolder, type LockHolderInfo } from '../pglite-lock.ts';
+import { inspectPgliteDatabasePath } from '../pglite-path-inspect.ts';
 import { resolveSourceIdEngineFree } from '../source-resolver.ts';
 import { opError, opOwnsSource, OperationError } from '../ops/contract.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
@@ -43,7 +44,8 @@ export function persistenceConfigForBrain(
       'Pass --brain host or the id or alias of an enabled mount (`gbrain mounts list --json` shows them); re-enabling a disabled mount is the user\'s call.',
       { fix: readFix('Lists mounted brains with their ids, aliases and enabled state.', { argv: ['gbrain', 'mounts', 'list', '--json'] }) });
   }
-  return { engine: mount.engine, database_path: mount.database_path, database_url: mount.database_url } as GBrainConfig;
+  const eng = mountToEngineConfig(mount);
+  return { engine: eng.engine, database_path: eng.database_path, database_url: eng.database_url } as GBrainConfig;
 }
 
 /**
@@ -157,6 +159,18 @@ async function operationOwnsSource(operation: string): Promise<boolean> {
   return op !== undefined && opOwnsSource(op);
 }
 
+/** True when a live process holds the selected PGLite brain's lock (a serve, or another command). */
+export function residentOwnerHolds(hostConfig: GBrainConfig | null, brain?: string | null, cwd = process.cwd()): boolean {
+  const brainId = resolveBrainId(brain, cwd);
+  const databasePath = pgliteDatabasePath(persistenceConfigForBrain(hostConfig, brainId, brainId === 'host' ? [] : loadMounts()));
+  return databasePath !== null && inspectLockHolder(databasePath).held;
+}
+
+/** The selected brain's PGLite datastore, or null for any other engine or a URL-addressed database. */
+function pgliteDatabasePath(config: GBrainConfig | null): string | null {
+  return config?.engine === 'pglite' && typeof config.database_path === 'string' && !config.database_url && inspectPgliteDatabasePath(config.database_path) === null ? config.database_path.trim() : null;
+}
+
 export async function maybeDelegateLocalOperation(
   operation: string,
   params: Record<string, unknown>,
@@ -172,31 +186,41 @@ export async function maybeDelegateLocalOperation(
   let config: GBrainConfig | null;
   try { config = persistenceConfigForBrain(hostConfig, brainId, brainId === 'host' ? [] : loadMounts()); }
   catch (error) {
-    if (PERSISTENCE_IPC_READ_EXTENSIONS.includes(operation)) return { handled: false };
+    // known_names never falls back to opening the brain beside a serve: the config error is the answer.
+    if (PERSISTENCE_IPC_READ_EXTENSIONS.includes(operation) && operation !== 'known_names') return { handled: false };
     throw error;
   }
-  if (config?.engine !== 'pglite' || !config.database_path || config.database_url) return { handled: false };
-  const holder = inspectLockHolder(config.database_path);
+  const pglitePath = config ? pgliteDatabasePath(config) : null;
+  if (!config || pglitePath === null) return { handled: false };
+  const holder = inspectLockHolder(pglitePath);
   if (!holder.held) return { handled: false };
-  const socketPath = persistenceSocketPathForConfig(config);
+  const socketPath = persistenceSocketPathForConfig({ ...config, database_path: pglitePath });
   if (!socketPath) throw noDiscoveryPath('The selected PGLite owner has no persistence discovery path.', holder, brainId);
 
   // An op that owns `source` (claim or timeline provenance) gets it on the wire, never as routing scope.
   const sourceInParams = options.source === undefined && !(await operationOwnsSource(operation));
   // GBRA-585: a write's source_id is its target, so the owner builds the write's grant on that source, as the direct path does.
-  const writeTarget = isPersistenceIpcMutation(operation) && typeof params.source_id === 'string' ? params.source_id : null;
+  const writeTarget = (isPersistenceIpcMutation(operation) || operation === 'episode_query') && typeof params.source_id === 'string' ? params.source_id : null;
   const explicit = options.source ?? (sourceInParams && typeof params.source === 'string' ? params.source : writeTarget);
   const source = resolveSourceIdEngineFree(explicit, cwd);
+  if (params.dry_run === true) {
+    if (operation === 'prune_skill_revisions') {
+      throw (await import('../shared-skills/fixes.ts')).prunePreviewError(typeof params.source_id === 'string' ? params.source_id : source);
+    }
+    const { OP_DRY_RUN_POLICY, dryRunRefusalError } = await import('../ops/dry-run.ts');
+    if (Object.hasOwn(OP_DRY_RUN_POLICY, operation) && OP_DRY_RUN_POLICY[operation] === 'refuse') throw dryRunRefusalError(operation);
+  }
   const wireParams = { ...params };
   // These belong to the CLI context/renderer, not the operation schema.
   if (sourceInParams) delete wireParams.source;
   delete wireParams.json;
   let capability: PersistenceIpcCapabilities;
-  try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(config.database_path), holder, options.startupWaitMs); }
+  try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(pglitePath), holder, options.startupWaitMs); }
   catch (error) {
     // A holder that is not a serve and answers no owner socket is another
-    // command, such as a concurrent CLI call: the engine path waits for its lock.
-    if (error instanceof PersistenceIpcTransportError && holder.serve === false) return { handled: false };
+    // command (concurrent CLI call) or an unverifiable pre-kernel legacy lock:
+    // the engine path waits for or diagnoses its lock (C-3 legacy_owner_unverified).
+    if (error instanceof PersistenceIpcTransportError && !error.sent && holder.serve !== true) return { handled: false };
     throw error;
   }
   if (!capability.operations.includes(operation) && !capability.read_extensions?.includes(operation)) {
@@ -206,12 +230,37 @@ export async function maybeDelegateLocalOperation(
   // G8: a read whose answer depends on settings the serve does not share stays with the engine path, as the warm CLI socket refuses it.
   if (capability.read_env && PERSISTENCE_IPC_READ_EXTENSIONS.includes(operation)) {
     const { behaviorEnv, behaviorEnvMismatch } = await import('../cli-socket/identity.ts');
-    if (behaviorEnvMismatch(capability.read_env, behaviorEnv(process.env)) !== null) return { handled: false };
+    const env = behaviorEnv(process.env);
+    // known_names reads no model or embedding setting; only which pages are people (the schema pack) must agree.
+    if (operation === 'known_names') {
+      if (capability.read_env.values.GBRAIN_SCHEMA_PACK !== env.values.GBRAIN_SCHEMA_PACK) {
+        throw new OperationError('known_names_schema_mismatch', "This shell's GBRAIN_SCHEMA_PACK differs from the running serve's, so the serve would answer with another definition of a person.",
+          'Run the command with the same GBRAIN_SCHEMA_PACK as the serve (or none), or restart the serve with the setting you want.');
+      }
+    } else if (operation === 'get_stats' || operation === 'find_conflicts' || operation === 'entity_timeline' || operation === 'episode_query') {
+      // GST-5927: zero-LLM/zero-embedding reads on this PGLite-only owner route ignore provider keys,
+      // search excludes, and Postgres-only statement timeouts; only get_stats with collapse_aliases
+      // consults GBRAIN_SCHEMA_PACK.
+      if (
+        operation === 'get_stats' &&
+        wireParams.collapse_aliases === true &&
+        capability.read_env.values.GBRAIN_SCHEMA_PACK !== env.values.GBRAIN_SCHEMA_PACK
+      ) {
+        return { handled: false };
+      }
+    } else if (behaviorEnvMismatch(capability.read_env, env) !== null) return { handled: false };
   }
   const registration = readPersistenceCliRegistration(capability.brain_id);
   const roomSent = options.room !== undefined && options.room.length <= PERSISTENCE_ROOM_MAX_CHARS && capability.room === true;
+  // GST-4183: the owner checks the agent policy for this caller; an owner that cannot hear the agent marker gets no call that derives a policy effect.
+  const marker = (await import('../interaction.ts')).ownerWriteAgentMarker();
+  if (marker && !capability.agent_marker && (await import('../policy/effects.ts')).POLICY_EFFECTS[operation]?.effectOf(wireParams, false)) {
+    throw new OperationError('owner_unavailable', `The running persistence owner predates agent policy enforcement, so it cannot check this agent's ${operation} against the owner's policy; nothing ran.`,
+      'Restart gbrain serve on this gbrain release, then retry the same call.');
+  }
   const request = { version: 1 as const, kind: 'operation' as const, brain_id: capability.brain_id,
-    operation, params: wireParams, registration, routing: { source, cwd }, ...(roomSent ? { room: options.room } : {}) };
+    operation, params: wireParams, registration, routing: { source, cwd }, ...(roomSent ? { room: options.room } : {}),
+    ...(marker && capability.agent_marker ? { agent_marker: marker } : {}) };
   if (!isPersistenceIpcMutation(operation)) {
     const metaSent = !roomSent && capability.meta === true;
     return delegatedResult(await requestPersistenceOperation(socketPath, metaSent ? { ...request, with_meta: true as const } : request, options.timeoutMs), roomSent, metaSent);

@@ -251,6 +251,7 @@ export interface LeftoverRef extends AddedLine { oldVersion: number }
 
 /** Generated or regenerated paths: never scanned for leftover references. */
 export const GENERATED_PATHS = [
+  'src/core/pglite-fresh-schema.generated.ts',
   `${MIGRATIONS_DIR}/registry.generated.ts`,
   `${MIGRATIONS_DIR}/latest.generated.ts`,
   'test/fixtures/goldens/migrations/records.json',
@@ -259,6 +260,7 @@ export const GENERATED_PATHS = [
   'bun.lock',
   'plugin/',
   'plugin-variants/',
+  'plugins/gbrain-context-engine/',
   'templates/bootstrap/template-repo/',
 ];
 

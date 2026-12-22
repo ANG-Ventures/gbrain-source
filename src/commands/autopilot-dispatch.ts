@@ -11,6 +11,7 @@ import { MEETINGS_DEFAULT_SYNC_INTERVAL_MIN } from '../core/meetings/types.ts';
 import { SLACK_DEFAULT_SYNC_INTERVAL_MIN } from '../core/slack/types.ts';
 import { IMESSAGE_DEFAULT_SYNC_INTERVAL_MIN } from '../core/imessage/types.ts';
 import { APPLE_CONTACTS_DEFAULT_SYNC_INTERVAL_MIN } from '../core/apple-contacts/types.ts';
+import { PUBLISHED_WORKS_DEFAULT_SYNC_INTERVAL_MIN } from '../core/published-works/types.ts';
 import type { MinionQueue } from '../core/minions/queue.ts';
 import { loadAllSources, parseSourceConfig, sourceConfigHasRemoteUrl, sourceLocalPathSkipWarning, type SourceRow } from '../core/sources-load.ts';
 import { isConnectorSourceKind } from '../core/persistence/connector-identity.ts';
@@ -33,15 +34,49 @@ import { readCheckoutHead } from '../core/checkout-head.ts';
 import { SYNC_ON_COMMIT_KEY } from '../core/sync-config-keys.ts';
 import { autopilotPaused } from '../core/autopilot-paths.ts';
 import { cooldownMinForCount, resolveFailureCooldownOpts } from './autopilot-fanout.ts';
+import { EPISODES_SLICE_BUDGET_MS, runScheduledEpisodesTick, type EpisodesService } from '../core/episodes/schedule.ts';
 
 /**
  * cycleOk is false only when the dispatch itself threw. health is the snapshot the plan routed on (null: the bounded
  * read timed out), for the daemon's adaptive interval (#7236); absent when the tick threw before reading it.
  */
+export async function dispatchEpisodesSync(
+  engine: BrainEngine,
+  { baseInterval, jsonMode, episodes, now, wallNow }: {
+    baseInterval: number;
+    jsonMode: boolean;
+    episodes?: EpisodesService;
+    now?: () => Date;
+    wallNow?: () => number;
+  },
+): Promise<void> {
+  if (autopilotPaused()) return;
+  const budgetMs = Math.min(EPISODES_SLICE_BUDGET_MS, Math.max(1, Math.floor(baseInterval * 1000)));
+  const tick = await runScheduledEpisodesTick(engine, {
+    now: (now ?? (() => new Date()))(),
+    ...(wallNow ? { wallNow } : {}),
+    budgetMs,
+    ...(episodes ? { service: episodes } : {}),
+  });
+  if (!tick.ran) return;
+  if (jsonMode) {
+    process.stderr.write(JSON.stringify({ event: 'episodes_sync', code: tick.code, more: tick.more }) + '\n');
+  } else {
+    console.log(`[dispatch] episodes sync: ${tick.code}${tick.more ? ' (more)' : ''}`);
+  }
+}
+
 export async function dispatchAutopilotTick(
   engine: BrainEngine,
   state: AutopilotDaemonState,
-  { repoPath, baseInterval, jsonMode }: { repoPath: string; baseInterval: number; jsonMode: boolean },
+  { repoPath, baseInterval, jsonMode, episodes, now, wallNow }: {
+    repoPath: string;
+    baseInterval: number;
+    jsonMode: boolean;
+    episodes?: EpisodesService;
+    now?: () => Date;
+    wallNow?: () => number;
+  },
 ): Promise<{ cycleOk: boolean; health?: BrainHealth | null }> {
   let cycleOk = true;
   let health: BrainHealth | null | undefined;
@@ -255,6 +290,7 @@ export async function dispatchAutopilotTick(
         }
       }
     }
+    await dispatchEpisodesSync(engine, { baseInterval, jsonMode, episodes, now, wallNow });
   } catch (e) { logError('dispatch', e); cycleOk = false; }
   return { cycleOk, health };
 }
@@ -588,6 +624,7 @@ export function connectorSyncIntervalMs(config: unknown, baseIntervalMs: number)
     case 'slack': return syncIntervalMinutes(parsed, SLACK_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
     case 'imessage': return syncIntervalMinutes(parsed, IMESSAGE_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
     case 'apple-contacts': return syncIntervalMinutes(parsed, APPLE_CONTACTS_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
+    case 'published-works': return syncIntervalMinutes(parsed, PUBLISHED_WORKS_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
     default: return assertNever(kind);
   }
 }
@@ -767,11 +804,12 @@ export async function submitAutoDrains(
         continue;
       }
     }
-    // Time-sloted key (CODEX #2): a static key would block the
+    // Time-slotted key (CODEX #2): a static key would block the
     // source FOREVER once the first job completes. A new UTC-day
     // slot reopens it each day; it also bounds a structural refusal
     // to one dead job per source per day.
-    const idemKey = `autopilot-extract-atoms-drain:${src.id}:${utcDay}`;
+    const dayKey = `autopilot-extract-atoms-drain:${src.id}:${utcDay}`;
+    let idemKey = dayKey;
     try {
       // CODEX (impl review #4): DO NOT use maxWaiting here — it
       // coalesces by (name, queue), NOT by source, so source B's
@@ -783,11 +821,22 @@ export async function submitAutoDrains(
       // which would otherwise over-count the daily cap). The
       // single-instance autopilot lock + the unique idempotency
       // index make this pre-check race-free.
-      const dupe = await engine.executeRaw<{ one: number }>(
-        `SELECT 1 AS one FROM minion_jobs WHERE idempotency_key = $1 LIMIT 1`,
-        [idemKey],
+      // #10674: a clean window stop (completed, stopped='window', 0 failures)
+      // with backlog still above threshold reopens the same UTC day under
+      // `<dayKey>:<n>`, still bounded by the daily cap above.
+      const prior = await engine.executeRaw<{ idempotency_key: string; status: string; stopped: string | null; failures: string | null }>(
+        `SELECT idempotency_key, status, result->>'stopped' AS stopped, result->>'failure_count' AS failures FROM minion_jobs
+          WHERE name = 'extract-atoms-drain' AND idempotency_key IS NOT NULL AND (idempotency_key = $1 OR starts_with(idempotency_key, $2))
+          ORDER BY id DESC LIMIT 1`,
+        [dayKey, `${dayKey}:`],
       );
-      if (dupe.length > 0) continue; // already queued/drained for this source today
+      if (prior.length > 0) {
+        const last = prior[0]!;
+        const failures = last.failures == null ? 0 : Number(last.failures);
+        if (last.status !== 'completed' || last.stopped !== 'window' || !Number.isFinite(failures) || failures > 0) continue;
+        const seq = last.idempotency_key.startsWith(`${dayKey}:`) ? Number(last.idempotency_key.slice(dayKey.length + 1)) : 0;
+        idemKey = `${dayKey}:${(Number.isSafeInteger(seq) && seq >= 0 ? seq : 0) + 1}`;
+      }
       const backlog = await countExtractAtomsBacklog(engine, src.id);
       if (backlog === null || backlog <= threshold) continue;
       // #5856: the drain's writer preflight would refuse this source (no

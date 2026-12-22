@@ -48,7 +48,7 @@ import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, statSyn
 import { isAbsolute, join } from 'path';
 import { randomUUID } from 'node:crypto';
 import { gbrainPath, loadConfig } from './config.ts';
-import type { BrainEngine } from './engine.ts';
+import type { BrainEngine } from './engine.ts'; import { isReadOnlyEngine } from './read-only-state.ts';
 import { createProgress, type ProgressReporter } from './progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from './cli-options.ts';
 import { tryAcquireDbLock, reapDeadHolderLocks, inspectLock, LockStolenError, type DbLockHandle } from './db-lock.ts';
@@ -85,6 +85,7 @@ export type CyclePhase =
   | 'propose_takes' | 'grade_takes' | 'calibration_profile'
   | 'edge_contradictions' // temporal typed edges: LLM flags conflicts, date math closes
   | 'claim_conflicts' // GBRA-216: keyless typed-claim conflicts filed as decide_proposals (default propose)
+  | 'synthesize_people' // #9906: optional model labels for people candidates (default off; cycle.synthesize_people.enabled)
   // #2653 — drift detection (default OFF; dream.drift.enabled). LLM-judges
   // soft-band takes against recent timeline evidence; report-only in v1
   // (writes reports/drift-<date>; auto_update mutates nothing).
@@ -191,6 +192,7 @@ export const ALL_PHASES: CyclePhase[] = [
   'calibration_profile',
   'edge_contradictions', // temporal typed edges; after extract so it judges fresh relationship state
   'claim_conflicts', // GBRA-216: keyless typed-claim conflicts; after extract_facts so it reads fresh fence claims
+  'synthesize_people', // #9906: labels people candidates (default off); after extract_facts so it reads fresh chat facts
   // #2653 — drift detection. Default OFF (dream.drift.enabled). Runs AFTER
   // the calibration trio (fresh take resolutions) and BEFORE embed so the
   // drift report page gets embedded same-cycle. Report-only in v1.
@@ -368,6 +370,7 @@ const NEEDS_LOCK_PHASES: ReadonlySet<CyclePhase> = new Set([
   'standing_questions', // C4: writes pinned answers and question pages.
   'edge_contradictions', // writes proposals and (apply mode) closure lines
   'claim_conflicts', // writes decide_proposals rows
+  'synthesize_people', // #9906: writes people_candidate_labels rows
   // #5876 — writes event pages, projections and the chronicle ledger.
   'chronicle',
   // Lane D — writes facts (fence + index) through facts-absorb jobs.
@@ -524,9 +527,9 @@ export interface CycleOpts {
   phases?: CyclePhase[];
   /**
    * Brain directory (git repo). Required for filesystem phases (lint,
-   * backlinks, sync, synthesize, extract, patterns). `null` when the brain has
-   * no on-disk checkout (postgres/remote engine) — those phases are skipped
-   * with reason `no_brain_dir` and the DB-only phases still run.
+   * backlinks, sync, and checkout-backed synthesize/patterns). `null` when
+   * the brain has no on-disk checkout — filesystem phases skip with reason
+   * `no_brain_dir` while DB-only phases (including DB-only patterns) still run.
    */
   brainDir: string | null;
   /** Whether sync should run `git pull`. Default false (cron-safe). */
@@ -1334,12 +1337,10 @@ async function runPhaseSync(
       ...(signal ? { signal } : {}),
     });
     const syncedCount = result.added + result.modified;
-    // #3068: a pull_failed partial means the internal git pull failed and the
-    // run imported nothing — the source may be silently behind its remote and
-    // will not self-heal. Surface it as 'warn' (not 'ok') so a scheduled cycle
-    // doesn't report a clean run over a wedged source. Timeout-class partials
-    // keep the pre-existing 'ok' mapping (they converge on retry by design).
+    // #3068/#12104: pull_failed and unreadable_paths partials do not self-heal on retry;
+    // surface them as 'warn' (timeout-class partials keep 'ok' and converge on retry).
     const pullFailedPartial = result.status === 'partial' && result.reason === 'pull_failed';
+    const unreadablePartial = result.status === 'partial' && result.reason === 'unreadable_paths';
     const pullBlock = pullFailedPartial && sourceId ? await urlClonePullBlock(engine, sourceId) : null;
     // Untracked-gap fix: uncommitted working-tree drift (files invisible to
     // commit-driven sync) surfaces as 'warn', not a clean 'ok +0' — a nightly
@@ -1355,13 +1356,14 @@ async function runPhaseSync(
     const upstreamNote = warning ? `; upstream not refreshed (${warning.code}): ${warning.fix} (${warning.docs})` : '';
     return {
       phase: 'sync',
-      status: result.status === 'blocked_by_failures' || pullFailedPartial || uncommittedTotal > 0 || warning ? 'warn' : 'ok',
+      status: result.status === 'blocked_by_failures' || pullFailedPartial || unreadablePartial || uncommittedTotal > 0 || warning ? 'warn' : 'ok',
       duration_ms: 0,
       summary: dryRun
         ? `${syncedCount} page(s) would sync, ${result.deleted} would delete`
         : pullBlock ? urlClonePullBlockSummary(pullBlock) : pullFailedPartial
           ? `git pull failed, nothing imported — source may be behind its remote (sync anchor unchanged)`
-          : `+${result.added} added, ~${result.modified} modified, -${result.deleted} deleted${uncommittedNote}${upstreamNote}`,
+          : unreadablePartial ? (result.extract_error ? `unreadable path(s) prevented link/timeline extraction — saved links preserved (sync anchor unchanged)` : `unreadable path(s) could not be checked — kept live pages (sync anchor unchanged)`)
+            : `+${result.added} added, ~${result.modified} modified, -${result.deleted} deleted${uncommittedNote}${upstreamNote}`,
       details: {
         source_id: sourceId ?? 'default', upstream_refresh: upstreamRefresh, ...(warning ? { warning } : {}),
         added: result.added,
@@ -1800,17 +1802,17 @@ async function runPhasePurge(engine: BrainEngine, dryRun: boolean): Promise<Phas
         details: { dry_run: true, purged_sources_count: 0, purged_pages_count: 0, purged_orphan_clones_count: 0 },
       };
     }
-    const [{ purgeExpiredSources }, { purgeDeletedPagesCoordinated, purgePhaseNote, purgePhaseStatus }, { readPurgeRetentionHours }, { readHeldConcepts }, { isAvailable }] = await Promise.all([import('./destructive-guard.ts'), import('./persistence/purge-deleted.ts'), import('./sync-reconcile.ts'), import('./persistence/concept-rebuild.ts'), import('./ai/gateway.ts')]);
+    const [{ purgeExpiredSources }, { purgeDeletedPagesForCycle, purgePhaseNote, purgePhaseStatus }, { readPurgeRetentionHours }, { readHeldConcepts }, { isAvailable }] = await Promise.all([import('./destructive-guard.ts'), import('./persistence/purge-deleted.ts'), import('./sync-reconcile.ts'), import('./persistence/concept-rebuild.ts'), import('./ai/gateway.ts')]);
     // gbrain#4115: {purged, blocked} — a RESTRICT-FK-held source (revoked
     // oauth_client, v64) is reported and skipped instead of aborting the sweep.
     const purgeResult = await purgeExpiredSources(engine);
     const purgedSources = purgeResult.purged;
     const retentionHours = await readPurgeRetentionHours(engine); // #7130: purge.retention_hours (default 72, never less)
     // #5405: coordinated on managed brains; #7130: `automatic` keeps managed sync tombstones with no live twin.
-    const purgedPages = await purgeDeletedPagesCoordinated(engine, retentionHours, { automatic: true });
+    const purgedPages = await purgeDeletedPagesForCycle(engine, retentionHours);
     const purgedClones = await purgeOrphanClones(retentionHours);
     const rebuild = await readHeldConcepts(engine, isAvailable('chat')); // #9653: kept for the next concept synthesis
-    // #6770: request-log rows past cycle.purge.mcp_request_log_retention_days, when set (logic in mcp-request-log-retention.ts).
+    // #6770: request-log rows past cycle.purge.mcp_request_log_retention_days (default 90d; logic in mcp-request-log-retention.ts).
     let purgedMcpLog = 0;
     try { purgedMcpLog = (await (await import('./mcp-request-log-retention.ts')).runMcpLogRetention(engine))?.deleted ?? 0; } catch (e) { console.warn(`[cycle] request-log retention skipped: ${e instanceof Error ? e.message : String(e)}`); }
     return {
@@ -1919,7 +1921,7 @@ export async function runCycle(
   // #6696 (A5): every cycle phase is background work, even under an operator's command.
   const report = await withAdmissionOrigin('background', () => runCycleUnscoped(engine, opts));
   if (!engine || report.status === 'skipped' || opts.dryRun) return report;
-  const notices = await (await import('./persistence/capacity-snapshot.ts')).capacityNotices(engine, { throttle: false }).catch(() => []);
+  const notices = await (await import('./persistence/capacity-snapshot.ts')).capacityNotices(engine, { throttle: false, muted: (await import('./notice-ledger.ts')).mutedNoticeCodes() }).catch(() => []);
   return notices.length ? { ...report, notices } : report;
 }
 
@@ -1999,8 +2001,8 @@ async function runCycleUnscoped(
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
 
-  // Decide if we need the cycle lock: any state-mutating phase in the selection.
-  const needsLock = phases.some(p => NEEDS_LOCK_PHASES.has(p));
+  // State-mutating phases need the cycle lock; read-only engines and engine-less dry-runs skip locks.
+  const needsLock = !(engine !== null && isReadOnlyEngine(engine)) && !(engine === null && dryRun) && phases.some(p => NEEDS_LOCK_PHASES.has(p));
 
   let lock: LockHandle | null = null;
   if (needsLock) {
@@ -2561,8 +2563,6 @@ async function runCycleUnscoped(
           summary: 'no database connected',
           details: { reason: 'no_database' },
         });
-      } else if (brainDir === null) {
-        phaseResults.push(skipNoBrainDir('patterns'));
       } else {
         progress.start('cycle.patterns');
         const { runPhasePatterns } = await import('./cycle/patterns.ts');
@@ -2794,7 +2794,8 @@ async function runCycleUnscoped(
 
     // Temporal typed edges (proposes or, certified, applies closures for live relationships that cannot both hold), then keyless typed-claim conflicts (GBRA-216); both cover sources with no local path.
     for (const [phase, run] of [['edge_contradictions', async () => (await import('./cycle/edge-contradictions.ts')).edgeContradictionsCyclePhase(engine, dryRun)],
-      ['claim_conflicts', async () => (await import('./facts/claim-conflicts.ts')).claimConflictsCyclePhase(engine, dryRun)]] as const) {
+      ['claim_conflicts', async () => (await import('./facts/claim-conflicts.ts')).claimConflictsCyclePhase(engine, dryRun)],
+      ['synthesize_people', async () => (await import('./people/synthesize.ts')).synthesizePeopleCyclePhase(engine, dryRun)]] as const) {
       if (!phases.includes(phase)) continue;
       checkAborted(cycleSignal); progress.start(`cycle.${phase}`);
       const { result, duration_ms } = await timePhase(run, phase);

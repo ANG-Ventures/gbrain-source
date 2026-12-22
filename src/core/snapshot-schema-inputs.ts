@@ -18,6 +18,7 @@
 /** Modules whose static import closure defines the fresh PGLite schema. */
 export const SNAPSHOT_SCHEMA_ROOTS: readonly string[] = [
   'pglite-schema.ts',
+  'pglite-fresh-schema.ts',
   'schema-migrations/registry.generated.ts',
   'migrate.ts',
   'engine-sql/bootstrap.ts',
@@ -66,6 +67,7 @@ export const SNAPSHOT_DYNAMIC_IMPORTS_NOT_HASHED: Readonly<Record<string, string
   'mentions/siblings.ts': 'entities/resolve.ts request-time entity resolution (identity-sibling names)',
   'mentions/policy.ts': 'entities/resolve.ts request-time entity resolution (pack linkable types)',
   '../version.ts': 'backfill-base.ts skip-ledger producer stamp, read when a backfill runs (never shapes the schema)',
+  'postgres-engine/chunk-fts-builder.ts': 'postgres-engine/chunk-fts-schema.ts Postgres-only v354 inline builder (returns immediately on PGLite; never shapes the PGLite snapshot)',
 };
 
 const STATIC_SPECIFIER =

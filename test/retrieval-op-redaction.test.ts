@@ -143,6 +143,7 @@ const SWEEP: Record<string, Row> = {
   query: { args: { query: 'PLANTMARK note body', limit: 20 } },
   search_exact: { args: { phrase: 'PLANTMARK' } },
   whois: { args: { query: planted('person') } },
+  known_names: { args: {} },
   assemble_evidence: { args: { hits: [{ source_id: SRC, slug: 'notes/n1', chunk_id: 0 }], return_unit: 'page' } },
   search_by_image: { skip: 'needs image-embedding infra; cross-modal suites own it. Wrapper coverage is the registration test below.' },
   get_links: { args: { slug: 'notes/n1' } },
@@ -150,6 +151,8 @@ const SWEEP: Record<string, Row> = {
   traverse_graph: { args: { slug: 'notes/n1', depth: 2 } },
   rank_entities: { args: {} },
   get_timeline: { args: { slug: 'people/alice-example' } },
+  entity_timeline: { args: { slug: 'people/alice-example' } },
+  find_conflicts: { args: { slug: 'people/alice-example' }, content: false },
   advisor: { skip: 'aggregate advisory over the installed skill stack; advisor suites own it' },
   get_ingest_log: { args: { limit: 50 } },
   find_orphans: { args: {} },
@@ -187,6 +190,9 @@ const SWEEP: Record<string, Row> = {
   open_loops: { args: {}, content: false },
   check_claims: { args: { text: 'PLANTMARK has 3 widgets.' }, content: false },
   household_due: { args: {}, content: false },
+  at_risk: { args: {}, content: false },
+  correct_explain: { args: {}, remote: false, content: false },
+  task_context: { args: {}, content: false },
   // retrieval — write/admin/agent (add_timeline_entry echoes the stored entry in its receipt)
   add_timeline_entry: { args: { slug: 'notes/n1', date: TODAY, summary: planted('new timeline'), request_id: randomUUID() } },
   ontology_propose: { skip: 'write op; returns the merged ontology row, covered by the wrapper registration test' },
@@ -226,6 +232,7 @@ const SWEEP: Record<string, Row> = {
   schema_review_orphans: { args: { limit: 50 } },
   list_write_conflicts: { args: {} },
   get_memory_settings: { args: {} },
+  episode_query: { skip: 'opt-in publish-gated episode projection (never reads stored page/fact text; requires verified principal and private-source grant); owned by test/episodes-mcp-op.test.ts' },
   // no_stored_text — write receipts (the planted content is the caller's own
   // input here; the receipt must not echo it)
   remember: { args: { fact: planted('remembered'), provenance: 'test:sweep', request_id: randomUUID() } },

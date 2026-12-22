@@ -10,7 +10,7 @@
  */
 import { pageSearchVectorSql } from '../fts-language.ts';
 import type { SqlExecutor } from './executor.ts';
-import { sqlFragment, trustedSql } from './fragment.ts';
+import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { PageKind } from '../types.ts';
 
@@ -37,13 +37,18 @@ export interface ImportedPageSeal { sourceId: string; revision: string | null; t
  * `seal.timelineText` (already sanitized). Returns the page's id, or null when the page does not exist.
  */
 export async function sealImportedPage(exec: SqlExecutor, slug: string, seal: ImportedPageSeal): Promise<{ id: number } | null> {
+  const [row] = (await exec.run<{ id: number }>(sealImportedPageStatement(slug, seal))).rows;
+  return row ? { id: Number(row.id) } : null;
+}
+
+/** The one statement `sealImportedPage` sends. The shadow write sampler reads its text to name the table it writes (src/shadow/write-capture.ts). */
+export function sealImportedPageStatement(slug: string, seal: ImportedPageSeal): SqlFragment {
   // The timeline text is bound once (v.seal_input) so the shared vector expression splices as constant text.
-  const [row] = (await exec.run<{ id: number }>(sqlFragment`UPDATE pages SET chunker_version=${seal.chunkerVersion},
+  return sqlFragment`UPDATE pages SET chunker_version=${seal.chunkerVersion},
     text_projection_revision=CASE WHEN knowledge_revision=${seal.revision}::uuid THEN knowledge_revision ELSE text_projection_revision END,
     search_vector=CASE WHEN knowledge_revision=${seal.revision}::uuid THEN ${trustedSql(pageSearchVectorSql('title', 'v.seal_input'))} ELSE search_vector END
     FROM (SELECT ${seal.timelineText}::text AS seal_input) v
-    WHERE pages.source_id=${seal.sourceId} AND pages.slug=${slug} RETURNING pages.id`)).rows;
-  return row ? { id: Number(row.id) } : null;
+    WHERE pages.source_id=${seal.sourceId} AND pages.slug=${slug} RETURNING pages.id`;
 }
 
 /** The page row columns a text projection is keyed on (page-state/projections.ts indexingContext). */
@@ -66,4 +71,32 @@ export async function hasSegmentStorage(exec: LegacyUnscopedRead): Promise<boole
   const [row] = await exec.executeRaw<{ present: boolean }>(
     'SELECT EXISTS (SELECT 1 FROM page_body_stagings) OR EXISTS (SELECT 1 FROM page_segment_texts) AS present');
   return row?.present === true;
+}
+
+export interface RevivalPageRow { id: number; source_id: string }
+
+const REVIVAL_PAGES_SQL = 'SELECT id, source_id FROM pages WHERE slug=$1 AND deleted_at IS NOT NULL AND ($2::text IS NULL OR source_id=$2) ORDER BY source_id COLLATE "C"';
+
+export async function listRevivalPages(exec: LegacyUnscopedRead, slug: string, sourceId: string | null): Promise<RevivalPageRow[]> {
+  return exec.executeRaw<RevivalPageRow>(REVIVAL_PAGES_SQL, [slug, sourceId]);
+}
+
+export interface InlinePageRegionsRow { compiled_truth: string | null; timeline: string | null }
+
+export async function readInlinePageRegions(exec: LegacyUnscopedRead, pageId: number): Promise<InlinePageRegionsRow | null> {
+  const [row] = await exec.executeRaw<InlinePageRegionsRow>('SELECT compiled_truth, timeline FROM pages WHERE id=$1', [pageId]);
+  return row ?? null;
+}
+
+/** `pages.database_only_reason` of the page at (`sourceId`, `slug`), or null when it has none or no such page exists. */
+export async function readPageDatabaseOnlyReason(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<string | null> {
+  const [row] = await exec.executeRaw<{ database_only_reason: string | null }>(
+    'SELECT database_only_reason FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug]);
+  return row?.database_only_reason ?? null;
+}
+
+/** The stored `trust_tier` of the page `slug` names in the source, live or a tombstone (trust/page-write.ts storedPageTier), or null without one. */
+export async function readStoredPageTier(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<string | null> {
+  const [row] = await exec.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  return row ? row.trust_tier : null;
 }

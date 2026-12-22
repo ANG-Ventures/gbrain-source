@@ -16,7 +16,7 @@ any other protocol version cannot suppress a corrective replay.
 | Outcome | `facts.source` | Meaning |
 |---|---|---|
 | Complete | `cli:extract-conversation-facts:terminal:v2` | Every eligible segment was extracted and inserted successfully, the input remained unchanged, and the terminal write succeeded. |
-| Scanned, not extractable | `cli:extract-conversation-facts:non-extractable:v2` | A recognized input was scanned successfully but contained no eligible multi-message segment. |
+| Scanned, not extractable | `cli:extract-conversation-facts:non-extractable:v2` | A recognized input was scanned successfully but contained no eligible multi-message segment, or every eligible window projected to deterministic agent noise (`agent_noise_only:nsv=<rules version>`). |
 | Unfinished | no matching v2 outcome | Work is pending, failed, was not recognized, changed during extraction, or carries only a marker from another protocol version. |
 
 The non-extractable outcome is intentionally separate from completion. It does
@@ -142,10 +142,12 @@ operator's decision.
 A non-extractable marker is written only when all of the following are true:
 
 - a deterministic or accepted parser format recognized the input;
-- ordinary segmentation produced no eligible multi-message segment;
+- ordinary segmentation produced no eligible multi-message segment, or every eligible window projected to deterministic agent noise (`agent_noise_only:nsv=<rules version>`);
 - the parser phase was not `no_match`;
-- cleanup of prior command-owned rows succeeded; and
+- cleanup of prior command-owned rows succeeded (or prior facts are preserved for `agent_noise_only`); and
 - the input snapshot was still current immediately before cleanup and write.
+
+Pages with a noise-tagged outcome (`agent_noise_only`, `noise_skipped_windows=`, or `noise_scrubbed_windows=`) also reopen automatically when the scrubber rules version changes or when the operator rolls back to `facts.agent_noise_scrubber=off` (and `shadow` reopens skipped windows) via `shouldReopenNoiseOutcome`.
 
 A `no_match` result stays unfinished so a new parser pattern, optional fallback,
 or corrected input can recover it. Oversize pages, disappeared pages, lock
@@ -185,15 +187,19 @@ limit.
 
 ## `--force`
 
-`--force` bypasses durable outcome selection and clears the page checkpoint.
-It still uses delete-first replay, strict extraction outcomes, advisory locks,
-and snapshot verification. Force means "recompute" rather than "relax safety."
+`--force` bypasses durable outcome selection, ignores saved mid-page segment
+progress, and clears the page checkpoint. It still uses delete-first replay,
+strict extraction outcomes, advisory locks, and snapshot verification. Force
+means "recompute" rather than "relax safety."
 
 ## Operator signals
 
 `pages_skipped` retains its existing aggregate meaning. Its reason-specific
 subsets distinguish `pages_skipped_unparsed`, `pages_skipped_type_mismatch`,
-`pages_skipped_insufficient_turns`, and `pages_skipped_since`; speaker-attribution
+`pages_skipped_insufficient_turns`, `pages_skipped_since`, and
+`pages_skipped_cron_policy` (alongside per-window noise counters
+`windows_noise_skipped`, `windows_would_noise_skip`, and
+`shadow_stripped_bytes`); speaker-attribution
 declines retain `pages_skipped_unrecognized_speaker`. These subsets explain a
 skip without adding a second page to the aggregate. `--since` filtering is not
 a checkpoint skip, and a parse miss remains retryable. `--json` lists the
@@ -213,11 +219,19 @@ try a declined window again. A page where every window and half declined
 stays unfinished (`failed_pages`), so the next run tries it again. Any other
 window failure still fails the whole page.
 
-The result also exposes separate durable-outcome and failure counters:
+The result also exposes separate durable-outcome, partial-progress, and failure
+counters:
 
 - `pages_skipped_completed`
 - `pages_skipped_non_extractable`
 - `pages_marked_non_extractable`
+- `pages_partial` — pages that saved resumable per-segment progress in
+  `page_segment_derivations` after stopping mid-page on an early stop, an abort
+  signal, or `--segment-limit` (anchoring new-page facts to
+  `facts.source_window` and staging re-extraction rows off-table until full
+  completion so prior facts stay intact; stale progress invalidates
+  automatically when the page body, sidecar, visibility, or extraction context
+  changes)
 - `pages_failed`
 
 The CLI aggregates these across sources. The autopilot backfill phase includes
@@ -235,9 +249,11 @@ gbrain extract-conversation-facts --source-id default --dry-run --limit 10 --wor
 
 Dry-run reports segmentation and skip reasons without calling the parser
 fallback, fact extractor, or embedding provider. It does not write facts,
-durable outcomes, checkpoints, receipt pages, or extraction rollups. Normal
-source checks and transient advisory-lock handling still apply. The preview
-does not estimate how many facts a later model call would return.
+durable outcomes, checkpoints, receipt pages, or extraction rollups. When a page
+has valid saved mid-page progress and `--force` is not set, dry-run counts and
+estimates only the remaining uncompleted segments. Normal source checks still apply; dry-run skips per-page advisory DB locks
+so read-only connections can preview without write access. The preview does not estimate how
+many facts a later model call would return.
 
 ### Verify durable outcomes
 
