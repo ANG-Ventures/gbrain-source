@@ -332,7 +332,9 @@ def main(argv=None) -> int:
                     add(f"cron-none:{job}", f"cron job {job}: no result since the stack was armed")
                 continue
             r = json.loads(p.read_text())
-            if r.get("result") != "ok" and job != "upkeep":   # upkeep: a failed tick is no page (upkeep_unclean)
+            # upkeep: a failed tick is no page (upkeep_unclean). deferred: the NAS was dark and the host re-runs the job;
+            # a second missed night comes back as `fail` (jobs/pg-backup.sh)
+            if r.get("result") not in ("ok", "deferred") and job != "upkeep":
                 add(f"cron-fail:{job}:{r.get('ended')}",
                     f"cron job {job} {r.get('result')} rc={r.get('rc')} at {r.get('ended')}: "
                     + " | ".join((r.get("tail") or [])[-3:])[:400])
