@@ -195,6 +195,25 @@ def test_compose_config_accepts_rendered_env(tmp_path, fake_op, capsys, host):
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
+def test_embeddings_door_on_the_studio_overlay_only(tmp_path, fake_op, capsys):
+    # t_d1a377fd: server and cron embed through the openai-elr door. It listens on the Studio's loopback, so no other
+    # compose file may name it.
+    stack = _pre_site_stack(tmp_path, capsys, drop=())
+    h = tomllib.loads((STACK / "site" / "hosts" / "studio-proof.toml").read_text())
+    r = subprocess.run(gbrainctl.compose_argv({**h, "_file": "studio-proof"}, stack) + ["config", "--format", "json"],
+                       capture_output=True, text=True)
+    if _no_compose(r.stderr):
+        pytest.skip("docker compose plugin missing")
+    assert r.returncode == 0, r.stderr[-400:]
+    services = json.loads(r.stdout)["services"]
+    for name in ("server", "cron"):
+        assert services[name]["environment"]["OPENAI_BASE_URL"] == "http://host.docker.internal:18829/c/gbrain/v1"
+        assert "ANTHROPIC_BASE_URL" in services[name]["environment"]   # the overlay merges, it does not replace
+    named = [p.name for p in STACK.glob("docker-compose*.yaml") if "OPENAI_BASE_URL" in p.read_text()]
+    assert named == ["docker-compose.studio.yaml"]
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
 def test_compose_config_accepts_pre_site_render(tmp_path, fake_op, capsys):
     # a .env rendered before refactor 4.1 has no GBRAIN_IMPORT_ROOTS; compose must still load it for EVERY service
     # selection, or every compose verb (a swap's fence and its undo included) fails until a re-render. Only
