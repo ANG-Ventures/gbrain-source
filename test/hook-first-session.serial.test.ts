@@ -48,10 +48,11 @@ beforeAll(async () => {
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
+  await warmStartupPath();
 }, 120_000);
 afterAll(async () => { await engine.disconnect(); });
 
-beforeEach(async () => {
+async function setUp(): Promise<void> {
   __resetHotMemoryCacheForTests();
   __resetFirstSessionQuietForTests();
   tmp = mkdtempSync(join(tmpdir(), 'gb-fss-'));
@@ -67,14 +68,38 @@ beforeEach(async () => {
   await engine.setConfig(INSTALL_RECEIPT_KEY, JSON.stringify({
     version: 1, install_id: randomUUID(), created_at: new Date().toISOString(), created_by: 'setup', harness: 'claude-code', eligible: true, stages: {},
   }));
-});
+}
 
-afterEach(() => {
+function tearDown(): void {
   for (const s of servers) { try { s.close(); } catch { /* noop */ } }
   servers = [];
   for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
   rmSync(tmp, { recursive: true, force: true });
-});
+}
+
+beforeEach(setUp);
+afterEach(tearDown);
+
+/**
+ * One discarded startup per harness, so no test's real 1.5 s hook deadline also pays for this process's first load of
+ * the serve and hook modules. Under the serial pool's CPU contention that cold load alone outran the deadline, and the
+ * hook correctly wrote no section. The handler runs first with no transport budget, so the serve side always loads whole.
+ */
+async function warmStartupPath(): Promise<void> {
+  await setUp();
+  try {
+    const cfg = config();
+    const handler = makeContextPackIpcHandler(engine, 'default', { firstSessionLane: 'owner', deadlineMs: 60_000 });
+    await handler({
+      kind: 'context_pack', protocol: 2, secret: '', sessionId: 'warm-serve', sourceId: 'default', trigger: 'session-start:startup',
+      sections: ['first_session', 'at_risk', 'nightly_learning', 'standing_rules'],
+    });
+    await serve(cfg);
+    for (const harness of ['claude-code', 'codex'] as const) await sessionStart('startup', `warm-${harness}`, harness);
+  } finally {
+    tearDown();
+  }
+}
 
 function config(): IpcPathConfig {
   const cfg: IpcPathConfig = { engine: 'pglite', database_path: join(tmp, 'db') };
