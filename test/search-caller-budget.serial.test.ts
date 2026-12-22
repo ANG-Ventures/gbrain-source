@@ -259,6 +259,35 @@ describe('hybridSearch with a caller deadline (t_b0ef077a)', () => {
     await engine.unsetConfig(CALLER_BUDGET_CONFIG_KEY);
   });
 
+  // v0.60.879.0 parses -word and path: in the query and refuses some; the budgeted caller sends whole user turns, so a
+  // pasted command or log is text there, never operators.
+  test('search and query ops: a budgeted caller\'s pasted log is searched as text, not refused or filtered as query operators', async () => {
+    const { operations } = await import('../src/core/operations.ts');
+    const ctxFor = (clientName: string) => ({
+      engine, config: {}, logger: console, dryRun: false, remote: false, sourceId: 'default',
+      auth: { token: 't', clientId: `id-${clientName}`, clientName, scopes: ['read'] },
+    }) as any;
+    configure();
+    await engine.setConfig(CALLER_BUDGET_CONFIG_KEY, '{"rail-prod":60000}');
+    try {
+      for (const name of ['search', 'query']) {
+        const op = operations.find((o) => o.name === name)!;
+        __setRerankTransportForTests(slowReranker(1, { n: 0 }) as any);
+        const refused = { query: 'builder failed at path:/etc/app.conf', limit: 3 };
+        expect({ name, n: ((await op.handler(ctxFor('rail-prod'), refused)) as SearchResult[]).length > 0 }).toEqual({ name, n: true });
+        expect(await (op.handler(ctxFor('rail-cli'), refused) as Promise<unknown>).then(() => 'answered', (e: { code?: string }) => e.code)).toBe('invalid_params');
+        // Every fixture page holds "reranker": read as an exclusion it empties the answer.
+        const flag = { query: 'builder run -reranker', limit: 3 };
+        expect({ name, n: ((await op.handler(ctxFor('rail-prod'), flag)) as SearchResult[]).length > 0 }).toEqual({ name, n: true });
+        expect(await op.handler(ctxFor('rail-cli'), flag)).toEqual([]);
+      }
+    } finally {
+      await awaitPendingSearchCacheWrites();
+      await engine.unsetConfig(CALLER_BUDGET_CONFIG_KEY);
+      await engine.executeRaw('DELETE FROM query_cache');
+    }
+  });
+
   test('search op: a budget-cut answer is not cached, so the next unbudgeted caller is reranked', async () => {
     const { operations } = await import('../src/core/operations.ts');
     const search = operations.find((o) => o.name === 'search')!;

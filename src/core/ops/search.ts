@@ -26,7 +26,7 @@ import { looksConceptShaped, classifyQueryShape } from '../search/query-intent.t
 import { gradeRetrievalConfidence, shouldEscalateRetrieval, confidenceRank, type CragMetaBlock } from '../search/crag.ts';
 import { hasCJK } from '../cjk.ts';
 import { compileAliasOrWebsearchQuery, filterExcludedRows, type ParsedQueryOperators } from '../search/query-operators.ts';
-import { emitQueryOperatorNotices, parseAndValidateQueryOperators, refuseCjkKeywordExclusions, safeOperatorsMeta } from '../search/operator-errors.ts';
+import { emitQueryOperatorNotices, refuseCjkKeywordExclusions, safeOperatorsMeta } from '../search/operator-errors.ts';
 import { expandQuery } from '../search/expansion.ts';
 import { dedupResults } from '../search/dedup.ts';
 import { capWeakKeywordDeliveredSnippets, dropWeakKeywordTailRows, isWeakKeywordLowScore, markKeywordHits, trimWeakKeywordNoise, WEAK_KEYWORD_SNIPPET_CHARS } from '../search/evidence.ts';
@@ -42,7 +42,7 @@ import { INCLUDE_META_PARAM, includeFullMeta, leanRetrievalMeta } from '../lean-
 import { buildScoreDetails } from '../search/explain-formatter.ts';
 import { computeTermEvidence } from '../search/term-evidence.ts';
 import { SearchTimings } from '../search/stage-timings.ts';
-import { callerDeadline } from '../search/caller-budget.ts'; // fork t_b0ef077a
+import { callerDeadline, callerQueryOperators } from '../search/caller-budget.ts'; // fork t_b0ef077a
 import { searchCostSnapshot, withSearchCost } from '../search/search-cost.ts';
 import { recordSearchOutcomeRetrievalMeta, recordSearchOutcomeScope, runIsolatedSearchOutcome, setSearchOutcomeQueryFamily, trackSearchArm, withoutSearchOutcomeTracking, withSearchOutcome } from '../search/outcome-telemetry.ts';
 import { withSearchConnectionBudget } from '../search/connection-budget.ts';
@@ -752,7 +752,7 @@ const search: Operation = {
     const queryText = p.query as string;
     const limit = (p.limit as number) > 0 ? p.limit as number : 20;
     const { paging, params: effectiveP, dateBounds, cutoff, cursorRawDates } = resolveSearchPagingWithDates(ctx, p);
-    const ops = parseAndValidateQueryOperators(queryText, 'search', { sourceId: typeof p.source_id === 'string' ? p.source_id : undefined });
+    const ops = callerQueryOperators(deadline, queryText, 'search', { sourceId: typeof p.source_id === 'string' ? p.source_id : undefined });
     emitQueryOperatorNotices(ctx, ops);
     const offset = paging.offset;
     // #3985: validated multi-type filter, threaded into both branches below.
@@ -1077,7 +1077,7 @@ const query: Operation = {
     // ctx.sourceId for callers that want to override (per-call multi-source
     // search). When the param is the literal '__all__', force-allow
     // cross-source mode (matches SearchOpts.sourceId contract).
-    const ops = parseAndValidateQueryOperators(queryText, 'query', { sourceId: sourceIdParam });
+    const ops = callerQueryOperators(deadline, queryText, 'query', { sourceId: sourceIdParam });
     emitQueryOperatorNotices(ctx, ops);
     const { dateBounds, cutoff } = resolveOpDateBounds(p);
     const typeFilter = await setup(() => reconcileTypeFilter(ctx, { ...querySourceScope, ...cutoff }, excludePrivate, types));
