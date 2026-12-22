@@ -27,7 +27,7 @@ export function shouldNudgeAfterSync(status: SyncResult['status']): boolean {
  */
 export function isFailedPartial(result: Pick<SyncResult, 'status' | 'reason'>): boolean {
   return result.status === 'partial'
-    && (result.reason === 'pull_failed' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial');
+    && (result.reason === 'pull_failed' || result.reason === 'unreadable_paths' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial');
 }
 
 /**
@@ -71,6 +71,19 @@ export async function maybeExtractionNudge(engine: BrainEngine, sourceId?: strin
     const lag = { total: d.total, actionable: d.stale, attendance_blocked: d.attendance_blocked, mention_due: d.mention_due, mention_last_pass_at: d.mention_last_pass_at };
     for (const line of extractionNudgeLines(lag, { sourceId })) serr(line);
   } catch { /* nudge is best-effort — never block sync on it */ }
+}
+
+export async function maybeDuplicateImportNotice(engine: BrainEngine, sourceId?: string, status?: string, firstSync = false): Promise<void> {
+  if (!sourceId || sourceId === 'default') return;
+  if (status !== undefined && status !== 'first_sync' && !(status === 'synced' && firstSync)) return;
+  try {
+    const { findDuplicateSourceOverlap, formatDuplicateImportWarning } = await import('../../core/duplicate-import-check.ts');
+    const overlap = await findDuplicateSourceOverlap(engine, sourceId);
+    if (!overlap.length) return;
+    for (const line of formatDuplicateImportWarning(sourceId, overlap, '[gbrain sync]').split('\n')) serr(line);
+  } catch (err) { // silent-read-ok: post-sync overlap notice is best-effort stderr advisory
+    (await import('../../core/engine-capability-refusal.ts')).rethrowCapabilityRefusal(err);
+  }
 }
 
 /**
@@ -155,6 +168,16 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
           `git pull failed — the local checkout may be behind its remote.`,
         );
         write(`  Fix the pull (see the warning above), then re-run 'gbrain sync' (last_commit unchanged; safe to retry).`);
+        break;
+      }
+      if (result.reason === 'unreadable_paths') {
+        write(
+          `Sync INCOMPLETE at ${result.fromCommit?.slice(0, 8) ?? '<initial>'}: ` +
+          (result.extract_error
+            ? `unreadable path(s) prevented link/timeline extraction; saved links were preserved.`
+            : `unreadable path(s) could not be checked on disk; kept live page(s).`),
+        );
+        write(`  Restore directory/file permissions (see the warning above), then re-run 'gbrain sync' (last_commit unchanged; safe to retry).`);
         break;
       }
       if (result.reason === 'connector_item_failures') {

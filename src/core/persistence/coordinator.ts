@@ -1,5 +1,5 @@
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -15,7 +15,7 @@ import { authorizeStoredRequest } from './authority.ts';
 import { hostIdFor } from './identity.ts';
 import { acquireWorktree, getWorktreeBinding, guardOwnership, type WorktreeBinding } from './ownership.ts';
 import { chargePreparationAttempt, clearResolvedRecovery, completeWrite, getWriteRequestById, lockCounters, markRecovering, prepareRecovery, releaseUnpublishedClaim } from './journal.ts';
-import type { WaitingOn } from './claim-phase.ts';
+import type { ClaimPhaseClock, WaitingOn } from './claim-phase.ts';
 import { PREPARATION_BUDGET_KEYS, preparationKind } from './preparation-budget.ts';
 import { chargeTransientInterruption, chargedInterruptionDetail, connectionCapFailure, transientDatabaseFailure, transientInterruption, type TransientInterruption } from './transient-retry.ts';
 export { connectionCapFailure, transientDatabaseFailure } from './transient-retry.ts';
@@ -34,8 +34,11 @@ import { queuePublicationEffects } from './effect-journal.ts';
 import { deferredReplayRefusal } from './refresh-barrier.ts';
 import { holdForImport } from './import-deferral.ts';
 import { adoptionRecoveryEvidence, adoptLocalEdit } from './local-edit-adoption.ts';
+import { FAST_IMPORT_OPERATION, tryFastImportHead } from './fast-import-head.ts';
+import { probeUncommittedAtConsumer, stampIntentAndReleaseClaim } from './uncommitted-precheck.ts';
+import { classifyPostPrepareDrift, refreshExpectedHeadPinUnderLock } from './drift-classify.ts';
 import { timePublicationStep } from './publication-timing.ts';
-import type { AppendedRange, GitCommitNote } from './effect-model.ts';
+import type { AppendedRange, GitCommitNote, GitHeadPin } from './effect-model.ts';
 import { authorizePageVisibility } from './page-visibility.ts';
 import { withNoRepoWriteThroughWarning } from '../write-through.ts';
 import { assertUnboundPublication, classifyUnboundPage, unboundWriteWarning } from './unbound-source.ts';
@@ -49,9 +52,12 @@ import { assertBundleRecoveryBinding, bundleFileHash, prepareBundleRecovery, pub
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { headCommit, landedCommit, PENDING_IMPORT, SYNC_HELD } from './pending-import.ts';
-import { CANONICAL_FILE_MISSING, CHECKOUT_REFUSAL_ORIGINS, sharedFileAudienceReason, type SharedFileAudienceReason, type CheckoutRefusalOrigin, GRANDFATHER_RETIRED, SOURCE_CHANGED_ORIGINS, type SourceChangedDetail, type SourceChangedOrigin, databaseRefusal, ownerExceptionFailure, stagingFailureDetail, withAttempt, type PublicationFailure, type PublicationFailureDetail, type PublicationStage } from './publication-failure.ts';
+import { CANONICAL_FILE_MISSING, CHECKOUT_REFUSAL_ORIGINS, sharedFileAudienceReason, type SharedFileAudienceReason, type CheckoutRefusalOrigin, GRANDFATHER_RETIRED, SOURCE_CHANGED_ORIGINS, type SourceChangedDetail, type SourceChangedOrigin, databaseRefusal, ownerExceptionFailure, stagingFailureDetail, trustLoweringFailureDetail, withAttempt, type PublicationFailure, type PublicationFailureDetail, type PublicationStage } from './publication-failure.ts';
+import { trustLoweringTiersOf } from '../trust/page-write.ts';
+import { timelineOmissionFailureDetail } from './timeline-omission.ts';
 import { SYNC_CURSOR_REPLACED, SYNC_PASS_SUPERSEDED } from './sync-checkpoint-replaced.ts';
 import { fenceFailureDetail } from '../fence-repair/refusal.ts';
+import { editFailureDetail } from './page-edit.ts';
 import { withdrawalFailureDetail } from '../facts/withdrawal.ts';
 import { faultPoint, withFaultPoints } from './fault-points.ts';
 import { recordPublicationFenceTrend } from '../fence-repair/census-store.ts';
@@ -59,7 +65,10 @@ import { segmentWriteScope } from '../page-body/ingest.ts';
 import { publicationBeliefOptions, withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { commitThroughDoor, doorCommitLanded, doorMarker, replayAfterDoorCommit, sourceCanonicalGit, strictChanged } from './git-door.ts';
+import { captureGitHeadPins } from './effect-git.ts';
+import { assertSkillBundleGitConsumers } from './journal.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
+import { assertFileBackedRetirementWorktree } from '../facts/fence-fact-append.ts';
 
 interface PreparedMutationBase {
   sourceExclusive?: boolean;
@@ -94,6 +103,11 @@ interface PreparedMutationBase {
    * this error instead of committed (forget_fact on an already-expired fact: its withdrawal is recorded, the answer is a refusal).
    */
   failure?: { code: string; message: string };
+  /**
+   * GST-5715 (Loop 3 #5): runs inside the publication transaction right after this request's claim lock is verified
+   * and BEFORE `lockPageKeys`, preserving lock order (`persistence_requests` before `page_keys`).
+   */
+  prePageLockValidate?(tx: BrainEngine): Promise<void>;
   validate?(tx: BrainEngine): Promise<void>;
   /**
    * #6712 PR 4b: runs in the publication transaction right after its effects are queued, so it sees the request's own
@@ -114,7 +128,7 @@ interface PreparedMutationBase {
  * A page file target; `publishMode` (Google pages) is the exact mode it publishes with, and its created directories get 0700.
  * `commit` (trusted local preparers only) rides the Git effect into the commit message.
  */
-export type PageMutationFile = MutationFile & { publishMode?: number; commit?: GitCommitNote };
+export type PageMutationFile = MutationFile & { publishMode?: number; commit?: GitCommitNote; expectedHeadPin?: GitHeadPin };
 /**
  * GBRA-190 G4 (D2): another page a page publication writes in the same transaction, under the same recovery record and
  * in the same Git commit as the request's own page (a withdrawal's other pages, or the memory/unattributed row a
@@ -126,13 +140,14 @@ export interface CompanionPage {
   slug: string;
   pageId: number | null;
   observedRevision: string | null;
+  lockOnly?: boolean;
   file?: PageMutationFile;
   validate?(tx: BrainEngine): Promise<void>;
   apply(tx: BrainEngine, preimage: PageSnapshot | null): Promise<unknown>;
 }
 export type PreparedMutation = PreparedMutationBase & (
   | { target?: 'page'; file?: PageMutationFile; files?: never; companions?: readonly CompanionPage[] }
-  | { target: 'skill_bundle'; file?: never; files: MutationFile[]; validate(tx: BrainEngine): Promise<void> }
+  | { target: 'skill_bundle'; file?: never; files: MutationFile[]; gitCommit?: GitCommitNote & { headPins?: Record<string, GitHeadPin> }; validate(tx: BrainEngine): Promise<void> }
 );
 export interface PublicationHooks {
   boundary?(name: 'prepared' | 'before_publication' | 'after_publication' | 'before_commit' | 'after_commit', request: WriteRequest): Promise<void>;
@@ -158,11 +173,12 @@ const requestFix = (row: WriteRequest): Action => row.principal_kind === 'local_
   ? readFix(`Reads request ${row.request_id}'s durable receipt: its state and recorded error, read-only.`, { argv: ['gbrain', 'write-request', '--', row.request_id] })
   : ownerStatusFix(row.source_id);
 const confinementCheck = 'Inspect the canonical owner before resubmitting anything; how to repair the checkout is the user\'s decision.';
-function localEditRefusal(message: string, row: WriteRequest, skill: boolean, when: string): OperationError {
+function localEditRefusal(message: string, row: WriteRequest, skill: boolean, when: string, target?: { root: string; path: string; pageId: number | null; expectedRevision: string | null }): OperationError {
   const review = skill ? `review the edited files of ${row.slug}` : `preview the difference with gbrain sources reconcile ${row.source_id} ${row.slug} --preview on the brain host and apply the resolved preview`;
-  return opError('source_changed', message,
+  const err = opError('source_changed', message,
     `A canonical file of ${row.slug} in source ${row.source_id} was edited outside gbrain ${when}, so it was not overwritten. Inspect request ${row.request_id} first; once it is final, ${review}, then submit the write again with a new request_id.`,
     { fix: requestFix(row) });
+  return !skill && target ? Object.assign(err, { postPrepareDrift: target }) : err;
 }
 function unexpectedRecoveryBytes(message: string, row: WriteRequest, when: string): OperationError {
   return opError('unexpected_file_bytes', message,
@@ -241,10 +257,14 @@ function requestError(error: unknown): PublicationFailure {
       ?? ((CHECKOUT_REFUSAL_ORIGINS as readonly unknown[]).includes(error.detail) ? { origin: error.detail as CheckoutRefusalOrigin } : undefined)
       // #6693: a refusal on a page whose file awaits import or is held by sync; the replay after import selects on it.
       ?? (error.code === 'source_changed' && (error.reason === PENDING_IMPORT || error.reason === SYNC_HELD) ? { origin: error.reason } : undefined)
+      ?? (error.code === 'source_changed' && error.reason === 'uncommitted_local_edit' ? { origin: 'uncommitted_local_edit' as const, reason: 'uncommitted_local_edit' as const } : undefined)
       ?? stagingFailureDetail(error)
       ?? (error.code === 'source_changed' ? sourceChangedDetail(error.message) : undefined)
       // A shared-file audience refusal keeps its closed reason, so the stored response names the same cause.
-      ?? sharedFileAudienceDetail(error);
+      ?? sharedFileAudienceDetail(error)
+      ?? trustLoweringFailureDetail(error, trustLoweringTiersOf(error))
+      ?? timelineOmissionFailureDetail(error)
+      ?? (editFailureDetail(error) as PublicationFailure['detail'] | undefined);
     return { code: error.code, message: error.message, ...(detail ? { detail } : {}) };
   }
   const refusal = databaseRefusal(error);
@@ -390,19 +410,34 @@ export async function releaseChargedInterruption(engine: BrainEngine, row: Write
 }
 
 export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRequest, error: unknown,
-  stage: PublicationStage = 'publication'): Promise<WriteRequest> {
+  stage: PublicationStage = 'publication', clock?: ClaimPhaseClock): Promise<WriteRequest> {
   const charged = await releaseChargedInterruption(engine, row, error, stage);
   if (charged) return charged;
+  // GST-6170: route post-prepare file-change refusals through the single shared Layer 1 classifier outside the worktree lock.
+  const postPrepare = await classifyPostPrepareDrift(engine, row, error, clock);
+  if (postPrepare && 'reprepare' in postPrepare) {
+    const released = await stampIntentAndReleaseClaim(engine, row, { post_prepare_reprepared: true }, 'frontmatter_drift_repreparing');
+    return 'released' in released ? released.released : released.claimLost;
+  }
+  const effectiveError = postPrepare && 'error' in postPrepare ? postPrepare.error : error;
+  // GST-5715: with persistence.fast_import_ahead on, a clean committed HEAD change on a single page imports inline first.
+  const fastImport = await tryFastImportHead(engine, row, effectiveError, clock);
+  if (fastImport && 'released' in fastImport) return fastImport.released;
+  if (fastImport && 'claimLost' in fastImport) return fastImport.claimLost;
   // GST-1601: with persistence.adopt_local_edits on for the source, a one-sided local edit is adopted and the write prepared again.
-  const adoption = await adoptLocalEdit(engine, row, error);
+  const adoption = await adoptLocalEdit(engine, row, effectiveError, clock);
   if (adoption && 'released' in adoption) return adoption.released;
   if (adoption && 'claimLost' in adoption) return adoption.claimLost;
-  const failure = withAttempt(requestError(adoption?.error ?? error), stage, engine);
+  // GST-5715: consumer fallback probe when a write admitted on a non-owner host hits a transient uncommitted edit.
+  const probed = await probeUncommittedAtConsumer(engine, row, effectiveError, clock);
+  if (probed && 'released' in probed) return probed.released;
+  if (probed && 'claimLost' in probed) return probed.claimLost;
+  const failure = withAttempt(requestError(adoption?.error ?? effectiveError), stage, engine);
   // GST-1582: with the refresh barrier on, a write refused because its file awaits an import waits for that import instead.
-  const held = failure.code === 'source_changed' ? await holdForImport(engine, row, error) : null;
+  const held = failure.code === 'source_changed' ? await holdForImport(engine, row, effectiveError) : null;
   if (held) return held;
-  if (mayReprepare(row, failure) || transientDatabaseFailure(error)) {
-    await releaseUnpublishedClaim(engine, row, transientDatabaseFailure(error) ? 'database_contention' : 'revision_changed_repreparing');
+  if (mayReprepare(row, failure) || transientDatabaseFailure(effectiveError)) {
+    await releaseUnpublishedClaim(engine, row, transientDatabaseFailure(effectiveError) ? 'database_contention' : 'revision_changed_repreparing');
     return (await getWriteRequestById(engine, row.id))!;
   }
   return engine.transaction(tx => completeWrite(tx, row, failureState(failure.code), {}, failure));
@@ -421,9 +456,22 @@ export async function publicationPostimage(tx: BrainEngine, row: WriteRequest, p
 /** The receipt fields every committed publication carries: revision, persistence mode and write-through. */
 export function decoratePublicationOutcome(row: WriteRequest, prepared: PreparedMutation, outcome: Record<string, unknown>,
   final: { revision: string } | null, fileCount: number, skill: boolean): void {
-  if (final) outcome.revision = final.revision;
+  if (final) {
+    outcome.revision = final.revision;
+    if (row.operation === 'remember' && (row.intent as { fence?: unknown } | null)?.fence === true && !prepared.noop) {
+      outcome.page_revision = final.revision;
+    }
+  }
+  if (row.operation === FAST_IMPORT_OPERATION) {
+    const headCommit = typeof (row.intent as { headCommit?: unknown } | null)?.headCommit === 'string'
+      ? (row.intent as { headCommit: string }).headCommit : undefined;
+    outcome.persistence = { mode: 'filesystem', file_written: false, git_state: 'committed', ...(headCommit ? { git_commit: headCommit } : {}) };
+    outcome.write_through = { written: false, skipped: FAST_IMPORT_OPERATION };
+    return;
+  }
+  const targetWritten = !skill && row.operation === 'remember' ? Boolean(prepared.file) : fileCount > 0;
   outcome.persistence = { mode: fileCount ? 'filesystem' : 'database', ...(fileCount ? { file_written: !prepared.noop } : {}), ...(skill ? { git_state: 'not_requested' } : {}) };
-  outcome.write_through = fileCount ? { written: !prepared.noop, ...(row.authority.heldFor ? { held_for: row.authority.heldFor } : {}) }
+  outcome.write_through = targetWritten ? { written: !prepared.noop, ...(row.authority.heldFor ? { held_for: row.authority.heldFor } : {}) }
     : { written: false, skipped: prepared.databaseOnlyReason ?? row.authority.databaseOnlyReason ?? (row.authority.heldFor ? 'db_only' : 'no_repo_configured'),
       ...(row.authority.heldFor ? { held_for: row.authority.heldFor } : {}) };
   if (prepared.databaseOnlyReason === 'mirror_read_only') outcome.storage = 'database_only';
@@ -490,8 +538,42 @@ function largeRecoveryRecord(row: WriteRequest, file: PageMutationFile, binding:
   return { record, bytes: Buffer.byteLength(JSON.stringify(record)) + prior.bytes + nextBytes + 4096 };
 }
 
+async function attachSkillBundleHeadPins(
+  engine: BrainEngine,
+  prepared: PreparedMutation,
+  files: readonly MutationFile[],
+  binding: WorktreeBinding,
+  row: WriteRequest,
+): Promise<void> {
+  if (prepared.target !== 'skill_bundle' || !prepared.gitCommit || !binding.local_path || !files.length) return;
+  if (row.worktree_id) await assertSkillBundleGitConsumers(engine, row.worktree_id, row.source_id);
+  const relPaths = files.map(file => relative(binding.local_path!, file.path).split(sep).join('/'));
+  const headPins = await captureGitHeadPins(binding.local_path, relPaths);
+  if (!headPins) {
+    throw opError('source_changed', 'Could not verify Git HEAD baseline before skill publication.',
+      `Git HEAD for source ${row.source_id} could not be read before publishing ${row.slug}, so no skill file was written. Inspect git status on the brain host, then retry with a new request_id.`,
+      { fix: ownerStatusFix(row.source_id) });
+  }
+  prepared.gitCommit = { ...prepared.gitCommit, headPins };
+}
+
+async function loadCompanionSnapshots(tx: BrainEngine, row: WriteRequest, companions: readonly CompanionPage[], noop: boolean): Promise<Map<string, PageSnapshot | null>> {
+  const snapshots = new Map<string, PageSnapshot | null>();
+  for (const companion of companions) {
+    const current = await tx.readPageSnapshot(companion.slug, { sourceId: row.source_id, includeDeleted: true });
+    if ((current?.page.id ?? null) !== companion.pageId) throw pageIdentityError(current != null || companion.pageId === null, 'A page this write also changes was deleted or recreated.');
+    if ((current?.revision ?? null) !== companion.observedRevision) throw new OperationError('revision_conflict', 'A page this write also changes changed during preparation.', 'Read its current revision and submit the updated intent with a new request_id.');
+    if (!companion.lockOnly) {
+      await assertUnboundPublication(tx, row, current?.page.source_path);
+      if (!noop && current && !current.page.deleted_at) await assertFileBackedRetirementWorktree(tx, row, companion.slug, current.page.source_path);
+    }
+    snapshots.set(companion.slug, current);
+  }
+  return snapshots;
+}
+
 export async function publishMutation(engine: BrainEngine, row: WriteRequest, prepared: PreparedMutation,
-  hostId = hostIdFor(engine), callerHooks: PublicationHooks = {}): Promise<WriteRequest> {
+  hostId = hostIdFor(engine), callerHooks: PublicationHooks = {}, clock?: ClaimPhaseClock): Promise<WriteRequest> {
   const hooks = withFaultPoints(callerHooks);
   let lock: NativeLockHandle | null = null;
   let releaseCapacity: (() => void) | null = null;
@@ -560,6 +642,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       if (!binding || !lock) throw opError('storage_error', 'Skill publication requires a canonical owner.',
         `Shared-skill request ${row.request_id} reached publication without this host holding source ${row.source_id}'s canonical worktree, so no skill file was written. Inspect the owner; the skill publishes only on the host that owns the source.`,
         { fix: ownerStatusFix(row.source_id) });
+      await attachSkillBundleHeadPins(engine, prepared, files, binding, row);
       const bundle = prepareBundleRecovery(files, binding, row);
       await prepareRecovery(engine, row, bundle.record, bundle.bytes);
       recovery = bundle.record;
@@ -595,7 +678,17 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         if ((current?.revision ?? null) !== page.observedRevision) {
           throw new OperationError('revision_conflict', PAGE_CHANGED_DURING_PREPARATION_MESSAGE, 'Read its current revision and submit the updated intent with a new request_id.');
         }
-        throw localEditRefusal('The canonical file changed after preparation.', row, skill, 'after the write was prepared, at an unchanged page revision');
+        throw localEditRefusal('The canonical file changed after preparation.', row, skill, 'after the write was prepared, at an unchanged page revision', !skill && !companions.length && built.length === 1 && page.slug === row.slug ? { root: record.root, path: record.path, pageId: current?.page.id ?? null, expectedRevision: page.observedRevision } : undefined);
+      }
+      for (const { record, file, page } of built) {
+        const pageFile = file as PageMutationFile;
+        if (!pageFile.expectedHeadPin || record.beforeHash !== pageFile.expectedBeforeHash) continue;
+        const pinCheck = await refreshExpectedHeadPinUnderLock(pageFile);
+        if (!pinCheck.ok) {
+          throw opError('source_changed', 'Git HEAD moved before publication.',
+            `Git HEAD for ${page.slug} in source ${row.source_id} moved after preparation (${pinCheck.reason}), so nothing was written. Inspect git status or run gbrain sources sync ${row.source_id}, then retry with a new request_id.`,
+            { detail: 'file_database_drift' });
+        }
       }
       if (built.length > 1 && (built.length > PAGES_RECOVERY_MAX_FILES || built.some(({ record }) => record.root !== built[0]!.record.root))) {
         throw opError('storage_error', 'A multi-page publication must stay under one canonical root.',
@@ -629,8 +722,9 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       if (!current || current.execution_token !== row.execution_token || current.state !== 'running') throw opError('write_claim_lost', 'Execution claim changed before publication.',
         `Another worker took over request ${row.request_id} (its execution claim expired or was reassigned) before this attempt published, so this attempt wrote nothing and the current holder decides the outcome. Inspect the request rather than resubmitting it.`,
         { fix: requestFix(row) });
+      await prepared.prePageLockValidate?.(tx);
       let snapshot: PageSnapshot | null = null;
-      const companionSnapshots = new Map<string, PageSnapshot | null>();
+      let companionSnapshots = new Map<string, PageSnapshot | null>();
       if (skill) await assertSharedSkillPersistence(tx, row.source_id);
       else {
         await guardKnowledgePages(tx);
@@ -643,17 +737,12 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         if ((snapshot?.page.id ?? null) !== row.page_id && !rememberAcceptsPageCreatedSince(row, snapshot)) throw pageIdentityError(snapshot != null || row.page_id === null, 'The accepted page was deleted or recreated.');
         await assertUnboundPublication(tx, row, snapshot?.page.source_path);
         if ((snapshot?.revision ?? null) !== prepared.observedRevision) throw new OperationError('revision_conflict', PAGE_CHANGED_DURING_PREPARATION_MESSAGE, 'Read its current revision and submit the updated intent with a new request_id.');
-        for (const companion of companions) {
-          const current = await tx.readPageSnapshot(companion.slug, { sourceId: row.source_id, includeDeleted: true });
-          if ((current?.page.id ?? null) !== companion.pageId) throw pageIdentityError(current != null || companion.pageId === null, 'A page this write also changes was deleted or recreated.');
-          if ((current?.revision ?? null) !== companion.observedRevision) throw new OperationError('revision_conflict', 'A page this write also changes changed during preparation.', 'Read its current revision and submit the updated intent with a new request_id.');
-          companionSnapshots.set(companion.slug, current);
-        }
+        companionSnapshots = await loadCompanionSnapshots(tx, row, companions, Boolean(prepared.noop));
       }
       await prepared.validate?.(tx);
       for (const companion of companions) await companion.validate?.(tx);
       // #5409: a file target prepared before the source became a read-only mirror is never published.
-      if (!skill && prepared.file && await sourceMirrorReadOnly(tx, row.source_id, true)) {
+      if (!skill && files.length > 0 && await sourceMirrorReadOnly(tx, row.source_id, true)) {
         throw new OperationError('source_changed', 'The source became a read-only mirror after this write was prepared; nothing was written to its checkout.',
           'Retry the write with a new request_id; it is now stored database-only.');
       }
@@ -706,7 +795,10 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       await recordPublicationFenceTrend(tx, row, outcome);
       // G2: a strict source's file is committed before its row; its Git effect only pushes.
       if (door) Object.assign(outcome.persistence as object, { git_state: 'committed', git_commit: await commitThroughDoor(door.root,
-        doorFiles.map((record, index) => ({ path: record.path, planned: record.afterHash, note: (files[index] as PageMutationFile | undefined)?.commit })), lock ?? undefined,
+        doorFiles.map((record, index) => {
+          const f = files[index] as PageMutationFile | undefined;
+          return { path: record.path, planned: record.afterHash, note: f?.commit, ...(f?.expectedHeadPin ? { expectedHeadPin: f.expectedHeadPin } : {}) };
+        }), lock ?? undefined,
         paths => Object.assign(outcome.persistence as object, { git_index_restored: paths })) });
       // D2: a multi-page publication's Git and embedding effects walk every page it wrote (effect-targets.ts targets).
       let pageTargets: { slug: string; page_id: number; revision: string }[] | undefined;
@@ -760,7 +852,10 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       await releaseUnpublishedClaim(engine, row, 'recovery_capacity');
       return (await getWriteRequestById(engine, row.id))!;
     }
-    return finishUnpublishedFailure(engine, row, error);
+    // Release capacity and native worktree lock BEFORE finishUnpublishedFailure so inline fast-import / adoption never self-deadlock on our own lock.
+    releaseCapacity?.(); releaseCapacity = null;
+    await lock?.release(); lock = null;
+    return finishUnpublishedFailure(engine, row, error, 'publication', clock);
   } finally {
     releaseCapacity?.();
     await lock?.release();

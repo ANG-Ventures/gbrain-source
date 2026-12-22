@@ -13,7 +13,7 @@
 use super::DigestInput;
 use crate::kv::{KvRead, scan_prefix};
 use crate::test_support::mem_kv;
-use crate::{OpenOptions, Store, SystemEnv, keys};
+use crate::{OpenOptions, Store, SystemEnv, keys, put_json};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -52,14 +52,40 @@ fn old_records(edit: impl FnOnce(&mut Vec<(Vec<u8>, Vec<u8>)>)) -> Arc<dyn crate
     kv
 }
 
+/// A test-owned reconstruction of the historical records with explicit known semantics.
+/// Production never adds context to an existing manifest: the raw historical fixture below
+/// remains an unknown old seed and must refuse unchanged.
+fn known_old_records(edit: impl FnOnce(&mut Vec<(Vec<u8>, Vec<u8>)>)) -> Arc<dyn crate::kv::Kv> {
+    let kv = old_records(edit);
+    let mut tx = kv.begin_write().unwrap();
+    let mut manifest: super::SeedManifest = crate::get_json(&*tx, &keys::meta(super::MANIFEST))
+        .unwrap()
+        .unwrap();
+    manifest.fingerprint_context = Some("native-v1".to_owned());
+    put_json(&mut *tx, &keys::meta(super::MANIFEST), &manifest).unwrap();
+    tx.commit().unwrap();
+    kv
+}
+
 /// The store the v0.60.766.0 seed wrote, opened by this build.
 fn old_store() -> Store {
     Store::open_kv(
-        old_records(|_| {}),
+        known_old_records(|_| {}),
         Arc::new(SystemEnv),
         OpenOptions::default(),
     )
     .unwrap()
+}
+
+#[test]
+fn a_historical_seed_without_fingerprint_context_refuses_without_changing_bytes() {
+    let kv = old_records(|_| {});
+    let before = dump(&*kv.snapshot().unwrap());
+    let err = Store::open_kv(kv.clone(), Arc::new(SystemEnv), OpenOptions::default())
+        .err()
+        .expect("an unknown old seed must refuse");
+    assert_eq!(err.code, crate::error::SHADOW_RESEED_REQUIRED);
+    assert_eq!(dump(&*kv.snapshot().unwrap()), before);
 }
 
 /// A store this build seeds from the same rows, with the same digests.
@@ -67,6 +93,9 @@ fn new_store() -> Store {
     let rows: Value = serde_json::from_str(ROWS).unwrap();
     let store = crate::test_support::store();
     let seed_id = rows["seed_id"].as_str().unwrap();
+    store
+        .configure_seed_fingerprint_context(seed_id, "native-v1")
+        .unwrap();
     for rel in rows["relations"].as_array().unwrap() {
         let batch: Vec<super::SeedRow> = serde_json::from_value(rel[1].clone()).unwrap();
         let digests: Vec<DigestInput> = (0..batch.len())
@@ -175,8 +204,13 @@ fn oauth_clients_the_old_seed_wrote_read_as_this_builds_seed_stores_them() {
 
 #[test]
 fn an_old_store_opens_on_the_new_format_and_says_so() {
+    // The 766 addon's seed follows historical native encoding steps (6, then 7), then current native
+    // records format 25 and validated seeded number 28.
     let old = old_store();
-    assert_eq!(old.info().format_version, crate::format::FORMAT_VERSION);
+    assert_eq!(
+        old.info().format_version,
+        crate::format::SEEDED_FORMAT_VERSION
+    );
     const { assert!(crate::format::FORMAT_VERSION > 5) };
     let read = old.read().unwrap();
     let stored: Value = crate::get_json(&*read, &keys::meta("format"))
@@ -184,14 +218,14 @@ fn an_old_store_opens_on_the_new_format_and_says_so() {
         .unwrap();
     assert_eq!(
         stored["format_version"],
-        json!(crate::format::FORMAT_VERSION)
+        json!(crate::format::SEEDED_FORMAT_VERSION)
     );
 }
 
 #[test]
 fn an_old_record_this_build_cannot_carry_refuses_the_open_with_the_reseed_steps() {
     // A generation record from the old seed that names a source the store does not hold.
-    let kv = old_records(|records| {
+    let kv = known_old_records(|records| {
         for (k, v) in records.iter_mut() {
             if k.starts_with(&[keys::FACT, 0x0E]) {
                 let mut g: Value = serde_json::from_slice(v).unwrap();
@@ -236,7 +270,7 @@ fn the_reseed_steps_end_with_the_two_step_start_that_turns_shadow_mode_on() {
 
 #[test]
 fn a_refused_open_gives_the_steps_that_turn_shadow_mode_back_on() {
-    let kv = old_records(|records| {
+    let kv = known_old_records(|records| {
         for (k, v) in records.iter_mut() {
             if k.starts_with(&[keys::FACT, 0x0E]) {
                 let mut g: Value = serde_json::from_slice(v).unwrap();
@@ -260,7 +294,7 @@ fn a_refused_open_gives_the_steps_that_turn_shadow_mode_back_on() {
 /// Opens the v0.60.766.0 records on a record store whose write transactions fail with `code` on
 /// the keys `fail_on` accepts; the open must report that error as it is, and change nothing.
 fn open_old_records_on_failing_disk(code: &'static str, fail_on: fn(&[u8]) -> bool) {
-    let inner = old_records(|_| {});
+    let inner = known_old_records(|_| {});
     let before = dump(&*inner.snapshot().unwrap());
     let kv: Arc<dyn crate::kv::Kv> = Arc::new(crate::test_support::FaultyKv {
         inner: inner.clone(),
@@ -318,18 +352,26 @@ fn dump(read: &dyn KvRead) -> Vec<(Vec<u8>, Vec<u8>)> {
 
 /// The records that differ between two stores seeded from the same rows at different times or
 /// with different ids: the brain id, the clocks, the record file's own counters, and the shared
-/// skill catalog's random token secret (`x 0x04`), which a fresh store writes and an older store
-/// gets the first time it is read (`Store::shared_skill_token_secret`).
+/// skill catalog's random token secret (`x 0x0d`), which a fresh store writes and an older store
+/// gets the first time it is read (`Store::shared_skill_token_secret`), and the stamp a new seed writes
+/// (`owner_only_marks::MIRROR_MARKER`), which an old seed never wrote.
 fn volatile(key: &[u8]) -> bool {
     [
         b"Mformat".as_slice(),
         b"Mshadow_seed",
+        b"Mowner_only_mirror",
         b"M\0seq",
         b"Ctrust.backfill_completed_at",
         b"Cwrite_gate.scan_baseline",
-        &[keys::ACCESS_MEMBERS, 0x04],
+        // The fact write-token counter (facts.rs WRITE_TOKEN_COUNTER) and, below, each fact's
+        // write-token stamp are this build's own `xmin`-like records: a fresh store writes them,
+        // the v0.60.766 seed predates them, and no old-seed record is affected.
+        b"Mnext_fact_write_token",
+        &[keys::ACCESS_MEMBERS, crate::shared_skill_members::STATE],
     ]
     .contains(&key)
+        // A fact row's write-token stamp (facts.rs `fact_write_token_key`: FACT, 0x12, id).
+        || key.starts_with(&[crate::keys::FACT, 0x12])
 }
 
 /// A record with the fields a fresh store draws at random or from its clock taken out: the
@@ -345,9 +387,31 @@ fn steady(key: &[u8], value: &[u8]) -> Vec<u8> {
     serde_json::to_vec(&source).unwrap()
 }
 
+/// The old seed dropped global marks and wrote no held record, so its store cannot be read as open until a reseed.
+#[test]
+fn an_old_seeded_store_reads_owner_only_closed_and_held_and_a_new_one_open() {
+    let state = |s: &Store| {
+        let state = s.owner_only_mark_state().unwrap();
+        (
+            state.held,
+            state.closed,
+            state.row_security,
+            state.mirror_gap,
+        )
+    };
+    assert_eq!(
+        state(&old_store()),
+        (true, true, false, Some("absent".to_owned()))
+    );
+    assert_eq!(state(&new_store()), (false, false, false, None));
+}
+
 #[test]
 fn every_record_the_old_seed_wrote_matches_this_builds_seed() {
     let (old, new) = (old_store(), new_store());
+    // This build's writes leave keyword postings pending until a fold (store format 13); fold them
+    // so both stores hold the postings themselves.
+    new.write(|w| crate::keyword::fold_pending(w)).unwrap();
     let old = dump(&*old.read().unwrap());
     let new = dump(&*new.read().unwrap());
     let keep = |records: Vec<(Vec<u8>, Vec<u8>)>| -> std::collections::BTreeMap<Vec<u8>, Vec<u8>> {

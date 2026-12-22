@@ -8,7 +8,7 @@
  * `rerank_budget`, with no reranker-failure audit row; with no deadline the
  * reranker runs as before. Serial: mutates the module-global gateway.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -199,6 +199,18 @@ describe('hybridSearch with a caller deadline (t_b0ef077a)', () => {
     // Cut at the budget: the 5000 ms reranker was aborted, it did not answer.
     expect(calls.aborted).toBe(1);
     expect(failureAuditFiles().length).toBe(before);
+  });
+
+  test('a long user turn reaches both lexical arms cut to the cap', async () => {
+    configure();
+    __setRerankTransportForTests(slowReranker(1, { n: 0 }) as any);
+    const long = Array.from({ length: 1200 }, (_, i) => `word${i}`).join(' ');
+    const seen: Record<'keyword' | 'title', string[]> = { keyword: [], title: [] };
+    const kw = spyOn(engine, 'searchKeyword').mockImplementation(async (q, o) => { if (!o?.orFill) seen.keyword.push(q); return []; });
+    const ti = spyOn(engine, 'searchTitles').mockImplementation(async (q) => { seen.title.push(q); return []; });
+    try { await hybridSearch(engine, long, { limit: 5, expansion: false }); } finally { kw.mockRestore(); ti.mockRestore(); }
+    expect(seen.keyword[0]).toBe(capLexicalQuery(long));
+    expect(seen.title[0]).toBe(capLexicalQuery(long));
   });
 
   test('deadline already spent: reranker not called, stamped budget_exhausted', async () => {

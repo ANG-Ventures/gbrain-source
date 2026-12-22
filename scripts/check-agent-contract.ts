@@ -65,8 +65,14 @@ export interface Hit { rule: Rule; file: string; line: number; text: string }
  * belongs here; it goes through interaction.ts (readLine / promptYesNo).
  */
 export const INTERACTIVE_IO_ALLOW: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'src/commands/hook-policy.ts': {
+    'process.stdin.on': 'harness policy hook payload: bounded stream read under the hook deadline (a hook never blocks the agent)',
+  },
   'src/commands/hook.ts': {
     'process.stdin.on': 'harness hook payload: bounded, fail-open stream read with its own hard timeout (a hook never blocks the agent)',
+  },
+  'src/commands/relay-v2-worker.ts': {
+    'process.stdin.on': 'Claude Code PreToolUse/Elicitation hook-bridge payload: bounded, fail-closed stream read under the hook deadline',
   },
   'src/shadow/child.ts': {
     createInterface: 'stdin IS the data: the shadow supervisor pipes mirrored reads to its child line by line until EOF',
@@ -262,7 +268,7 @@ function literalProp(obj: ts.ObjectLiteralExpression, name: string): string | un
 /** Read-only invocations a verify step may always name (doctor --only is the canonical one). */
 const STATIC_READ_ONLY = new Set(['doctor', 'errors', 'status', 'get', 'search', 'query', 'list', 'write-request', 'write-requests', 'whoami', 'stats']);
 /** Read-only subcommands of otherwise-mutating commands. */
-const READ_ONLY_SUBCOMMANDS = new Set(['config get', 'sources list', 'sources status', 'files list', 'jobs get', 'jobs stats', 'jobs list', 'auth list', 'auth clients', 'backup status', 'engine status',
+const READ_ONLY_SUBCOMMANDS = new Set(['config get', 'sources list', 'sources status', 'episodes status', 'files list', 'jobs get', 'jobs stats', 'jobs list', 'auth list', 'auth clients', 'backup status', 'backup verify-store', 'engine status',
   // Engine graduation: --status and --plan are zero-mutation (pre-connect; no schema migration, no target DDL).
   'migrate --status', 'migrate --plan',
   // Reads the pack resolution only; never connects without a configured brain (#6090).
@@ -290,7 +296,9 @@ const READ_ONLY_SUBCOMMANDS = new Set(['config get', 'sources list', 'sources st
   // #7179: per-page search state; reads page, chunk, budget and hold rows plus Git objects, writes nothing.
   'pages status',
   // G1/G7a: the git-gap census reads pages and Git objects in read-only transactions and writes nothing.
-  'sources git-gap']);
+  'sources git-gap',
+  // Agent Relay v2 read-only session inspection commands (GST-6032).
+  'relay session status', 'relay session list', 'relay session tail']);
 
 function tsFiles(dir: string): string[] {
   if (!existsSync(dir)) return [];

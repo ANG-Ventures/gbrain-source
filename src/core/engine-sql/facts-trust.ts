@@ -11,14 +11,13 @@ import { claimBucketSql } from '../facts/typed-claim.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
 import { factsFtsDocument, getFtsLanguage, headStemsSql } from '../fts-language.ts';
-import { ownerReadPolicyFragment, privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, readPolicyFragment, remoteProvenanceFloorSql, remoteReadFloorSql } from '../search/private-visibility.ts';
-import { factVisibilitySql, grantedPrivateFactSql, onOwnedMemoryPageSql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
+import { privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, remoteProvenanceFloorSql, remoteReadFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
+import { factOriginAllowedInSourceSql, factVisibilitySql, grantedPrivateFactSql, memberWithdrawalReadableSql, onOwnedMemoryPageSql, replacementTargetPrivacySql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { MARK_NEEDS_REDERIVE_SQL } from '../facts/derivation-inputs.ts';
 import { eligibleFactEmbedding, OVERSIZED_SCAN_CAP, staleFactEmbedding } from '../facts/embedding-identity.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import type { FactCandidate as ReplacementFact } from '../facts/single-prepare.ts';
-import { quarantinedProvenanceFilterFragment } from '../quarantine.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { claimPendingSql } from '../trust/claim-state.ts';
 import { escapeLikePattern } from '../cjk.ts';
@@ -74,6 +73,7 @@ export const FACT_POOL_COLUMNS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_
  * renders it (`poolPredicate`) for its arms that still run through executeRaw; the placeholders number the same way.
  */
 export function poolWhere(scope: FactPoolScope, filters: FactPoolFilters | undefined): SqlFragment {
+  if (Array.isArray(scope.sourceIds) && scope.sourceIds.length === 0) return sqlFragment`FALSE`;
   const sources = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
   const clauses: SqlFragment[] = [
     filters?.includeExpired
@@ -82,7 +82,6 @@ export function poolWhere(scope: FactPoolScope, filters: FactPoolFilters | undef
     filters?.includeExpired
       ? sqlFragment`f.source != ALL(${factsAuditSources()}::text[])`
       : sqlFragment`(f.valid_until IS NULL OR f.valid_until > now()) AND f.source != ALL(${factsAuditSources()}::text[])`,
-    sqlFragment`${trustedSql(quarantinedProvenanceFilterFragment('f'))}`,
     ...(scope.worldOnly ? [sqlFragment`${trustedSql(factVisibilitySql('f', ['world']))}`] : []),
     ...(scope.excludePrivate ? [sqlFragment`${trustedSql(privateProvenanceFilterUnderPolicy('f'))}`] : []),
     sqlFragment`${trustedSql(projectionEligibleSql('facts', 'f', { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }))}`,
@@ -158,11 +157,11 @@ export function relevanceSimilarity(vector: RelevanceVector | null): SqlFragment
  * statements) cannot see the source arrays, estimates one matching fact and
  * nests the policy anti-joins over every match: about 9x slower at 100k facts.
  */
-function customPlan<T>(transaction: EngineRawTransaction, fragment: SqlFragment): Promise<T[]> {
+function customPlan<T>(transaction: EngineRawTransaction, fragment: SqlFragment, jitOff = false): Promise<T[]> {
   const { text, params } = renderFragment(fragment);
   return transaction(async raw => {
     await raw('SET LOCAL plan_cache_mode = force_custom_plan');
-    return raw<T>(text, params);
+    return raw<T>(text, params, jitOff ? { jitOff: true } : undefined);
   });
 }
 
@@ -175,11 +174,12 @@ function customPlan<T>(transaction: EngineRawTransaction, fragment: SqlFragment)
  */
 export async function listFactsForRelevance(raw: EngineRawRead, transaction: EngineRawTransaction, q: FactRelevanceQuery): Promise<FactRelevanceRow[]> {
   const sim = relevanceSimilarity(q.vector);
+  const jitOff = Boolean(q.scope.excludePrivate || q.filters?.includeExpired);
   if (q.arm === 'keyword') {
     const doc = trustedSql(factsFtsDocument('f'));
     const tsq = sqlFragment`NULLIF(replace(plainto_tsquery('${trustedSql(getFtsLanguage())}'::regconfig, ${q.terms ?? ''})::text, ' & ', ' | '), '')::tsquery`;
     return customPlan<FactRelevanceRow>(transaction, sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${sim} FROM facts f WHERE ${poolWhere(q.scope, q.filters)} AND ${doc} @@ ${tsq}
-       ORDER BY ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT ${q.limit}`);
+       ORDER BY ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT ${q.limit}`, jitOff);
   }
   const named = q.entity!;
   // GST-3170: a future-dated fact ranks as of when it was written, and #10288 an undated one as of when it was saved;
@@ -192,7 +192,7 @@ export async function listFactsForRelevance(raw: EngineRawRead, transaction: Eng
        ORDER BY ${ranked} LIMIT ${q.limit}`
     : sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${sim} FROM facts f WHERE ${poolWhere(q.scope, { ...q.filters, includeExpired: true })} AND ${endedFactSql()} AND f.source_id = ${named.sourceId} AND f.entity_slug = ${named.slug}
        ORDER BY ${ranked} LIMIT ${q.limit}`);
-  return raw<FactRelevanceRow>(text, params);
+  return raw<FactRelevanceRow>(text, params, jitOff || q.arm !== 'entity' ? { jitOff: true } : undefined);
 }
 
 export interface UncomparableFactsQuery {
@@ -220,7 +220,7 @@ export async function countUncomparableFacts(raw: EngineRawRead, transaction: En
   const rows = await customPlan<{ source_id: string; n: number | string }>(transaction,
     sqlFragment`WITH u AS MATERIALIZED (${uncomparable})
      SELECT f.source_id, count(*) AS n FROM facts f WHERE f.id IN (SELECT id FROM u) AND ${poolWhere(q.scope, q.filters)}
-     GROUP BY f.source_id ORDER BY count(*) DESC, f.source_id COLLATE "C"`);
+     GROUP BY f.source_id ORDER BY count(*) DESC, f.source_id COLLATE "C"`, Boolean(q.scope.excludePrivate || q.filters?.includeExpired));
   return rows.map(r => ({ source_id: r.source_id, n: Number(r.n) }));
 }
 
@@ -284,7 +284,7 @@ export async function matchSavedFacts(raw: EngineRawRead, q: SavedFactsMatchQuer
        WHERE cardinality(m.matched) >= CASE WHEN m.cue THEN LEAST(2, m.need) ELSE m.need END) p
        WHERE p.pool_rank <= 200
        ORDER BY cardinality(p.matched) DESC, p.at DESC, p.id DESC`);
-  return raw<SavedFactMatchRow>(text, params);
+  return raw<SavedFactMatchRow>(text, params, q.pats.some(Boolean) || q.excludePrivate ? { jitOff: true } : undefined);
 }
 
 /** Rows `readEntityNewestFacts` reads, so copies of one claim collapse before the caller's cap (#7043). */
@@ -355,6 +355,7 @@ export interface StandingPreferenceRow { id: number; source_id: string; kind: st
 export async function listStandingPreferences(raw: EngineRawRead, opts: { sourceId?: string; since?: Date }): Promise<StandingPreferenceRow[]> {
   const { text, params } = renderFragment(sqlFragment`SELECT f.id, f.source_id, f.kind, f.fact, f.trust_tier, f.source_markdown_slug AS slug, f.created_at FROM facts f
       WHERE f.kind IN ('preference', 'commitment') AND f.trust_tier IN ('agent_written', 'unknown', 'external_untrusted') AND f.expired_at IS NULL
+        AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
         AND NOT (f.trust_tier = 'unknown' AND EXISTS (SELECT 1 FROM sources cs WHERE cs.id = f.source_id AND ${trustedSql(claimPendingSql('cs'))}))
         AND (${opts.sourceId ?? null}::text IS NULL OR f.source_id = ${opts.sourceId ?? null}) AND (${opts.since?.toISOString() ?? null}::timestamptz IS NULL OR f.created_at >= ${opts.since?.toISOString() ?? null})
         AND EXISTS (SELECT 1 FROM write_gate_receipts r WHERE r.target_table = 'facts' AND r.target_id = f.id::text
@@ -371,7 +372,7 @@ export async function listLexicalContestCandidates(raw: EngineRawRead,
     ? sqlFragment`source_markdown_slug = ${opts.pageSlug}`
     : sqlFragment`(${null as string | null}::text IS NULL AND NOT ${trustedSql(onOwnedMemoryPageSql('facts'))})`;
   const { text, params } = renderFragment(sqlFragment`SELECT id, fact, trust_tier FROM facts WHERE source_id = ${opts.sourceId} AND entity_slug = ${opts.entitySlug} AND kind = ${opts.kind} AND visibility = ${opts.visibility}
-       AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND ${trustedSql(trustRankSql('trust_tier'))} > ${TRUST_TIER_RANK[opts.writer] ?? 0}::int
+       AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))} AND ${trustedSql(trustRankSql('trust_tier'))} > ${TRUST_TIER_RANK[opts.writer] ?? 0}::int
        AND ${page}
      ORDER BY id DESC LIMIT 200`);
   return raw(text, params);
@@ -383,13 +384,19 @@ export async function listLexicalContestCandidates(raw: EngineRawRead,
  */
 export async function listRestatedPrivateCopies(raw: EngineRawRead,
   opts: { sourceId: string; claim: string; entity: string | null; writer: TrustTier }): Promise<Array<{ id: number; visibility: string; trust_tier: string }>> {
-  const { text, params } = renderFragment(sqlFragment`SELECT f.id, f.visibility, f.trust_tier FROM facts f WHERE f.source_id = ${opts.sourceId} AND f.fact = ${opts.claim} AND f.visibility <> 'world'
+  const candidate = renderFragment(sqlFragment`SELECT f.id, f.visibility, f.trust_tier FROM facts f WHERE f.source_id = ${opts.sourceId} AND f.fact = ${opts.claim} AND f.visibility <> 'world'
        AND f.entity_slug IS NOT DISTINCT FROM ${opts.entity}::text AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now()) AND ${trustedSql(trustRankSql('f.trust_tier'))} > ${TRUST_TIER_RANK[opts.writer] ?? 0}::int
-       AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = ${opts.sourceId} AND w.fact = ${opts.claim} AND w.visibility = 'world' AND w.expired_at IS NULL
-         AND w.entity_slug IS NOT DISTINCT FROM ${opts.entity}::text
-         AND (w.valid_until IS NULL OR w.valid_until > now()))
      ORDER BY f.id LIMIT 1`);
-  return raw(text, params);
+  const found = await raw<{ id: number; visibility: string; trust_tier: string }>(candidate.text, candidate.params);
+  if (!found.length) return [];
+  const world = withoutCallerAccess(() => renderFragment(sqlFragment`SELECT 1 AS hit FROM facts w WHERE w.source_id = ${opts.sourceId} AND w.fact = ${opts.claim} AND w.visibility = 'world' AND w.expired_at IS NULL
+         AND w.entity_slug IS NOT DISTINCT FROM ${opts.entity}::text
+         AND (w.valid_until IS NULL OR w.valid_until > now())
+         AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))}
+         AND ${trustedSql(factOriginAllowedInSourceSql('w', { requireUnrestrictedEntity: true }))}
+     LIMIT 1`));
+  const worldHit = await raw<{ hit: number }>(world.text, world.params, { jitOff: true });
+  return worldHit.length ? [] : found;
 }
 
 /**
@@ -412,6 +419,36 @@ export async function listFactsFromQuotedPages(raw: EngineRawRead,
          WHEN f.source = $5::text AND left(f.source_session, length($6::text)) = $6::text THEN substr(f.source_session, length($6::text) + 1) END)))`,
     [[...new Set(opts.ids.map(Number))], [...opts.pageTypes], syncSource, syncPrefix, putSource, putPrefix]);
   return rows.map(r => Number(r.id));
+}
+
+/** One page a fact was taken from (`listFactQuotedPageMatches`): the page, and whether it changed after the fact was saved. */
+export interface FactQuotedPageMatch { id: number; page_id: number; source_id: string; slug: string; type: string; changed: boolean }
+
+/**
+ * Every page of a type in `pageTypes` that a fact of `ids` was taken from, by the same three routes as
+ * `listFactsFromQuotedPages` (the page that holds the fact, a recorded derivation input, the page a backstop fact's
+ * `source_session` names; any page row counts, a soft-deleted one too). One row per fact and page, by fact id then page
+ * id. `changed`: the page was updated after the fact was saved, or one of its saved versions was taken after it (a missing
+ * timestamp counts as changed). search/transcript-quote.ts does not quote a fact whose every such page is an unchanged,
+ * verified operator-authored meeting.
+ */
+export async function listFactQuotedPageMatches(raw: EngineRawRead,
+  opts: { ids: readonly number[]; pageTypes: readonly string[]; backstop: readonly [readonly [string, string], readonly [string, string]] }): Promise<FactQuotedPageMatch[]> {
+  if (!opts.ids.length) return [];
+  const [[syncSource, syncPrefix], [putSource, putPrefix]] = opts.backstop;
+  const rows = await raw<{ id: number | string; page_id: number | string; source_id: string; slug: string; type: string; changed: boolean }>(
+    `SELECT DISTINCT f.id, m.page_id, m.source_id, m.slug, m.type, m.changed FROM facts f CROSS JOIN LATERAL (
+       SELECT p.id AS page_id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.type = ANY($2::text[])
+       UNION ALL
+       SELECT p.id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM derivation_inputs d JOIN pages p ON p.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+         WHERE d.derived_table = 'facts' AND d.derived_id = f.id::text AND d.input_table = 'pages' AND p.type = ANY($2::text[])
+       UNION ALL
+       SELECT p.id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM pages p WHERE p.source_id = f.source_id AND p.type = ANY($2::text[]) AND p.slug = (CASE
+         WHEN f.source = $3::text AND left(f.source_session, length($4::text)) = $4::text THEN substr(f.source_session, length($4::text) + 1)
+         WHEN f.source = $5::text AND left(f.source_session, length($6::text)) = $6::text THEN substr(f.source_session, length($6::text) + 1) END)
+     ) m WHERE f.id = ANY($1::bigint[]) ORDER BY f.id, m.page_id`,
+    [[...new Set(opts.ids.map(Number))], [...opts.pageTypes], syncSource, syncPrefix, putSource, putPrefix]);
+  return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), source_id: r.source_id, slug: r.slug, type: r.type, changed: r.changed === true }));
 }
 
 /** Of `ids`, the facts whose stored tier ranks at or above `floor`; an id with no row is not among them. */
@@ -491,7 +528,7 @@ export async function listCaptureDuplicateCandidates(raw: EngineRawRead,
   opts: { sourceId: string; visibilities: string[]; fact: string; attributedTo: string | null; replacingPage: string | null; scanLimit: number }): Promise<CaptureDuplicateCandidateRow[]> {
   if (!Number.isFinite(opts.scanLimit)) throw new Error('listCaptureDuplicateCandidates: scanLimit must be a number');
   const limit = `${opts.scanLimit}`;
-  const { text } = renderFragment(sqlFragment`${trustedSql(CAPTURE_DUP_HEAD)}${trustedSql(onOwnedMemoryPageSql('facts'))}${trustedSql(CAPTURE_DUP_ORDER)}${trustedSql(limit)}`);
+  const { text } = renderFragment(sqlFragment`${trustedSql(CAPTURE_DUP_HEAD)}${trustedSql(onOwnedMemoryPageSql('facts'))} AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}${trustedSql(CAPTURE_DUP_ORDER)}${trustedSql(limit)}`);
   return raw<CaptureDuplicateCandidateRow>(text, [opts.sourceId, opts.visibilities, opts.fact, opts.attributedTo ?? null, opts.replacingPage ?? null]);
 }
 
@@ -503,9 +540,11 @@ export async function computeFactFingerprints(raw: EngineRawRead, texts: string[
 
 const ACTIVE_CLAIMS_HEAD = `WITH f AS (
   SELECT id, entity_slug, visibility, claim_metric, claim_value, claim_unit, claim_period, COALESCE(valid_from, created_at) AS at, source_markdown_slug, `;
-const ACTIVE_CLAIMS_TAIL = ` AS bucket
+const ACTIVE_CLAIMS_WHERE_HEAD = ` AS bucket
     FROM facts
    WHERE source_id = $1 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())
+     AND `;
+const ACTIVE_CLAIMS_WHERE_TAIL = `
      AND entity_slug IS NOT NULL AND claim_metric IS NOT NULL AND claim_value IS NOT NULL AND source <> ALL($2::text[]))
 SELECT `;
 const PAIR_JOIN_HEAD = `
@@ -528,7 +567,7 @@ const CLAIM_PAIR_ORDER = `
 
 /** The shared conflict-pair statement: the active typed claims of the source, joined to every older same-bucket different-value pair no proposal covers. */
 function claimPairs(select: SqlFragment, tail: SqlFragment): string {
-  return renderFragment(sqlFragment`${trustedSql(ACTIVE_CLAIMS_HEAD)}${trustedSql(claimBucketSql('facts'))}${trustedSql(ACTIVE_CLAIMS_TAIL)}${select}${trustedSql(PAIR_JOIN_HEAD)}${trustedSql(onOwnedMemoryPageSql('n'))} OR ${trustedSql(onOwnedMemoryPageSql('o'))}${trustedSql(PAIR_JOIN_TAIL)}${tail}`).text;
+  return renderFragment(sqlFragment`${trustedSql(ACTIVE_CLAIMS_HEAD)}${trustedSql(claimBucketSql('facts'))}${trustedSql(ACTIVE_CLAIMS_WHERE_HEAD)}${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}${trustedSql(ACTIVE_CLAIMS_WHERE_TAIL)}${select}${trustedSql(PAIR_JOIN_HEAD)}${trustedSql(onOwnedMemoryPageSql('n'))} OR ${trustedSql(onOwnedMemoryPageSql('o'))}${trustedSql(PAIR_JOIN_TAIL)}${tail}`).text;
 }
 
 /**
@@ -691,6 +730,17 @@ export async function softDeleteDerivedPages(raw: EngineRawRead, ids: number[], 
  */
 export async function markNeedsRederive(raw: EngineRawRead, table: string, ids: string[], sourceId: string, requestId: string | null, reason: string, hiddenNow: string[]): Promise<void> {
   await raw(MARK_NEEDS_REDERIVE_SQL, [table, ids, sourceId, requestId, reason, hiddenNow]);
+  if (table === 'takes' && ids.length > 0) {
+    const numeric = ids.filter(id => /^(0|[1-9][0-9]{0,17})$/.test(id) || (/^[1-9][0-9]{18}$/.test(id) && id <= '9223372036854775807'));
+    if (numeric.length > 0) {
+      await raw(
+        `UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL
+          WHERE id IN (SELECT DISTINCT page_id FROM takes WHERE id = ANY($1::bigint[]))
+            AND (emotional_weight <> 0.0 OR emotional_weight_recomputed_at IS NOT NULL)`,
+        [numeric],
+      );
+    }
+  }
 }
 
 export interface MemberPageWithdrawalQuery {
@@ -702,34 +752,78 @@ export interface MemberPageWithdrawalQuery {
 }
 export interface WithdrawalRow { subject: string; withdrawn_at: string; visibility: 'world' | 'private' }
 
-function memberReadsSql(alias: string, q: Pick<MemberPageWithdrawalQuery, 'owner' | 'identity' | 'satisfied'>): string {
-  return q.owner ? ownerReadPolicyFragment(alias, q.identity, q.satisfied) : readPolicyFragment(alias, q.identity, true, q.satisfied);
-}
-
 const MEMBER_WITHDRAWAL_HEAD = `SELECT w.subject,w.visibility,w.withdrawn_at::text AS withdrawn_at FROM fact_withdrawals w
     WHERE w.source_id=$1 AND w.visibility=$2 AND w.fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
       AND (w.subject=$5::text OR ((w.subject='*' OR w.subject=$4::text) AND EXISTS (SELECT 1 FROM facts f
         WHERE f.source_id=w.source_id AND f.visibility=w.visibility AND f.expired_at IS NOT NULL
           AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3) AND `;
-const MEMBER_READABLE_HEAD = ` AND (f.source_markdown_slug = $5::text OR (`;
-const MEMBER_READABLE_OWNER = 'TRUE';
-const MEMBER_READABLE_WORLD = `f.visibility = 'world'`;
-const MEMBER_READABLE_PAGE = `
-    AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = f.source_id AND pp.slug = f.source_markdown_slug AND NOT `;
-const MEMBER_READABLE_ENTITY = `)
-    AND NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = f.source_id AND ep.slug = f.entity_slug AND NOT `;
-const MEMBER_WITHDRAWAL_TAIL = `))))))
+const MEMBER_WITHDRAWAL_PAGE_PARAM = '$5::text';
+const MEMBER_WITHDRAWAL_TAIL = `)))
     ORDER BY (w.subject<>'*') DESC, w.withdrawn_at DESC LIMIT 1`;
 
 /**
  * GST-2346: the withdrawal a remote save onto member page `page` meets, or null: the page's own withdrawals, and a withdrawal of
- * another subject only when a row it withdrew is one the page's member reads (a row on the page, or on pages it reads; for the
- * enabled brain owner any one).
+ * another subject only when a row it withdrew is one the page's member reads (a row on the page whose origin and entity pass,
+ * or on pages it reads including provenance/renames/derivation_inputs/owner-only lineage; for the enabled brain owner any one).
  */
 export async function readMemberPageWithdrawal(raw: EngineRawRead, q: MemberPageWithdrawalQuery): Promise<WithdrawalRow | null> {
-  const { text } = renderFragment(sqlFragment`${trustedSql(MEMBER_WITHDRAWAL_HEAD)}${trustedSql(withdrawalReachedFactSql('w', 'f'))}${trustedSql(MEMBER_READABLE_HEAD)}${trustedSql(q.owner ? MEMBER_READABLE_OWNER : MEMBER_READABLE_WORLD)}${trustedSql(MEMBER_READABLE_PAGE)}${trustedSql(memberReadsSql('pp', q))}${trustedSql(MEMBER_READABLE_ENTITY)}${trustedSql(memberReadsSql('ep', q))}${trustedSql(MEMBER_WITHDRAWAL_TAIL)}`);
+  const { text } = renderFragment(sqlFragment`${trustedSql(MEMBER_WITHDRAWAL_HEAD)}${trustedSql(withdrawalReachedFactSql('w', 'f'))} AND ${trustedSql(memberWithdrawalReadableSql('f', MEMBER_WITHDRAWAL_PAGE_PARAM, q))}${trustedSql(MEMBER_WITHDRAWAL_TAIL)}`);
   const [row] = await raw<WithdrawalRow>(text, [q.sourceId, q.visibility, q.fact, q.entitySlug, q.page]);
   return row ?? null;
+}
+
+export interface ClaimWithdrawalQuery {
+  sourceId: string; visibility: string; fact: string; entitySlug: string | null | undefined;
+  /** The owned memory page the save lands on (`ownedPageWithdrawalSubject`), or null: its withdrawals apply and the caller sees its rows. */
+  ownPage: string | null;
+  /** A remote caller: only withdrawals whose withdrawn rows pass the remote provenance floor, or that no row backs, count. */
+  excludePrivate?: boolean;
+}
+/** `hidden`: under `excludePrivate`, every withdrawn row backing the claim is one the caller cannot see (no `row` then). */
+export interface ClaimWithdrawal { hidden: boolean; row: WithdrawalRow | null }
+
+const CLAIM_SEEN_OWN_BACKING = ' OR COALESCE(f.source_markdown_slug = $5::text, false))';
+const CLAIM_SEEN_OWN_LEDGER = ' OR COALESCE(f.source_markdown_slug = $6::text, false))';
+const CLAIM_BACKING_HEAD = `SELECT
+        COALESCE(bool_or(`;
+const CLAIM_BACKING_HIDDEN = `), false) AS visible,
+        COALESCE(bool_or(NOT `;
+const CLAIM_BACKING_FROM = `), false) AS hidden
+      FROM facts f JOIN fact_withdrawals w ON w.source_id=f.source_id AND w.visibility=f.visibility
+        AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact),gbrain_fact_fingerprint_v1(f.fact))
+        AND `;
+const CLAIM_BACKING_WHERE = `
+      WHERE f.source_id=$1 AND f.visibility=$2 AND f.expired_at IS NOT NULL
+        AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3) AND (w.subject='*' OR w.subject=$4::text OR w.subject=$5::text)`;
+const CLAIM_LEDGER_HEAD = `SELECT w.subject,w.visibility,w.withdrawn_at::text AS withdrawn_at
+    FROM fact_withdrawals w LEFT JOIN facts f ON f.source_id=w.source_id AND f.visibility=w.visibility AND f.expired_at IS NOT NULL
+      AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact),gbrain_fact_fingerprint_v1(f.fact)) AND `;
+const CLAIM_LEDGER_HAVING = `
+    WHERE w.source_id=$1 AND w.visibility=$2 AND w.fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
+      AND (w.subject='*' OR w.subject=$4::text OR w.subject=$6::text)
+    GROUP BY w.subject,w.visibility,w.withdrawn_at
+    HAVING $5::boolean=false OR COALESCE(bool_or(`;
+const CLAIM_LEDGER_TAIL = `), false) OR NOT COALESCE(bool_or(f.id IS NOT NULL), false)
+    ORDER BY (w.subject<>'*') DESC, w.withdrawn_at DESC LIMIT 1`;
+
+/**
+ * The withdrawal a save of a forgotten claim meets (facts/single-prepare.ts factWithdrawnRefusal): the most specific
+ * subject first, then the newest withdrawal, among the withdrawals whose withdrawn rows the caller sees, or that no row
+ * backs. GST-359 D: a member saving to its own memory page sees that page's withdrawn rows.
+ */
+export async function readClaimWithdrawal(raw: EngineRawRead, q: ClaimWithdrawalQuery): Promise<ClaimWithdrawal> {
+  const floor = trustedSql(remoteProvenanceFloorSql('f'));
+  const reached = trustedSql(withdrawalReachedFactSql('w', 'f'));
+  if (q.excludePrivate) {
+    const seen = sqlFragment`(${floor}${trustedSql(CLAIM_SEEN_OWN_BACKING)}`;
+    const { text } = renderFragment(sqlFragment`${trustedSql(CLAIM_BACKING_HEAD)}${seen}${trustedSql(CLAIM_BACKING_HIDDEN)}${seen}${trustedSql(CLAIM_BACKING_FROM)}${reached}${trustedSql(CLAIM_BACKING_WHERE)}`);
+    const [backing] = await raw<{ visible: boolean; hidden: boolean }>(text, [q.sourceId, q.visibility, q.fact, q.entitySlug, q.ownPage]);
+    if (backing?.hidden && !backing.visible) return { hidden: true, row: null };
+  }
+  const seen = sqlFragment`(${floor}${trustedSql(CLAIM_SEEN_OWN_LEDGER)}`;
+  const { text } = renderFragment(sqlFragment`${trustedSql(CLAIM_LEDGER_HEAD)}${reached}${trustedSql(CLAIM_LEDGER_HAVING)}${seen}${trustedSql(CLAIM_LEDGER_TAIL)}`);
+  const [row] = await raw<WithdrawalRow>(text, [q.sourceId, q.visibility, q.fact, q.entitySlug, q.excludePrivate === true, q.ownPage]);
+  return { hidden: false, row: row ?? null };
 }
 
 /** The visibility of one fact of the source, or null. */
@@ -744,8 +838,6 @@ const REPLACEMENT_HEAD = `SELECT f.*,
         AND `;
 const REPLACEMENT_FROM = `) AS withdrawn
     FROM facts f WHERE f.id=$1 AND f.source_id=$2`;
-const REPLACEMENT_OWN_PAGE = ' AND (f.source_markdown_slug = $3 OR ';
-
 export interface ReplacementTargetQuery {
   targetId: number; sourceId: string;
   /** A remote caller: the target must pass the remote provenance floor. */
@@ -759,12 +851,18 @@ export interface ReplacementTargetQuery {
 export type ReplacementTargetRow = ReplacementFact & { withdrawn: boolean };
 
 /** The fact a `remember.replaces` names, with whether the withdrawal ledger covers it, or null. */
+const REPLACEMENT_OWN_PARAM = '$3';
+
+function replacementPrivacyClause(ownPage: string | null): string {
+  return replacementTargetPrivacySql('f', ownPage, REPLACEMENT_OWN_PARAM).sql;
+}
+
 export async function readReplacementTarget(raw: EngineRawRead, q: ReplacementTargetQuery): Promise<ReplacementTargetRow | null> {
-  const floor = trustedSql(remoteProvenanceFloorSql('f'));
-  const privacy = !q.excludePrivate ? sqlFragment``
-    : q.ownPage ? sqlFragment`${trustedSql(REPLACEMENT_OWN_PAGE)}${floor})` : sqlFragment` AND ${floor}`;
-  const { text } = renderFragment(sqlFragment`${trustedSql(REPLACEMENT_HEAD)}${trustedSql(withdrawalCoversFactSql('w', 'f'))}${trustedSql(REPLACEMENT_FROM)}${privacy}${q.lock ? sqlFragment` FOR UPDATE OF f` : sqlFragment``}`);
-  const [row] = await raw<ReplacementTargetRow>(text, q.excludePrivate && q.ownPage ? [q.targetId, q.sourceId, q.ownPage] : [q.targetId, q.sourceId]);
+  const originActive = trustedSql(projectionEligibleSql('facts', 'f', undefined, { includeWithdrawn: true, requireWithdrawalsReadable: true }));
+  const usesOwnParam = Boolean(q.excludePrivate && replacementTargetPrivacySql('f', q.ownPage, REPLACEMENT_OWN_PARAM).usesOwnParam);
+  const privacy = q.excludePrivate ? sqlFragment` AND ${trustedSql(replacementPrivacyClause(q.ownPage))}` : sqlFragment``;
+  const { text } = renderFragment(sqlFragment`${trustedSql(REPLACEMENT_HEAD)}${trustedSql(withdrawalCoversFactSql('w', 'f'))}${trustedSql(REPLACEMENT_FROM)} AND ${originActive}${privacy}${q.lock ? sqlFragment` FOR UPDATE OF f` : sqlFragment``}`);
+  const [row] = await raw<ReplacementTargetRow>(text, usesOwnParam ? [q.targetId, q.sourceId, q.ownPage] : [q.targetId, q.sourceId]);
   return row ?? null;
 }
 
@@ -815,12 +913,11 @@ export async function expireFactSuperseded(raw: EngineRawRead, factId: number, v
 }
 
 /**
- * Ends an active fact on `today` (a date) and expires it, as master's forget file-mirror stamp did. Runs in the caller's
- * transaction. PGLite casts the day text to midnight in the session TimeZone; postgres.js turns it into a Date
- * (`new Date(text)`), so Postgres stores UTC midnight; the Rust store stores UTC midnight.
+ * Ends an active fact on `today` (a YYYY-MM-DD date, stored as midnight UTC regardless of session TimeZone) and
+ * expires it, matching the Rust store. Runs in the caller's transaction.
  */
 export async function expireFactAtDate(raw: EngineRawRead, factId: number, today: string): Promise<void> {
-  await raw(`UPDATE facts SET valid_until = $1, expired_at = now()
+  await raw(`UPDATE facts SET valid_until = ($1::date::timestamp AT TIME ZONE 'UTC'), expired_at = now()
          WHERE id = $2 AND expired_at IS NULL`, [today, factId]);
 }
 

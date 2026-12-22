@@ -29,14 +29,15 @@ import type { SkillResolverView } from './skill-resolver.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import { gbrainPath, loadConfig } from '../../../core/config.ts';
+import { gbrainPath } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { peekLock } from '../../../core/pglite-lock.ts';
 import { harnessWiringEntry, httpStatusServerEntry, type ReadinessHarness } from '../../../core/readiness.ts';
 import { verifiedStatusMarkers } from '../../../core/serve-http-status-marker.ts';
 import { agentProcessMarker } from '../../../core/interaction.ts';
 import { resolveGbrainBin } from '../../../core/gbrain-bin.ts';
 import { enabledPluginLanes } from '../../../core/bootstrap/plugin-lanes.ts';
-import { claudeConfigDir, claudeUserSettingsPath, opencodeProjectConfigPath } from '../../../core/bootstrap/host-specs.ts';
+import { claudeConfigDir, claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeProjectConfigPath } from '../../../core/bootstrap/host-specs.ts';
 import { readReceipt } from '../../../core/bootstrap/format.ts';
 import { CODEX_PROJECT_CONFIG } from '../../../core/bootstrap/adopted-connections.ts';
 import { resolveGbrainHome } from '../../../core/gbrain-home.ts';
@@ -51,6 +52,7 @@ import { launcherLaneFindings, setupRerunArgv } from '../../../core/setup/launch
 import { readSetupReceipt } from '../../../core/setup/claude-code.ts';
 import { readCodexSetupReceipt } from '../../../core/setup/codex.ts';
 import { brainFirstTarget, inspectBrainFirst, isBrainFirstHarness, readBrainFirstLedger, renderBrainFirstBlock, type BrainFirstAccess } from '../../../core/setup/brain-first.ts';
+import { voiceHintViews, type VoiceHintView } from '../../setup-voice-hint.ts';
 
 export const HARNESS_SMOKE_TIMEOUT_MS = 15_000;
 export const HARNESS_HTTP_PROBE_TIMEOUT_MS = 3_000;
@@ -100,13 +102,22 @@ function bootstrapReceipt(): ReturnType<typeof readReceipt> {
   try { return readReceipt(resolveGbrainHome()); } catch { return null; }
 }
 
+function claudeUserMcpConfigPaths(): string[] {
+  // #11031: mirrors Claude Code and claudeUserMcpConfigPath() across host-specs/setup/doctor —
+  // when CLAUDE_CONFIG_DIR is set, Claude Code reads only $CLAUDE_CONFIG_DIR/.claude.json
+  // and never falls back to ~/.claude.json, even if the profile directory is uncreated.
+  return [claudeUserMcpConfigPath()];
+}
+
 function claudeRegistration(name: string): HarnessRegistration | null {
-  const path = join(home(), '.claude.json');
-  const cfg = readJson(path) as { mcpServers?: Record<string, unknown>; projects?: Record<string, { mcpServers?: Record<string, unknown> }> } | null;
+  type UserCfg = { mcpServers?: Record<string, unknown>; projects?: Record<string, { mcpServers?: Record<string, unknown> }> };
   const ws = bootstrapReceipt()?.workspace_dir;
   const projectPath = ws ? join(ws, '.mcp.json') : null;
   const project = projectPath ? readJson(projectPath) as { mcpServers?: Record<string, unknown> } | null : null;
-  const candidates: Array<[string, unknown]> = [[path, cfg?.mcpServers?.[name]], ...Object.values(cfg?.projects ?? {}).map((p): [string, unknown] => [path, p?.mcpServers?.[name]])];
+  const candidates: Array<[string, unknown]> = claudeUserMcpConfigPaths().flatMap((path) => {
+    const cfg = readJson(path) as UserCfg | null;
+    return [[path, cfg?.mcpServers?.[name]] as [string, unknown], ...Object.values(cfg?.projects ?? {}).map((p): [string, unknown] => [path, p?.mcpServers?.[name]])];
+  });
   if (projectPath) candidates.push([projectPath, project?.mcpServers?.[name]]);
   const [source, entry] = (candidates.find(([, c]) => c && typeof c === 'object') ?? []) as [string?, Record<string, unknown>?];
   if (!source || !entry) return null;
@@ -183,14 +194,16 @@ interface RecordedRegistration { harness: ReadinessHarness; scope: string; confi
 function recordedUnreadableRegistrations(harnesses: readonly ReadinessHarness[]): RecordedRegistration[] {
   const receipt = bootstrapReceipt();
   if (!receipt) return [];
-  const configFor = (harness: ReadinessHarness, scope: string): string => harness === 'claude-code'
-    ? (scope === 'project' ? join(receipt.workspace_dir, '.mcp.json') : join(home(), '.claude.json'))
-    : harness === 'codex' ? (scope === 'project' ? join(receipt.workspace_dir, CODEX_PROJECT_CONFIG) : codexConfigPath()) : scope === 'project' ? opencodeProjectConfigPath(receipt.workspace_dir) : opencodeConfigPath();
+  const configsFor = (harness: ReadinessHarness, scope: string): string[] => harness === 'claude-code'
+    ? (scope === 'project' ? [join(receipt.workspace_dir, '.mcp.json')] : claudeUserMcpConfigPaths())
+    : harness === 'codex' ? [scope === 'project' ? join(receipt.workspace_dir, CODEX_PROJECT_CONFIG) : codexConfigPath()] : [scope === 'project' ? opencodeProjectConfigPath(receipt.workspace_dir) : opencodeConfigPath()];
   const readable = (path: string) => { try { readFileSync(path); return true; } catch { return false; } };
   return receipt.registrations
     .filter((r) => harnesses.includes(r.host) && (r.detail?.split('+') ?? []).includes('mcp'))
-    .map((r) => ({ harness: r.host, scope: r.scope, config: configFor(r.host, r.scope) }))
-    .filter((r) => !readable(r.config));
+    .flatMap((r) => {
+      const configs = configsFor(r.host, r.scope);
+      return configs.some(readable) ? [] : [{ harness: r.host, scope: r.scope, config: configs[0]! }];
+    });
 }
 
 /** Harnesses installed on this machine: the active agent marker, else their config files. */
@@ -215,7 +228,7 @@ type BrainLockView =
 /** The PGLite lock when this brain has one to consult; otherwise which kind of lock-less brain this is. */
 function brainLock(): BrainLockView {
   try {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     if (!cfg) return { kind: 'none', remote: false };
     if (cfg.remote_mcp) return { kind: 'none', remote: true };
     if (cfg.engine !== 'pglite' || cfg.database_url) return { kind: 'none', remote: false };
@@ -319,14 +332,27 @@ export async function probeHttpRegistration(r: HarnessRegistration, opts: { remo
     message: `endpoint reachable (${probe.pathname}${version ? `, gbrain ${version}` : ''}); MCP access unverified: the health route proves a listener, not that this registration's credentials reach memory tools.` };
 }
 
+export interface SmokeStdioOpts {
+  /** Base environment instead of inheriting full process.env (e.g. provider-free hookEnv()). */
+  envBase?: Record<string, string>;
+  /** Custom arguments for the recall tool smoke call (default: { query, limit: 1 }). */
+  recallArgs?: Record<string, unknown>;
+  /** Working directory for the spawned server (default: inherit the caller's). */
+  cwd?: string;
+}
+
 /** Spawn the registered stdio argv and run initialize + tools/list + recall. Never throws. */
-export async function smokeStdioRegistration(r: HarnessRegistration, timeoutMs = HARNESS_SMOKE_TIMEOUT_MS): Promise<SmokeOutcome> {
+export async function smokeStdioRegistration(
+  r: HarnessRegistration,
+  timeoutMs = HARNESS_SMOKE_TIMEOUT_MS,
+  opts?: SmokeStdioOpts,
+): Promise<SmokeOutcome> {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (typeof v === 'string') env[k] = v;
+  for (const [k, v] of Object.entries(opts?.envBase ?? process.env)) if (typeof v === 'string') env[k] = v;
   Object.assign(env, r.env ?? {});
-  const transport = new StdioClientTransport({ command: r.command!, args: r.args ?? [], env, stderr: 'pipe' });
+  const transport = new StdioClientTransport({ command: r.command!, args: r.args ?? [], env, stderr: 'pipe', ...(opts?.cwd ? { cwd: opts.cwd } : {}) });
   const client = new Client({ name: 'gbrain-doctor-harness-smoke', version: '1' }, { capabilities: {} });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<SmokeOutcome>((resolve) => {
@@ -343,7 +369,7 @@ export async function smokeStdioRegistration(r: HarnessRegistration, timeoutMs =
       return { ok: false, reason: status.reason ?? 'status_only', message: `The server started in status-only mode: ${status.why ?? text}`, ...(status.fix ? { fix: status.fix } : {}) };
     }
     if (!tools.includes(RECALL_TOOL)) return { ok: false, reason: 'recall_missing', message: `The server answered but does not list recall (tools: ${tools.slice(0, 8).join(', ')}).` };
-    const res = await client.callTool({ name: RECALL_TOOL, arguments: { query: SMOKE_QUERY, limit: 1 } });
+    const res = await client.callTool({ name: RECALL_TOOL, arguments: opts?.recallArgs ?? { query: SMOKE_QUERY, limit: 1 } });
     if (res.isError) {
       const text = (res.content as Array<{ type: string; text?: string }>)?.[0]?.text ?? '';
       return { ok: false, reason: 'recall_failed', message: `recall returned an error: ${text.slice(0, 300)}` };
@@ -613,11 +639,67 @@ export function withHookLaunchers(check: Check, problem: HookLauncherProblem | n
 }
 
 /** Registration read (full run) or registration read + smoke (`--only harness_wiring`), plus the brain-first block, its per-turn hook, the hook launcher and the skill-resolver lane (when configured). */
+const VOICE_HINT_PROBLEM: Record<Exclude<VoiceHintView['state'], 'current'>, string> = {
+  stale: 'is out of date',
+  missing: 'is missing from the instruction file',
+  damaged: 'has hand-edited markers',
+  orphan_present: 'is still present in the instruction file while opted out',
+  ledger_unreadable: 'has an unreadable ledger',
+  unreadable: 'could not be read',
+};
+
+/**
+ * Optional voice-hint managed block view (src/core/setup/voice-hint-block.ts).
+ * Returns `check` unchanged when no voice-hint block is recorded or present
+ * (keeping plain-install doctor output byte-for-byte identical).
+ */
+export function withVoiceHintBlocks(check: Check, views: VoiceHintView[]): Check {
+  if (views.length === 0) return check;
+  const details = { ...(check.details ?? {}), voice_hint: views };
+  const bad = views.filter((v) => v.state !== 'current');
+  if (bad.length === 0) return { ...check, details };
+  const notes = bad.map((v) =>
+    v.state === 'ledger_unreadable'
+      ? `the voice-hint ledger at ${v.path} is unreadable (${v.refresh})`
+      : v.state === 'unreadable'
+        ? `the ${v.harness} voice-hint target ${v.path} could not be read (${v.refresh})`
+        : `the ${v.harness} voice-hint block in ${v.path} ${VOICE_HINT_PROBLEM[v.state as Exclude<VoiceHintView['state'], 'current'>]}; fix with \`${v.refresh}\``,
+  );
+  const message = `${check.message} Voice hints: ${notes.join('; ')}.`;
+  const first = bad[0];
+  if (check.status !== 'ok') return { ...check, message, details };
+  const project = first.harness === 'cursor' || basename(first.path) === 'CLAUDE.local.md';
+  const projectDir = first.harness === 'cursor' ? dirname(dirname(dirname(first.path))) : dirname(first.path);
+  const fix: Action = first.state === 'ledger_unreadable'
+    ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+      why: `The voice-hint ledger at ${first.path} cannot be read; gbrain will not guess which voice-hint blocks it owns.`,
+      user_message: `Fix or restore the unreadable voice-hint ledger: ${first.refresh}` }
+    : first.state === 'unreadable'
+      ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+        why: `The voice-hint target ${first.path} could not be read (${first.refresh}); gbrain will not guess its state.`,
+        user_message: `Check permissions or path for ${first.path} (${first.refresh}), then re-run gbrain doctor.` }
+    : first.state === 'damaged'
+      ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+        why: `The voice-hint markers in ${first.path} were hand-edited; gbrain will not guess which lines are its own.`,
+        user_message: `Fix or delete the damaged <!-- gbrain:voice-hint:* --> markers in ${first.path}, then run: ${first.refresh}` }
+    : project
+      ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+        why: `Refreshes or removes the marked voice-hint block in ${first.path} while preserving existing brain-first wiring settings.`,
+        user_message: `The voice-hint block in ${first.path} needs attention. From ${projectDir}, run: ${first.refresh}` }
+    : first.harness === 'codex' || !isBrainFirstHarness(first.harness)
+      ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+        why: `Codex setup can touch Codex instruction and hook files, so run the voice-hint remediation yourself.`,
+        user_message: `The Codex voice-hint block in ${first.path} needs attention. Run: ${first.refresh}` }
+    : { argv: first.refresh_argv, consent: ['persistent_install'], actor: 'agent', requires_exclusive: false, verify: doctorVerify(NAME),
+      why: `Refreshes or removes the marked voice-hint block in ${first.path} while preserving recorded brain-first settings.` };
+  return { name: NAME, status: 'warn', message, details, fix };
+}
+
 export async function harnessWiringCheck(opts: { smoke: boolean; skillResolver?: SkillResolverView | null }): Promise<Check> {
   const regs = readHarnessRegistrations();
   const { skillsIndexViews } = await import('../../../core/setup/skills-block.ts');
   const views = instructionBlockViews(regs);
-  const check = withSkillsIndex(withHookLaunchers(withSurfaceNote(withTurnHooks(withInstructionBlocks(await registrationCheck(opts, regs), views), views, turnHookViews(views)), regs), hookLauncherProblems(views)), skillsIndexViews());
+  const check = withVoiceHintBlocks(withSkillsIndex(withHookLaunchers(withSurfaceNote(withTurnHooks(withInstructionBlocks(await registrationCheck(opts, regs), views), views, turnHookViews(views)), regs), hookLauncherProblems(views)), skillsIndexViews()), voiceHintViews());
   if (!opts.skillResolver) return check;
   const { describeSkillResolver } = await import('./skill-resolver.ts');
   return { ...check, message: `${check.message} ${describeSkillResolver(opts.skillResolver)}`, details: { ...(check.details ?? {}), skill_resolver: opts.skillResolver } };
@@ -625,14 +707,13 @@ export async function harnessWiringCheck(opts: { smoke: boolean; skillResolver?:
 
 /**
  * Information only: a stdio registration pinned to `--surface full` keeps
- * working and is never rewritten; new installs register starter (the smaller
- * daily-driver tool list), except Codex, whose default is full, so Codex
- * entries get no note. Status and fix are unchanged.
+ * working and is never rewritten; new installs register core on Codex and
+ * starter listing the memory verbs elsewhere. Status and fix are unchanged.
  */
 export function withSurfaceNote(check: Check, regs: HarnessRegistration[]): Check {
-  const full = regs.filter((r) => r.kind === 'stdio' && r.harness !== 'codex' && !r.env?.GBRAIN_SURFACE && r.args?.[r.args.indexOf('--surface') + 1] === 'full' && r.args.includes('--surface'));
+  const full = regs.filter((r) => r.kind === 'stdio' && !r.env?.GBRAIN_SURFACE && r.args?.[r.args.indexOf('--surface') + 1] === 'full' && r.args.includes('--surface'));
   if (full.length === 0) return check;
-  return { ...check, details: { ...(check.details ?? {}), surface_note: `${full.map((r) => HARNESS_LABEL[r.harness]).join(', ')} registered with --surface full, which stays supported. New installs register starter listing the memory verbs (request_tools reaches the rest).` } };
+  return { ...check, details: { ...(check.details ?? {}), surface_note: `${full.map((r) => HARNESS_LABEL[r.harness]).join(', ')} registered with --surface full, which stays supported. New installs register core on Codex (memory tools directly, under 5K tokens) and starter listing the memory verbs elsewhere (request_tools reaches the rest).` } };
 }
 
 async function registrationCheck(opts: { smoke: boolean }, regs: HarnessRegistration[]): Promise<Check> {

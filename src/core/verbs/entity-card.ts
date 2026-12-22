@@ -27,7 +27,7 @@ import { annotateTemporalRow, LIVENESS_EXEMPT_LINK_TYPES, temporalLinkJoinSql, T
 import type { BrainEngine, FactRow } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
-import { trustFields } from '../eligibility/labels.ts';
+import { trustFields, type TrustFields } from '../eligibility/labels.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { loadPageTrust } from '../eligibility/stamp.ts';
 import { storedEdge, worldLinkContexts } from '../eligibility/fence-overlay.ts';
@@ -68,7 +68,7 @@ export interface EntityCardEdge {
   type: string;
   direction: 'out' | 'in';
   slug: string;
-  context: string | null;
+  context?: string | null;
   /** Relationship status today: live, ended, ended_unknown_date, event, reference, … */
   status?: string;
   /** Latest stint bounds (YYYY-MM-DD) when the relationship has dated evidence. */
@@ -93,6 +93,10 @@ export interface EntityOpenThread {
   /** #5575 A6 (additive): the trust tier and short origin of the fact or timeline row behind the thread. */
   trust_tier?: TrustTier;
   origin?: string;
+  /** Additive page identity on timeline-backed threads so lifted lists (context_pack.open_threads, delta.threads) keep page-level provenance and guest stamps. */
+  slug?: string;
+  source_id?: string;
+  guest?: TrustFields['guest'];
 }
 
 export interface EntityCard {
@@ -200,6 +204,8 @@ export interface EntityCardResult {
   text_mentions?: TextMentions;
   /** #7160: on a miss, the name matched several entity pages as a variant (listed in suggestions); pick one rather than create a page. */
   ambiguous?: true;
+  /** Internal marker: exact matches existed but every one was quarantined/withheld; callers must not fall back to keyword search. */
+  withheld?: true;
   /** #6723: the source of the resolved page (absent on a miss). */
   source_id?: string;
   /** A lookup read failed (`entity_lookup_failed`): a miss or a hit here is not proof the entity is absent or the best match. */
@@ -231,7 +237,7 @@ export interface EntityCardOpts {
    */
   includeReferences?: boolean;
   /** The serving surface ceiling; on `verbs` a continuation names the starter surface. */
-  surfaceCeiling?: 'verbs' | 'starter' | 'full';
+  surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full';
   /** Receives the degraded notice when the card's references or records could not be read. */
   emitNotice?: (n: Notice) => void;
   /**
@@ -254,6 +260,8 @@ export interface EntityCardOpts {
    * (context_pack, delta) never resolve a guessed name.
    */
   variants?: boolean;
+  /** Strictly exclude private pages even if search.remote_private_pages=visible is configured (push surfaces). */
+  forceExcludePrivate?: boolean;
 }
 
 export interface CardPageRow {
@@ -289,17 +297,19 @@ const ARM_SUFFIX = 2;
  */
 export interface EntityLookupScope {
   excludePrivate: boolean;
+  strictWorldOnly?: boolean;
   entityTypes: ReadonlySet<string>;
   policy: MentionPolicy | undefined;
   pack: PackTypes | null;
 }
 
-export async function entityLookupScope(engine: BrainEngine, sourceId: string, remote: boolean): Promise<EntityLookupScope> {
+export async function entityLookupScope(engine: BrainEngine, sourceId: string, remote: boolean, forceExcludePrivate?: boolean): Promise<EntityLookupScope> {
   const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
-  const excludePrivate = await resolveExcludePrivatePages(engine, remote ? undefined : false);
+  const strictWorldOnly = forceExcludePrivate === true;
+  const excludePrivate = strictWorldOnly ? true : await resolveExcludePrivatePages(engine, remote ? undefined : false);
   const policy = await readMentionPolicy(engine).catch(() => undefined);
   const pack = await loadSourcePack(engine, sourceId);
-  return { excludePrivate, entityTypes: new Set(policy ? linkableTypesFor(pack, policy) : []), policy, pack };
+  return { excludePrivate, ...(strictWorldOnly ? { strictWorldOnly: true } : {}), entityTypes: new Set(policy ? linkableTypesFor(pack, policy) : []), policy, pack };
 }
 
 /**
@@ -321,10 +331,12 @@ export async function selectEntityCandidates(
   scope: EntityLookupScope,
   opts: { omitQuarantined?: boolean; suggest?: boolean; variants?: boolean; degraded?: DegradedStageEntry[] } = {},
 ): Promise<EntityCandidates> {
-  const { privatePagesFilterForCaller } = await import('../search/private-visibility.ts');
+  const { privatePagesFilterForCaller, remoteReadFloorSql } = await import('../search/private-visibility.ts');
   // Predicate text lives ONCE (private-visibility.ts) — both card queries
   // below select `FROM pages` unaliased, so qualify with the table name.
-  const privatePredicate = scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '';
+  const privatePredicate = scope.strictWorldOnly
+    ? ` AND ${remoteReadFloorSql('pages')}`
+    : scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '';
 
   const norm = normalizeAlias(trimmed);
   const titleLc = trimmed.toLowerCase();
@@ -426,7 +438,7 @@ export async function selectEntityCandidates(
     const variants = opts.variants && await nameVariantsEnabled(engine)
       ? await resolveNameVariant<CardPageRow>(engine, sourceId, trimmed, {
         selectColumns: CARD_ROW_COLUMNS, privatePredicate, entityTypes: scope.entityTypes, omitQuarantined: opts.omitQuarantined,
-        retirementPrivacy: scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('p')}` : '', degraded: opts.degraded })
+        retirementPrivacy: scope.strictWorldOnly ? 'floor' : scope.excludePrivate ? 'caller' : 'none', degraded: opts.degraded })
       : { matches: [] };
     const variantSuggestions = (matches: typeof variants.matches): EntitySuggestion[] => matches.map(m => ({
       slug: m.row.slug, title: m.row.title ?? m.row.slug, create_safety: 'exists', source_id: sourceId }));
@@ -471,19 +483,21 @@ export async function selectAcrossSources(
   sources: readonly string[],
   trimmed: string,
   remote: boolean,
-  opts: { omitQuarantined?: boolean; scopes?: Map<string, Promise<EntityLookupScope>>; variants?: boolean; degraded?: DegradedStageEntry[] } = {},
-): Promise<{ sourceId: string; scope: EntityLookupScope; selected: EntityCandidates }> {
+  opts: { omitQuarantined?: boolean; scopes?: Map<string, Promise<EntityLookupScope>>; variants?: boolean; degraded?: DegradedStageEntry[]; forceExcludePrivate?: boolean } = {},
+): Promise<{ sourceId: string; scope: EntityLookupScope; selected: EntityCandidates; anyWithheld?: true }> {
   let first: { sourceId: string; scope: EntityLookupScope; selected: EntityCandidates } | undefined;
+  let firstWithheld: { sourceId: string; scope: EntityLookupScope; selected: EntityCandidates } | undefined;
   const variantHits: Array<{ sourceId: string; scope: EntityLookupScope; selected: Extract<EntityCandidates, { kind: 'hit' }> }> = [];
   let variantAmbiguous = false;
   for (const sourceId of sources) {
-    if (opts.scopes && !opts.scopes.has(sourceId)) opts.scopes.set(sourceId, entityLookupScope(engine, sourceId, remote));
-    const scope = await (opts.scopes?.get(sourceId) ?? entityLookupScope(engine, sourceId, remote));
+    if (opts.scopes && !opts.scopes.has(sourceId)) opts.scopes.set(sourceId, entityLookupScope(engine, sourceId, remote, opts.forceExcludePrivate));
+    const scope = await (opts.scopes?.get(sourceId) ?? entityLookupScope(engine, sourceId, remote, opts.forceExcludePrivate));
     const selected = await selectEntityCandidates(engine, sourceId, trimmed, scope, { omitQuarantined: opts.omitQuarantined, suggest: first === undefined, variants: opts.variants, degraded: opts.degraded });
     // #7160: an exact hit in any source beats a name-variant guess, and a guess must be unique across every source read.
     if (selected.kind === 'hit' && !selected.match) return { sourceId, scope, selected };
     if (selected.kind === 'hit') variantHits.push({ sourceId, scope, selected });
     if (selected.kind === 'miss' && selected.ambiguous) variantAmbiguous = true;
+    if (selected.kind === 'withheld') firstWithheld ??= { sourceId, scope, selected };
     first ??= { sourceId, scope, selected };
   }
   if (variantHits.length === 1 && !variantAmbiguous) return variantHits[0]!;
@@ -492,7 +506,7 @@ export async function selectAcrossSources(
     const rest = first.selected.kind === 'miss' ? first.selected.suggestions : [];
     return { ...first, selected: { kind: 'miss', ambiguous: true, suggestions: [...hitSuggestions, ...rest].slice(0, SUGGESTION_CAP) } };
   }
-  return first!;
+  return firstWithheld ? { ...first!, anyWithheld: true } : first!;
 }
 
 export async function buildEntityCard(
@@ -508,25 +522,27 @@ export async function buildEntityCard(
   // #6723: the source with the hit owns the card; every read below uses it.
   const sources = opts.sources?.length ? opts.sources : [sourceId];
   const lookupDegraded: DegradedStageEntry[] = [];
-  const { sourceId: hitSource, scope, selected } = await selectAcrossSources(engine, sources, trimmed, opts.remote, { omitQuarantined: opts.omitQuarantined, variants: opts.variants, degraded: lookupDegraded });
+  const { sourceId: hitSource, scope, selected, anyWithheld } = await selectAcrossSources(engine, sources, trimmed, opts.remote, { omitQuarantined: opts.omitQuarantined, variants: opts.variants, degraded: lookupDegraded, forceExcludePrivate: opts.forceExcludePrivate });
   // A failed lookup read rides every outcome below: the caller must not read a miss (or the best of what was read) as final.
   const degraded = lookupDegraded.length ? { degraded: lookupDegraded } : {};
-  if (selected.kind === 'withheld') return { found: false, suggestions: [], ...degraded };
+  const withheldFlag = anyWithheld ? { withheld: true as const } : {};
+  if (selected.kind === 'withheld') return { found: false, suggestions: [], withheld: true, ...degraded };
   if (selected.kind === 'miss') {
     const ambiguous = selected.ambiguous ? { ambiguous: selected.ambiguous } : {};
-    if (!opts.includeReferences) return { found: false, suggestions: selected.suggestions, ...ambiguous, ...degraded };
+    if (!opts.includeReferences) return { found: false, suggestions: selected.suggestions, ...ambiguous, ...withheldFlag, ...degraded };
     const textMentions = await readTextMentions(engine, sources, trimmed, { remote: opts.remote, excludePrivate: scope.excludePrivate, omitQuarantined: opts.omitQuarantined });
     return {
       found: false, suggestions: selected.suggestions,
       coverage: await readMentionCoverage(engine, [...sources]).catch(() => undefined),
       ...(textMentions?.total || textMentions?.unread ? { text_mentions: textMentions } : {}),
       ...ambiguous,
+      ...withheldFlag,
       ...degraded,
     };
   }
 
   const { row, runnersUp, match } = selected;
-  const { card, facts: factRows } = await assembleCard(engine, hitSource, row, opts.remote, scope.excludePrivate, opts.eligibility ?? {}, opts.readerRemote ?? opts.remote);
+  const { card, facts: factRows } = await assembleCard(engine, hitSource, row, opts.remote, scope.excludePrivate, opts.eligibility ?? {}, opts.readerRemote ?? opts.remote, scope.strictWorldOnly === true);
   if (match) card.match = match;
   if (opts.includeReferences) {
     Object.assign(card, await cardReferences(engine, hitSource, row, opts, scope.excludePrivate, scope.entityTypes),
@@ -537,7 +553,7 @@ export async function buildEntityCard(
       const duplicates = await readPossibleDuplicates<CardPageRow>(engine, hitSource, row, {
         selectColumns: CARD_ROW_COLUMNS, entityTypes: scope.entityTypes, omitQuarantined: opts.omitQuarantined,
         privatePredicate: scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '',
-        retirementPrivacy: scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('p')}` : '' });
+        retirementPrivacy: scope.excludePrivate ? 'caller' : 'none' });
       if (duplicates.length) card.possible_duplicates = duplicates;
     }
     // #7161: a thin card while mentions are behind may be a stale stub; show where the name appears in text.
@@ -607,16 +623,32 @@ async function assembleCard(
   excludePrivate: boolean,
   eligibility: ReadEligibility,
   readerRemote: boolean,
+  strictWorldOnly = false,
 ): Promise<{ card: EntityCard; facts: FactRow[] }> {
   const pageSlug = row.slug;
-  const { privatePagesFilterForCaller, privateLinkOriginFilterForCaller, privateFactFilterForReader, worldOnlyFacts } = await import('../search/private-visibility.ts');
-  const worldOnly = worldOnlyFacts(remote);
+  const {
+    privatePagesFilterForCaller,
+    remoteReadFloorSql,
+    privateLinkOriginFilterForCaller,
+    privateLinkOriginFilterFragment,
+    privateFactFilterForReader,
+    worldOnlyFacts,
+    callerIsOwner,
+    callerRelaxesPrivacy,
+    currentCallerAccess,
+    privateReadableSources,
+    isPrivatePage,
+    isDerivationPrivate,
+  } = await import('../search/private-visibility.ts');
+  const worldOnly = strictWorldOnly ? true : worldOnlyFacts(remote);
   const visibility = worldOnly ? (['world'] as ('private' | 'world')[]) : undefined;
   // Facts saved about this entity may sit under a sibling page or the bare subject slug (siblings.ts).
   const factSlugs = await factEntitySlugs(engine, sourceId, pageSlug, { excludePrivate }).catch(() => [pageSlug]);
-  const inboundPrivacy = (excludePrivate
-    ? ` AND ${privatePagesFilterForCaller('f')} AND ${privateLinkOriginFilterForCaller('l')}`
-    : '') + ` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL${remote ? ' AND lo.source_id = $2' : ''}))`;
+  const inboundPrivacy = (strictWorldOnly
+    ? ` AND ${remoteReadFloorSql('f')} AND ${privateLinkOriginFilterFragment('l')}`
+    : excludePrivate
+      ? ` AND ${privatePagesFilterForCaller('f')} AND ${privateLinkOriginFilterForCaller('l')}`
+      : '') + ` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL${remote ? ' AND lo.source_id = $2' : ''}))`;
 
   // Parallel depth-1 reads — every arm individually fail-soft so a partial
   // brain (no aliases, no timeline) still returns a card.
@@ -780,11 +812,23 @@ async function assembleCard(
   } catch {
     /* pre-v144 brains have no open_loops table — facts path below covers it */
   }
+  const pageTrust = typeof engine.readPageTrustRows === 'function'
+    ? (await loadPageTrust(engine, [{ source_id: sourceId, slug: pageSlug }])).byKey.get(`${sourceId}\u0000${pageSlug}`)
+    : undefined;
   for (const f of facts) {
     if (openThreads.length >= OPEN_THREADS_CAP) break;
     if (f.kind !== 'commitment') continue;
     if (f.id !== undefined && loopFactIds.has(f.id)) continue; // already surfaced via its loop
-    openThreads.push({ kind: 'commitment', text: f.fact, date: (f.valid_from ?? f.created_at).toISOString(), ...trustFields(f.trust_tier, f.write_origin) });
+    openThreads.push({
+      kind: 'commitment',
+      text: f.fact,
+      date: (f.valid_from ?? f.created_at).toISOString(),
+      slug: pageSlug,
+      source_id: sourceId,
+      ...(pageTrust?.guest
+        ? { trust_tier: pageTrust.trust_tier, origin: pageTrust.origin, guest: pageTrust.guest }
+        : trustFields(f.trust_tier, f.write_origin)),
+    });
   }
   if (openThreads.length < OPEN_THREADS_CAP) {
     const cutoff = Date.now() - OPEN_THREAD_TIMELINE_WINDOW_DAYS * 24 * 60 * 60 * 1000;
@@ -796,13 +840,21 @@ async function assembleCard(
       const ts = date === null ? NaN : Date.parse(date);
       if (!Number.isFinite(ts) || ts < cutoff) continue;
       const raw = t as unknown as { trust_tier?: unknown; write_origin?: unknown };
-      openThreads.push({ kind: 'recent_event', text: t.summary, date, ...trustFields(raw.trust_tier, raw.write_origin) });
+      openThreads.push({
+        kind: 'recent_event',
+        text: t.summary,
+        date,
+        slug: pageSlug,
+        source_id: sourceId,
+        ...(pageTrust?.guest
+          ? { trust_tier: pageTrust.trust_tier, origin: pageTrust.origin, guest: pageTrust.guest }
+          : trustFields(raw.trust_tier, raw.write_origin)),
+      });
       if (openThreads.length >= OPEN_THREADS_CAP) break;
     }
   }
-
-  const pageTrust = (await loadPageTrust(engine, [{ source_id: sourceId, slug: pageSlug }]).catch(() => null))?.byKey.get(`${sourceId}\u0000${pageSlug}`);
-  return { facts, card: {
+  const { tagRecordVisibility } = await import('../memory-moment/contract.ts');
+  const card: EntityCard = {
     entity: { slug: pageSlug, title: row.title ?? pageSlug, type: row.type ?? null, source_id: sourceId },
     ...(pageTrust ?? { trust_tier: 'unknown' as const, origin: 'unrecorded' }),
     ...(isQuarantined(row.frontmatter) ? { quarantined: true as const } : {}),
@@ -824,7 +876,24 @@ async function assembleCard(
       id: String(f.id), fact: f.fact, kind: f.kind, valid_from: f.valid_from ? toIso(f.valid_from as Date | string) : null,
       ...(f.entity_slug && f.entity_slug !== pageSlug ? { entity_slug: f.entity_slug } : {}),
     })) } : {}),
-  } };
+  };
+  const pageExplicitPrivate =
+    isPrivatePage({ type: row.type, frontmatter: row.frontmatter }) ||
+    isDerivationPrivate({ type: row.type, frontmatter: row.frontmatter });
+  if (pageExplicitPrivate) {
+    tagRecordVisibility(card, 'private');
+  } else if (strictWorldOnly || (excludePrivate && !callerIsOwner() && !callerRelaxesPrivacy() && privateReadableSources().length === 0 && currentCallerAccess().hidePrivate)) {
+    tagRecordVisibility(card, 'world');
+  } else if (typeof engine.getPage === 'function') {
+    try {
+      const { withStrictWorldAccess } = await import('../context/context-pack-bounded.ts');
+      const worldPage = await withStrictWorldAccess(() => engine.getPage(pageSlug, { sourceId, excludePrivate: true }));
+      tagRecordVisibility(card, worldPage ? 'world' : 'private');
+    } catch (err) { // silent-read-ok: world-visibility tag verification fails closed (leaves record untagged) on read error
+      rethrowCapabilityRefusal(err);
+    }
+  }
+  return { facts, card };
 }
 
 /** The card's `aka`: the page's normalized aliases (page_aliases reverse lookup); empty on a pre-migration brain. */
@@ -861,7 +930,7 @@ async function nearMissSuggestions(
       .slice(0, SUGGESTION_CAP);
     // #3783 — direct FTS path: every row is a keyword hit by construction.
     markKeywordHits(results);
-    stampEvidence(results);
+    stampEvidence(results, { vectorRan: false });
     return results.map(r => ({
       slug: r.slug,
       title: r.title ?? r.slug,

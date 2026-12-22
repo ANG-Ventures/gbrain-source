@@ -13,6 +13,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { quoteIdent, tableColumns } from '../core/persistence/graduation-digest.ts';
 import { copySequences } from '../core/persistence/graduation-copy.ts';
 import type { SeedImportResult, SeedPlan, SeedRow } from '../core/rust-engine/store.ts';
+import type { SeedFingerprintContext } from './seed-fingerprint-context.ts';
 import type { SeedTarget } from './seed.ts';
 import { ReplayError } from './replay-errors.ts';
 
@@ -48,6 +49,10 @@ export class SqlSeedTarget implements SeedTarget {
   constructor(readonly engine: BrainEngine, private readonly plan: SeedPlan) {}
 
   async seedPlan(): Promise<SeedPlan> { return this.plan; }
+
+  async configureSeedFingerprintContext(_seedId: string, _context: SeedFingerprintContext): Promise<void> {
+    // SQL replay copies keep the source schema's own fingerprint functions.
+  }
 
   private async columnTypes(relation: string): Promise<Map<string, string>> {
     let t = this.types.get(relation);
@@ -85,6 +90,12 @@ export class SqlSeedTarget implements SeedTarget {
     });
     this.totals[relation] = (this.totals[relation] ?? 0) + rows.length;
     return { imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: unmapped, losses: {} };
+  }
+
+  /** The copy skips its triggers while it loads, so it sets the held flag the way a mark write does. */
+  async holdOwnerOnly(_seedId: string): Promise<boolean> {
+    await this.engine.executeRaw('SELECT gbrain_owner_only_hold()');
+    return true;
   }
 
   /** Rebuilds tsvector columns through the triggers that write them, then sets sequences from the primary. */
@@ -130,6 +141,16 @@ export class FanOutSeedTarget implements SeedTarget {
     return this.rust.seedPlan();
   }
 
+  async configureSeedFingerprintContext(seedId: string, context: SeedFingerprintContext): Promise<void> {
+    if (!this.rust.configureSeedFingerprintContext) {
+      throw Object.assign(new Error('the Rust replay store cannot configure seed fingerprint semantics'), {
+        code: 'shadow_seed_fingerprint_context_unavailable',
+      });
+    }
+    await this.rust.configureSeedFingerprintContext(seedId, context);
+    for (const target of Object.values(this.sql)) await target.configureSeedFingerprintContext(seedId, context);
+  }
+
   async importRelation(seedId: string, relation: string, rows: SeedRow[]): Promise<SeedImportResult> {
     const result = await this.rust.importRelation(seedId, relation, rows);
     for (const row of rows) collectStored(row, this.seededIds, this.cut.before);
@@ -137,6 +158,12 @@ export class FanOutSeedTarget implements SeedTarget {
     for (const [name, target] of Object.entries(this.sql)) this.add(name, rows.length, await target.importRelation(seedId, relation, rows));
     this.cut.after ??= Date.now();
     return result;
+  }
+
+  async holdOwnerOnly(seedId: string): Promise<boolean> {
+    const wrote = await this.rust.holdOwnerOnly(seedId);
+    for (const target of Object.values(this.sql)) await target.holdOwnerOnly(seedId);
+    return wrote;
   }
 
   private add(arm: string, n: number, r: SeedImportResult): void {

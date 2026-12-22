@@ -5,7 +5,9 @@
  * inside the engine's transaction, so the decision rows and the identity rows change together or not at all.
  *
  * Materializing: every member page that exists (live) and belongs to no identity group gets a row in the decision's
- * entity_id; the decision's canonical member is the group's canonical unless the group already has one. A
+ * entity_id; across a group's "same" decisions, the desired canonical prefers a decision whose canonical sits in the
+ * home/default source, then non-connector sources over connector sources, then the newest decision (decided_at, then
+ * decision_id), replacing a stale 'dedupe:confirm' canonical while leaving canonical rows written by other actors untouched. A
  * 'dedupe:confirm' row with no "same" decision behind it (the decision was removed or turned into "different") is
  * deleted. Rows any other actor wrote (a hand link) are never touched. A member whose page is missing, or sits in
  * another group, is pending: listIdentityDecisions names it, and the next apply retries it.
@@ -23,6 +25,7 @@ import { jsonbParam, type SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { CONNECTOR_SOURCE_KINDS } from '../persistence/connector-kinds.ts';
 
 export interface IdentityMemberRef { source_id: string; slug: string }
 export type IdentityVerdict = 'same' | 'different';
@@ -46,6 +49,8 @@ export interface IdentityDecision {
   git_blob: string | null;
   /** On a "different" decision: each member's fingerprint (pageFingerprint) when it was recorded; null when none was kept. */
   evidence: string[] | null;
+  /** 'never': a database decision built on private or owner-only evidence (gbrain people reject/hold) that no reconcile commits to git. */
+  git_export?: 'never' | null;
 }
 
 /** page_missing: no live page; unlinked: the page exists and sits in no group (the next apply links it); other_group: it sits in another group. */
@@ -56,7 +61,7 @@ export interface IdentityDecisionsRead { decisions: IdentityDecision[]; pending:
 
 export interface ApplyIdentityDecisionsInput {
   /** Decisions written as given (decided_at defaults to now). */
-  upsert?: Array<Omit<IdentityDecision, 'decided_at' | 'evidence'> & { decided_at?: string; evidence?: string[] | null }>;
+  upsert?: Array<Omit<IdentityDecision, 'decided_at' | 'evidence' | 'git_export'> & { decided_at?: string; evidence?: string[] | null; git_export?: 'never' | null }>;
   /** Decision ids removed. */
   remove?: string[];
   /** decisionsRevision of the rows the caller read; when the rows changed since, nothing is written and the result is stale. */
@@ -86,17 +91,30 @@ function decisionsRevision(decisions: ReadonlyArray<Pick<IdentityDecision, 'deci
 interface DecisionRow {
   decision_id: string; verdict: IdentityVerdict; members: unknown; group_id: string | null; entity_id: string | null;
   canonical_source_id: string | null; canonical_slug: string | null; decided_by: string; decided_at: string | Date;
-  origin: 'database' | 'git'; home_source_id: string | null; git_blob: string | null; evidence: unknown;
+  origin: 'database' | 'git'; home_source_id: string | null; git_blob: string | null; evidence: unknown; git_export: 'never' | null;
 }
 
 const MEMBER_PAGES = `entity_identity_reviews r
   CROSS JOIN LATERAL jsonb_array_elements(r.members) m(member)
   LEFT JOIN pages p ON p.source_id = m.member->>'source_id' AND p.slug = m.member->>'slug' AND p.deleted_at IS NULL`;
 
+const desiredCanonicalFragment = () => sqlFragment`SELECT DISTINCT ON (r.entity_id) r.entity_id, p.source_id, p.id AS page_id
+  FROM ${trustedSql(MEMBER_PAGES)}
+  JOIN entity_identities ei ON ei.entity_id = r.entity_id AND ei.source_id = p.source_id AND ei.page_id = p.id
+   AND ei.established_by IN ('dedupe:confirm', 'manual')
+  LEFT JOIN sources s ON s.id = p.source_id
+ WHERE r.verdict = 'same' AND r.entity_id IS NOT NULL AND p.id IS NOT NULL
+   AND p.source_id = r.canonical_source_id AND p.slug = r.canonical_slug
+ ORDER BY r.entity_id,
+          (p.source_id = COALESCE(r.home_source_id, 'default')) DESC,
+          (NOT (COALESCE(s.config->>'kind', '') = ANY(${[...CONNECTOR_SOURCE_KINDS]}::text[]))) DESC,
+          r.decided_at DESC,
+          r.decision_id`;
+
 export async function listIdentityDecisions(exec: LegacyUnscopedRead): Promise<IdentityDecisionsRead> {
   const { rows } = await exec.run<DecisionRow>(sqlFragment`
     SELECT decision_id, verdict, members, group_id, entity_id, canonical_source_id, canonical_slug, decided_by,
-           decided_at::text AS decided_at, origin, home_source_id, git_blob, evidence
+           decided_at::text AS decided_at, origin, home_source_id, git_blob, evidence, git_export
       FROM entity_identity_reviews
      ORDER BY decision_id`);
   const { rows: pending } = await exec.query<PendingIdentityMember>(`
@@ -114,6 +132,7 @@ export async function listIdentityDecisions(exec: LegacyUnscopedRead): Promise<I
       canonical: r.canonical_source_id && r.canonical_slug ? { source_id: r.canonical_source_id, slug: r.canonical_slug } : null,
       decided_by: r.decided_by, decided_at: String(r.decided_at), origin: r.origin, home_source_id: r.home_source_id, git_blob: r.git_blob,
       evidence: (typeof r.evidence === 'string' ? JSON.parse(r.evidence) : r.evidence ?? null) as string[] | null,
+      git_export: r.git_export ?? null,
     })),
     pending: pending.map(p => ({ decision_id: p.decision_id, source_id: p.source_id, slug: p.slug, reason: p.reason })),
     revision: decisionsRevision(rows),
@@ -145,15 +164,15 @@ export async function applyIdentityDecisions(exec: SqlExecutor, input: ApplyIden
   for (const d of input.upsert ?? []) {
     await exec.run(sqlFragment`
       INSERT INTO entity_identity_reviews (decision_id, verdict, members, group_id, entity_id, canonical_source_id, canonical_slug,
-                                           decided_by, decided_at, origin, home_source_id, git_blob, evidence)
+                                           decided_by, decided_at, origin, home_source_id, git_blob, evidence, git_export)
       VALUES (${d.decision_id}, ${d.verdict}, ${jsonbParam(d.members)}, ${d.group_id}, ${d.entity_id}, ${d.canonical?.source_id ?? null},
               ${d.canonical?.slug ?? null}, ${d.decided_by}, COALESCE(${d.decided_at ?? null}::timestamptz, now()), ${d.origin},
-              ${d.home_source_id}, ${d.git_blob}, ${d.evidence?.length ? jsonbParam(d.evidence) : null})
+              ${d.home_source_id}, ${d.git_blob}, ${d.evidence?.length ? jsonbParam(d.evidence) : null}, ${d.git_export ?? null})
       ON CONFLICT (decision_id) DO UPDATE SET
         verdict = EXCLUDED.verdict, members = EXCLUDED.members, group_id = EXCLUDED.group_id, entity_id = EXCLUDED.entity_id,
         canonical_source_id = EXCLUDED.canonical_source_id, canonical_slug = EXCLUDED.canonical_slug,
         decided_by = EXCLUDED.decided_by, decided_at = EXCLUDED.decided_at, origin = EXCLUDED.origin,
-        home_source_id = EXCLUDED.home_source_id, git_blob = EXCLUDED.git_blob, evidence = EXCLUDED.evidence`);
+        home_source_id = EXCLUDED.home_source_id, git_blob = EXCLUDED.git_blob, evidence = EXCLUDED.evidence, git_export = EXCLUDED.git_export`);
   }
   let autoUnlinked = input.auto?.unlink.length
     ? Number((await exec.run<{ n: number | string }>(sqlFragment`
@@ -218,26 +237,24 @@ export async function applyIdentityDecisions(exec: SqlExecutor, input: ApplyIden
     RETURNING 1`)).rows.length;
   const linked = (await exec.query(`
     INSERT INTO entity_identities (entity_id, source_id, page_id, confidence, established_by, canonical)
-    SELECT m.entity_id, m.source_id, m.page_id, 1.0, 'dedupe:confirm',
-           m.is_canonical AND m.rn = 1 AND NOT EXISTS (SELECT 1 FROM entity_identities c WHERE c.entity_id = m.entity_id AND c.canonical)
-      FROM (SELECT r.entity_id, p.source_id, p.id AS page_id,
-                   COALESCE(p.source_id = r.canonical_source_id AND p.slug = r.canonical_slug, false) AS is_canonical,
-                   row_number() OVER (PARTITION BY r.entity_id
-                     ORDER BY COALESCE(p.source_id = r.canonical_source_id AND p.slug = r.canonical_slug, false) DESC,
-                              r.decision_id, p.source_id, p.id) AS rn
-              FROM ${MEMBER_PAGES}
-             WHERE r.verdict = 'same' AND r.entity_id IS NOT NULL AND p.id IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM entity_identities x WHERE x.source_id = p.source_id AND x.page_id = p.id)) m
+    SELECT DISTINCT ON (p.source_id, p.id) r.entity_id, p.source_id, p.id, 1.0, 'dedupe:confirm', false
+      FROM ${MEMBER_PAGES}
+     WHERE r.verdict = 'same' AND r.entity_id IS NOT NULL AND p.id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM entity_identities x WHERE x.source_id = p.source_id AND x.page_id = p.id)
+     ORDER BY p.source_id, p.id, r.decided_at DESC, r.decision_id
     ON CONFLICT (source_id, page_id) DO NOTHING
     RETURNING 1`)).rows.length;
-  await exec.query(`
+  const desiredCanonical = desiredCanonicalFragment();
+  await exec.run(sqlFragment`
+    UPDATE entity_identities ei SET canonical = false
+      FROM (${desiredCanonical}) c
+     WHERE ei.entity_id = c.entity_id AND ei.canonical AND ei.established_by = 'dedupe:confirm'
+       AND (ei.source_id <> c.source_id OR ei.page_id <> c.page_id)`);
+  await exec.run(sqlFragment`
     UPDATE entity_identities ei SET canonical = true
-      FROM (SELECT DISTINCT ON (r.entity_id) r.entity_id, p.source_id, p.id AS page_id
-              FROM ${MEMBER_PAGES}
-             WHERE r.verdict = 'same' AND r.entity_id IS NOT NULL AND p.id IS NOT NULL
-               AND p.source_id = r.canonical_source_id AND p.slug = r.canonical_slug
-             ORDER BY r.entity_id, r.decision_id) c
+      FROM (${desiredCanonical}) c
      WHERE ei.entity_id = c.entity_id AND ei.source_id = c.source_id AND ei.page_id = c.page_id
+       AND ei.established_by IN ('dedupe:confirm', 'manual') AND NOT ei.canonical
        AND NOT EXISTS (SELECT 1 FROM entity_identities x WHERE x.entity_id = c.entity_id AND x.canonical)`);
   return { upserted: input.upsert?.length ?? 0, removed, linked, unlinked, ...(input.auto ? { auto: { linked: autoLinked, unlinked: autoUnlinked, skipped: autoSkipped } } : {}) };
 }

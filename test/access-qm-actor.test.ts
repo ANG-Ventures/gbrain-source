@@ -582,7 +582,13 @@ describe('serverInfo.description (GST-359 item 6)', () => {
     expect(MCP_SERVER_DESCRIPTION.length).toBeLessThanOrEqual(120);
     expect(MCP_SERVER_DESCRIPTION).toContain('gbrain');
     expect(MCP_SERVER_DESCRIPTION).toContain('remember');
-    // GBRA-219 (#7795): the memory_conversation_mode switch clause is the only change to the instructions since this pin.
-    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('5164ac196ce534a6fd981895b8566fa85c7c1567025096f47ba19678f934bf65');
+    // GST-6435 (GBEV-267 P0): added Clause 5 simple-lookup stop rule to GBRAIN_MCP_INSTRUCTIONS.
+    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('94888c6772fea0d209aed3bdd8603935e92e2454f995f0722dd2fa7e33852e00');
   });
 });
+
+
+// The attested record's native-store flag tests were removed with the flag
+// itself: native-vs-seeded is a property of the store that executes the read (storeNativeCached in
+// private-provenance.ts), never of the caller record, so there is no record field left to test. The
+// store-side refusal is pinned in test/engine-parity/snapshot-record-privacy.test.ts (the seeded-copy case).

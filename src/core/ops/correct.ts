@@ -12,9 +12,9 @@ const correct: Operation = {
   idempotent: true,
   writeInference: 'none',
   outputRedaction: 'no_stored_text',
-  description: 'Only when the user corrects a wrong fact or asks for a standing rule: saves the rule and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Anything else to save: call remember. Branch on state and next.',
+  description: 'Only when user states a standing rule (rule, required): saves it and replaces/withdraws fact_id; MCP may await owner approval. Fact fix without rule: remember with replaces. Branch on state/next.',
   params: {
-    rule: { type: 'string', description: 'The rule, in the user\'s words.' },
+    rule: { type: 'string', description: 'Required; the user\'s words.' },
     fact_id: { type: 'string', description: 'The wrong fact.' },
     corrected_fact: { type: 'string', description: 'The right fact.' },
     entity: { type: 'string', description: 'Subject slug.' },
@@ -31,8 +31,30 @@ const correct: Operation = {
   callShape: '{"rule":"Never call alice-example the CTO.","fact_id":"42","corrected_fact":"Alice-example is VP Engineering.","entity":"people/alice-example"}',
   scope: 'write',
   cliHints: { hidden: true },
-  annotations: { title: 'correct', idempotentHint: true },
+  annotations: { title: 'correct', destructiveHint: false, idempotentHint: true },
   handler: async (ctx, p) => (await import('../rules/correct.ts')).runCorrect(ctx, p),
 };
 
-export const correctOperations: Operation[] = [correct];
+const correct_explain: Operation = {
+  name: 'correct_explain',
+  mutating: false,
+  idempotent: true,
+  outputRedaction: 'retrieval',
+  description: 'Local-only diagnostic showing active scoped owner corrections, personal tenancy posture, and recent shadow telemetry counters.',
+  scope: 'read',
+  localOnly: true,
+  cliOnly: { argv: ['gbrain', 'correct', 'explain'] },
+  params: {
+    source_id: { type: 'string', description: 'Source id (default: bound source).' },
+    project_id: { type: 'string', description: 'Optional project filter.' },
+    entity_slug: { type: 'string', description: 'Optional entity slug filter.' },
+    room_key: { type: 'string', description: 'Optional room key filter.' },
+    action_class: { type: 'string', description: 'Optional action class filter.' },
+    limit: { type: 'number', description: 'Max recent heartbeat entries to summarize (default 200).' },
+  },
+  cliHints: { hidden: true },
+  annotations: { title: 'correct_explain', readOnlyHint: true, idempotentHint: true },
+  handler: async (ctx, p) => (await import('../memory-moment/shadow-observer.ts')).runCorrectExplain(ctx, p),
+};
+
+export const correctOperations: Operation[] = [correct, correct_explain];

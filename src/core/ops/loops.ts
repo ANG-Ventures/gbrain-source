@@ -23,6 +23,7 @@ import { opError, type Operation, type OperationContext, type OperationError } f
 import type { Action, Notice } from '../agent-output.ts';
 import { hostFix, invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
 import { resolveRequestedScope, sourceScopeOpts } from './context.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { validateSourceId } from '../utils.ts';
 import { isGmailHoldKey } from '../google/types.ts';
 import { closedLoopWithActiveFact, retireLoopFact } from '../persistence/loop-fact-retirement.ts';
@@ -395,6 +396,39 @@ function renderText(groups: CounterpartyGroup[], none: NoCounterpartyLoops | nul
 
 const OPEN_LOOPS_ROW_CAP = 500;
 
+const ISO_AS_OF_RE = /^([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:Z|([+-])(\d{2}):?(\d{2}))?)?$/i;
+
+function parseAsOfTimestamp(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const match = ISO_AS_OF_RE.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+    return null;
+  }
+  if (match[4] !== undefined) {
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] !== undefined ? Number(match[6]) : 0;
+    const fracZero = !match[7] || /^0+$/.test(match[7]);
+    const isEndOfDay = hour === 24 && minute === 0 && second === 0 && fracZero;
+    if (!isEndOfDay && (hour > 23 || minute > 59 || second > 59)) return null;
+  }
+  if (match[8] !== undefined) {
+    const tzHour = Number(match[9]);
+    const tzMin = Number(match[10]);
+    if (tzHour > 23 || tzMin > 59) return null;
+  }
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 const open_loops: Operation = {
   name: 'open_loops',
   mutating: false,
@@ -428,9 +462,9 @@ const open_loops: Operation = {
   scope: 'read',
   annotations: { readOnlyHint: true },
   handler: async (ctx, p) => {
-    const trusted = ctx.remote === false;
-    const nowMs = p.as_of === undefined ? Date.now() : Date.parse(String(p.as_of));
-    if (!Number.isFinite(nowMs)) {
+    const trusted = !appliesRemoteReadPolicy(ctx.remote);
+    const nowMs = p.as_of === undefined ? Date.now() : parseAsOfTimestamp(p.as_of);
+    if (nowMs === null) {
       throw invalidParam(ctx, 'open_loops', 'as_of', `open_loops: as_of must be an ISO 8601 timestamp, got ${JSON.stringify(p.as_of)}`,
         { def: open_loops.params.as_of, example: '2026-04-03T09:00:00Z' });
     }
@@ -455,7 +489,7 @@ const open_loops: Operation = {
     // derive from private email — so a remote source_id must sit inside the
     // caller's grant, scalar or federated.
     if (!trusted && typeof p.source_id === 'string') {
-      const allowed = ctx.auth?.allowedSources;
+      const allowed = ctx.auth?.allowedSources ?? (ctx.remote === false ? ctx.localFederatedSourceIds : undefined);
       const inGrant =
         (allowed && allowed.length > 0 && allowed.includes(p.source_id)) ||
         (!(allowed && allowed.length > 0) && ctx.sourceId === p.source_id);

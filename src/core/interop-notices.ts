@@ -9,13 +9,13 @@
  */
 import { cliRenderContext, renderNotice, type Action, type Notice } from './agent-output.ts';
 import { renderCliNotices } from './agent-markers.ts';
-import { isInteractive } from './interaction.ts';
+import { isHumanTerminal } from './interaction.ts';
 import type { GBrainConfig } from './config.ts';
 import type { ExplicitReadBinding } from './ops/contract.ts';
 import { configReadiness } from './readiness.ts';
 import { affectsRecall, type DegradedStage } from './types.ts';
 import type { RerankFailedReason } from './search/rerank.ts';
-import type { RetrievalCoverage } from './search/retrieval-coverage.ts';
+import { isPendingProjectionCappedZero, type RetrievalCoverage } from './search/retrieval-coverage.ts';
 import { localTranscriptsFix } from './transcripts.ts';
 
 // ── degraded recall (F3) ───────────────────────────────────────────────────
@@ -44,6 +44,7 @@ export const DEGRADED_STAGE_GUIDANCE: Readonly<Record<RecallStage, StageGuidance
   vector_arm_failed: { why: 'the vector retrieval arm failed', fix: 'doctor' },
   keyword_arm_failed: { why: 'the keyword retrieval arm failed', fix: 'doctor' },
   supersede_check_failed: { why: 'the check for pages a newer page replaced failed, so results may include outdated pages that are neither flagged superseded nor ranked below their replacement; if currency matters, repeat the call', fix: 'doctor' },
+  supersede_chain_truncated: { why: 'the supersession graph exceeded the bounded hop or visited-node limit, so multi-hop promotion stopped fail-closed and results may not include deeper replacement pages', fix: null },
   title_arm_failed: { why: 'the title retrieval arm failed', fix: 'doctor' },
   entity_lookup_failed: { why: 'the page lookup for this name failed, so "not found" cannot be told from a lookup that did not run; that is not evidence the entity is absent', fix: 'doctor' },
   budget_dropped_all: { why: 'the token budget dropped every result; raise the budget parameter to see them', fix: null },
@@ -64,7 +65,7 @@ export const DEGRADED_STAGE_GUIDANCE: Readonly<Record<RecallStage, StageGuidance
   saved_facts_withheld: { why: 'saved facts could not be checked for third-party text to quote, so they were withheld; the page results are complete', fix: 'doctor' },
   fact_observed_date_unavailable: { why: 'when saved facts were said could not be read, so their date headers show observed unknown; that is not evidence the date is unknown', fix: 'doctor' },
   contested_unavailable: { why: 'whether saved facts are disputed by another saved fact could not be checked, so no fact row carries a contested label; that is not evidence none is disputed', fix: 'doctor' },
-  facts_history_unavailable: { why: 'the saved values a history question asks about (every job title, employer or city of the named person or company) could not be read, so the facts block may be missing some; that is not evidence the brain has none', fix: 'doctor' },
+  facts_history_unavailable: { why: 'the saved values or dated facts a history question asks about for the named entity could not be read, so the facts block may be missing some; that is not evidence the brain has none', fix: 'doctor' },
   deadline: { why: 'the pack hit its time limit and is partial', fix: null },
   server_budget: { why: 'the server ran out of time budget for this pack', fix: null },
   no_query_terms: { why: 'the question has no searchable words and semantic search did not run, so no saved fact could be ranked against it', fix: 'embeddings' },
@@ -197,9 +198,10 @@ export function degradedRecallNotice(
 ): Notice | null {
   const entries = stages.map(s => (typeof s === 'string' ? { stage: s } : s));
   const pendingTotal = opts.coverage?.pending_projection, pendingCould = opts.coverage?.could_affect?.pending_projection;
-  const pendingCounted = typeof pendingTotal === 'number' && typeof pendingCould === 'number';
+  const pendingCappedZero = isPendingProjectionCappedZero(opts.coverage);
+  const pendingCounted = typeof pendingTotal === 'number' && typeof pendingCould === 'number' && !pendingCappedZero;
   const names = [...new Set(entries
-    .filter(s => affectsRecall(s) && (s.stage as string) in DEGRADED_STAGE_GUIDANCE && !(s.stage === 'projection_pending' && pendingCould === 0))
+    .filter(s => affectsRecall(s) && (s.stage as string) in DEGRADED_STAGE_GUIDANCE && !(s.stage === 'projection_pending' && pendingCould === 0 && !pendingCappedZero))
     .map(s => s.stage as RecallStage))];
   if (names.length === 0) return null;
   const pairs = [...new Set(entries.filter(s => names.includes(s.stage as RecallStage)).map(s => `${s.stage}:${s.reason ?? ''}`))].sort();
@@ -346,6 +348,37 @@ export function degradedDedupNotice(cfg?: GBrainConfig | null): Notice {
     kind: 'info',
     why: 'No embedding provider is configured, so remember detects only exact duplicates; a near-duplicate phrasing of an existing fact inserts a second fact. Recall first when unsure whether a fact is already saved.',
     ...(fix?.consent.length ? { fix } : {}),
+  };
+}
+
+/**
+ * #11411: remember saved a fact while an active matching or near-identical claim
+ * already exists on another entity in the same source. Non-blocking info notice;
+ * interpolates fact ids and entity slugs only, never raw fact text.
+ */
+export function crossEntityDuplicateNotice(opts: {
+  sourceId: string;
+  savedId: string | number;
+  savedEntity: string | null;
+  matches: ReadonlyArray<{ id: number; entitySlug: string | null; match: 'exact' | 'near_duplicate'; withdrawalCoversSurvivor?: boolean }>;
+}): Notice {
+  const first = opts.matches[0]!;
+  const formatMatch = (m: { id: number; entitySlug: string | null }) =>
+    `fact #${m.id} (${m.entitySlug ?? 'no entity'})`;
+  const list = opts.matches.slice(0, 3).map(formatMatch).join(', ');
+  const extra = opts.matches.length > 3 ? ` (+${opts.matches.length - 3} more)` : '';
+  const savedLabel = opts.savedEntity ?? 'no entity';
+  const kindLabel = opts.matches.every(m => m.match === 'exact') ? 'matching' : 'near-identical';
+  const unsafeForget = opts.matches.some(m => m.withdrawalCoversSurvivor === true || (m.match === 'exact' && (!m.entitySlug || !opts.savedEntity)));
+  const actionHint = unsafeForget
+    ? 'Keep both if they belong to separate subjects; do not run forget(id) on this exact match because its withdrawal subject also covers the other copy and would expire both.'
+    : 'Keep both if they belong to separate subjects, or retire a duplicate with forget(id) (replaces applies only within the same entity).';
+  const dedupeKey = [opts.sourceId, String(opts.savedId), String(first.id)].join('\0');
+  return {
+    code: 'cross_entity_duplicate',
+    kind: 'info',
+    dedupe_key: dedupeKey,
+    why: `Fact #${opts.savedId} was saved on ${savedLabel}, and an active ${kindLabel} claim already exists on another entity: ${list}${extra}. ${actionHint}`,
   };
 }
 
@@ -570,14 +603,15 @@ export function hiddenTakesNotice(hidden: { pages: string[]; count: number }, ro
  * stdout, and a `--json` invocation keeps stdout for its document (stderr).
  * Never throws.
  */
-export function writeCliNotices(notices: readonly Notice[]): void {
+export function writeCliNotices(notices: readonly Notice[], opts: { tty?: boolean } = {}): void {
   try {
     if (notices.length === 0) return;
     const rendered = notices.map(n => renderNotice(n, cliRenderContext()));
     const args = process.argv.slice(2);
     const end = args.indexOf('--');
     const json = (end < 0 ? args : args.slice(0, end)).some(a => a === '--json' || a === '--json=true');
-    const out = renderCliNotices(rendered, { json: false, tty: isInteractive(), stdoutIsData: json });
+    const tty = opts.tty ?? isHumanTerminal({ streamIsTTY: (json ? process.stderr.isTTY : process.stdout.isTTY) === true });
+    const out = renderCliNotices(rendered, { json: false, tty, stdoutIsData: json });
     if (out.stdout) process.stdout.write(out.stdout);
     if (out.stderr) process.stderr.write(out.stderr);
   } catch { /* coaching never breaks a command */ }

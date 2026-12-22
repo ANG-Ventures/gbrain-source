@@ -366,7 +366,7 @@ for (const kind of testBackends()) {
         try {
           const N = 12;
           for (let i = 0; i < N; i++) {
-            writeFileSync(join(dir, `book-${i}.md`), `---\ntitle: Book ${i}\ntype: concept\n---\n\n` + `Chapter ${i} of a long book. `.repeat(300) + '\n');
+            writeFileSync(join(dir, `book-${i}.md`), `---\ntitle: Book ${i}\ntype: concept\n---\n\n` + Array.from({ length: 300 }, (_, j) => `Chapter ${i}, line ${j} of a long book. `).join('') + '\n'); // distinct chunks: identical text is embedded once
           }
           const { runImport } = await import('../src/commands/import.ts');
           const spyErr = spyOn(console, 'error').mockImplementation(() => {});
@@ -470,20 +470,22 @@ for (const kind of testBackends()) {
         expect(embedSteps).toContainEqual({ name: 'embed', scope: 'global', status: 'skipped', reason: 'embed_running' });
       });
 
-      test('the ledger holds the rest of the cap while the step spends, so a run killed mid-step cannot spend it again', async () => {
+      test('the ledger holds the active batch reservation while the step spends, so a run killed mid-step neither under-counts nor locks out the full day cap', async () => {
         await keyed();
         const [col] = await engine.executeRaw<{ dims: number }>("SELECT atttypmod AS dims FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'");
         const midStep: number[] = [];
         __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
           midStep.push(await readEmbedSpentToday(engine, new Date()));
-          return { embeddings: values.map(() => new Array(Number(col!.dims)).fill(0.01)) };
+          return { embeddings: values.map(() => new Array(Number(col!.dims)).fill(0.01)), usage: { tokens: 8 } };
         }) as never);
         await engine.putPage('notes/embed-me', { type: 'concept', title: 'Embed', compiled_truth: 'A page whose chunks need vectors.' });
         const outcome = await upkeep(engine, { runner: 'test', providers: KEYED, cycle: quick });
         expect(outcome.record!.steps).toContainEqual(expect.objectContaining({ name: 'embed', status: 'ok' }));
         expect(midStep.length).toBeGreaterThan(0);
-        expect(midStep.every((usd) => usd === 1)).toBe(true);
-        expect(await readEmbedSpentToday(engine, new Date())).toBeLessThan(1);
+        expect(midStep.every((usd) => usd > 0 && usd < 1)).toBe(true);
+        const settled = await readEmbedSpentToday(engine, new Date());
+        expect(settled).toBeGreaterThan(0);
+        expect(settled).toBeLessThanOrEqual(midStep[0]!);
       });
 
       test('the embed step does not start once the run budget is spent', async () => {

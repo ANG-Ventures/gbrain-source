@@ -1,5 +1,6 @@
 /** Detach restored execution configuration without deleting memory or history. */
 import type { BrainEngine } from '../engine.ts';
+import { BULK_CONFIG_EXCLUDED_WHERE } from '../config-snapshot.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { AgentInstallError, checkedRelativePath, confinedPath } from '../agent-install/state.ts';
 import { posix, win32 } from 'node:path';
@@ -49,7 +50,7 @@ export async function quarantineRestoredExecution(tx: BrainEngine, options: {
     // API materializers and managed git clones can recreate missing paths or
     // invoke credential commands. Clearing only local_path is insufficient.
     const external = (row.local_path !== null && rebased === null)
-      || typeof config.kind === 'string' || typeof config.remote_url === 'string';
+      || typeof config.kind === 'string' || typeof config.remote_url === 'string' || config.managed_clone === true || config.url_clone === true;
     if (external) {
       inventory.sources.push(row);
       const detached = {
@@ -76,7 +77,7 @@ export async function quarantineRestoredExecution(tx: BrainEngine, options: {
     }
   }
 
-  const settings = await tx.executeRaw<{ key: string; value: string }>('SELECT key, value FROM config');
+  const settings = await tx.executeRaw<{ key: string; value: string }>(`SELECT key, value FROM config WHERE ${BULK_CONFIG_EXCLUDED_WHERE}`);
   const paths = new Set(['sync.repo_path', 'mcp.skills_dir', 'dream.synthesize.session_corpus_dir', 'dream.synthesize.meeting_transcripts_dir']);
   for (const setting of settings) {
     let next: string | null | undefined;

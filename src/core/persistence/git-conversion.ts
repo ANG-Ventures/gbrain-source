@@ -39,7 +39,7 @@
  * only a plan with no work left is a completed conversion; otherwise the source stays strict (Git wins) and the
  * remaining categories are reported. `--to mixed` removes the flag and changes nothing else.
  */
-import { accessSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
@@ -49,11 +49,13 @@ import { syncOutcome } from './sync-drain.ts';
 import { loadConfig } from '../config.ts';
 import { resolveSourceId } from '../source-resolver.ts';
 import { opError, OperationError } from '../ops/contract.ts';
+import { assertRemovableVolumeReadable, classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../macos-removable-volume.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { inlineExportMarkdown, readExportPage, readExportPages, readExportWithdrawals, type ExportSnapshot } from '../export-snapshot.ts';
 import { scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import { censusGitGap, type GitGapCensus, type GitGapPage } from '../../commands/sources-git-gap.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { compareInlineExportFile, DIRECTION_EVIDENCE, gitTopLevel, ignoredPaths, readBlobs, type DeclaredClass, type DirectionEvidence, type Evidence, type ExportFileComparison } from './git-gap.ts';
 import { commitThroughDoor } from './git-door.ts';
 import { gitRootAhead, pushGitRoot } from './effect-git.ts';
@@ -318,12 +320,13 @@ const ROOT_STATE: Record<UnreadableRootReason, string> = { missing: 'does not ex
   permission_denied: 'cannot be read by the account that runs gbrain', symlink_loop: 'is a symlink loop', unreadable: 'cannot be read' };
 
 /** #7956: why the registered root cannot be listed as a directory, or null when it can. */
-function unreadableRoot(root: string): UnreadableRootReason | null {
+function unreadableRoot(root: string): { reason: UnreadableRootReason; error: unknown } | null {
   try {
-    if (!statSync(root).isDirectory()) return 'not_directory';
+    if (!statSync(root).isDirectory()) return { reason: 'not_directory', error: null };
     accessSync(root, constants.R_OK | constants.X_OK);
+    readdirSync(root);
     return null;
-  } catch (error) { return ROOT_ERRNO[(error as NodeJS.ErrnoException).code ?? ''] ?? 'unreadable'; }
+  } catch (error) { return { reason: ROOT_ERRNO[(error as NodeJS.ErrnoException).code ?? ''] ?? 'unreadable', error }; }
 }
 
 /**
@@ -332,17 +335,22 @@ function unreadableRoot(root: string): UnreadableRootReason | null {
  * read (gone, unmounted, not a directory, no permission, a symlink loop) refuses source_root_unreadable, never a raw
  * filesystem or Git error and never a checkout refusal whose fix would create a repository there.
  */
-async function assertConversionCheckout(sourceId: string, root: string): Promise<void> {
+async function assertConversionCheckout(sourceId: string, root: string, worktreeRoot: string): Promise<void> {
+  assertRemovableVolumeReadable(root, { sourceId, operation: 'git conversion', probe: { statSync, readdirSync: (p) => readdirSync(p), lstatSync, readlinkSync } });
   const unreadable = unreadableRoot(root);
   if (unreadable) {
-    throw opError('source_root_unreadable', `Source ${sourceId}'s registered root ${root} ${ROOT_STATE[unreadable]}, so nothing was read or written.`,
+    if (unreadable.reason === 'permission_denied') {
+      const tcc = classifyRemovableVolumeTccFailure(root, unreadable.error, { lstatSync, readlinkSync });
+      if (tcc) throw removableVolumeTccOpError(tcc, { sourceId, operation: 'git conversion' });
+    }
+    throw opError('source_root_unreadable', `Source ${sourceId}'s registered root ${root} ${ROOT_STATE[unreadable.reason]}, so nothing was read or written.`,
       `Restore or remount the directory on the brain host (or make it readable to the account that runs gbrain), compare it with the root gbrain sources writer status --source ${sourceId} --json names, then preview again.`,
-      { reason: unreadable, docs: DOCS, retryable: false, fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
+      { reason: unreadable.reason, docs: DOCS, retryable: false, fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Shows the root the owner registered, to compare with the directory on disk; read-only.', verify: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'] } } });
   }
   if (classifyGitCheckout(root) === 'unknown') return;
   let code: 'git_checkout_required' | 'git_branch_unborn';
-  try { await inspectDurabilityCheckout(root); return; }
+  try { await inspectDurabilityCheckout(root, worktreeRoot); return; }
   catch (error) {
     if (!(error instanceof OperationError)) throw error;
     if (error.code === 'git_detached_head') return;
@@ -371,7 +379,7 @@ const strictContext = (context: ManagedSyncContext): ManagedSyncContext => ({ ..
 export async function planGitConversion(engine: BrainEngine, sourceId: string, opts: { decisions?: ConversionDecision[] } = {}): Promise<GitConversionPlan> {
   const [source, binding] = await readManagedSyncRows(engine, sourceId);
   const owned = syncOwnerBinding(source, binding, hostIdFor(engine));
-  if (owned) await assertConversionCheckout(sourceId, resolve(owned.local_path, owned.relative_path));
+  if (owned) await assertConversionCheckout(sourceId, resolve(owned.local_path, owned.relative_path), owned.local_path);
   const context = await resolveManagedSyncContext(engine, { sourceId, noPull: true, dryRun: true });
   const pages: GitGapPage[] = [];
   const equal = new Map<string, PageRevision>();
@@ -385,6 +393,12 @@ export async function planGitConversion(engine: BrainEngine, sourceId: string, o
   if (!census.checkout || realpathSync(census.checkout) !== context.root) {
     throw opError('source_changed', `Source ${sourceId}'s registered checkout is not its owner's root, so nothing was planned.`,
       `Check the owner with gbrain sources writer status --source ${sourceId} --json, then preview again.`);
+  }
+  if (census.rederive_hidden > 0) {
+    throw opError('git_conversion_blocked',
+      `Source ${sourceId} has ${census.rederive_hidden} live page(s) marked needs_rederive, so the conversion inventory is incomplete and nothing was changed.`,
+      `Wait for rederive to clear and preview again with gbrain sources canonical ${sourceId} --to git --dry-run.`,
+      { docs: DOCS, reason: 'rederive_hidden_pages', detail: 'rederive_hidden_pages', fix: conversionIncompleteFix(sourceId) });
   }
   const root = context.root;
   const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [sourceId]);
@@ -1141,10 +1155,24 @@ async function settleParked(engine: BrainEngine, sourceId: string, parked: Parke
 /** Sets or removes the flag in the transaction that records the conversion (op_checkpoints `git-canonical-conversion`, one row per source incarnation). */
 export async function recordConversion(engine: BrainEngine, sourceId: string, incarnation: string, to: 'git' | 'mixed', hash: string, head: string | null): Promise<void> {
   await engine.transaction(async tx => {
-    const [updated] = await tx.executeRaw<{ id: string }>(to === 'git'
-      ? `UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id=$1 AND incarnation::text=$2 RETURNING id`
+    const [row] = await tx.executeRaw<{ id: string | null; hidden?: number }>(to === 'git'
+      ? `WITH hidden AS (
+          SELECT count(*)::int AS n FROM pages p
+          WHERE p.source_id=$1 AND p.deleted_at IS NULL AND NOT (${rederiveHiddenSql('pages', 'p')})
+        ), updated AS (
+          UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb
+          WHERE id=$1 AND incarnation::text=$2 AND (SELECT n FROM hidden) = 0
+          RETURNING id
+        )
+        SELECT (SELECT id FROM updated) AS id, (SELECT n FROM hidden) AS hidden`
       : `UPDATE sources SET config = config - 'canonical' WHERE id=$1 AND incarnation::text=$2 RETURNING id`, [sourceId, incarnation]);
-    if (!updated) throw opError('source_changed', `Source ${sourceId} was replaced during the conversion, so its mode was not changed.`, `Preview again with gbrain sources canonical ${sourceId} --to ${to} --dry-run.`);
+    if (to === 'git' && Number(row?.hidden ?? 0) > 0) {
+      throw opError('git_conversion_blocked',
+        `Source ${sourceId} has ${Number(row!.hidden)} live page(s) marked needs_rederive, so its mode was not changed.`,
+        `Wait for rederive to clear and preview again with gbrain sources canonical ${sourceId} --to git --dry-run.`,
+        { docs: DOCS, reason: 'rederive_hidden_pages', detail: 'rederive_hidden_pages', fix: conversionIncompleteFix(sourceId) });
+    }
+    if (!row?.id) throw opError('source_changed', `Source ${sourceId} was replaced during the conversion, so its mode was not changed.`, `Preview again with gbrain sources canonical ${sourceId} --to ${to} --dry-run.`);
     await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
       ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
       [CONVERSION_OP, `${sourceId}:${incarnation}`, JSON.stringify([{ source_id: sourceId, incarnation, to, preview_hash: hash, head }])]);

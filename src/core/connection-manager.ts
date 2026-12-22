@@ -38,8 +38,8 @@
 
 import postgres from '#postgres'
 import { traceSqlOptions } from './sql-trace.ts';
-import { tlsRequiredDefaultError, withPgTls } from './pg-tls.ts';
-import { gbrainApplicationName, readPoolPipelineOptions, transactionPipelineOptions, resolvePrepare, resolveSessionTimeouts, resolvePoolSize, resolveMaxLifetimeSeconds, resolveUrlConnectTimeout, resolveSharedTypes, resolveArrayTypes, endPoolBounded, poolHealthOptions, type PoolHealthHooks } from './db.ts';
+import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
+import { gbrainApplicationName, readPoolPipelineOptions, transactionPipelineOptions, resolvePrepare, resolveSessionTimeouts, resolvePoolSize, resolveIdleTimeoutSeconds, resolveMaxLifetimeSeconds, resolveUrlConnectTimeout, resolveSharedTypes, resolveArrayTypes, endPoolBounded, poolHealthOptions, type PoolHealthHooks } from './db.ts';
 import { redactPgUrl } from './url-redact.ts';
 import { logConnectionEvent } from './connection-audit.ts';
 import { directPoolProfile, type DirectPoolProfile } from './direct-pool-profile.ts';
@@ -49,6 +49,9 @@ import { settingsConnectionOptions } from './embedded-engine.ts';
 export { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl };
 
 export type Sql = ReturnType<typeof postgres>;
+/** What the direct pool's open probe read: its backend pid, the pids the driver held then, and the server it reached. */
+export interface DirectProbe { pid: number; driverPids: number[] | null; database: string | null; systemIdentifier: string | null; postmasterStart: string | null }
+const driverPids = (pool: Sql): unknown[] => [(pool as unknown as { backend_pids?: unknown }).backend_pids ?? []].flat();
 
 export interface ConnectionManagerOpts {
   /** Primary URL — usually the pooler (port 6543) on Supabase. */
@@ -178,6 +181,7 @@ export class ConnectionManager {
   private _readPoolOwnedExternally: boolean;
   private _directInit: Promise<Sql | null> | null = null;
   private _directPool: Sql | null = null;
+  private readonly _probes = new WeakMap<Sql, DirectProbe>();
   private _killSwitch: boolean;
   private _directUrl: string | null;
   private _isSupabase: boolean;
@@ -222,6 +226,9 @@ export class ConnectionManager {
     return directPoolProfile() !== 'one_shot' && this.isDirectRouteConfigured();
   }
 
+  /** Direct DDL route is available (even on one-shot commands whose regular queries stay on the read pool). */
+  hasDirectDdlRoute(): boolean { return this.isDirectRouteConfigured(); }
+
   private isDirectRouteConfigured(): boolean {
     if (this._killSwitch || !this._directUrl) return false;
     if (this._isSupabase) return true;
@@ -240,6 +247,12 @@ export class ConnectionManager {
    * inheritance to share the same instance.
    */
   peekReadPool(): Sql | null { return this._readPool; }
+
+  /** The direct pool when it is already open, else null; never opens it (the shadow seal reads its connections' pids). */
+  peekDirectPool(): Sql | null { return this._directPool; }
+
+  /** What the open direct pool's probe read (`initDirectPool`), else null; never opens it (recorded, not trusted by the shadow seal). */
+  peekDirectProbe(): DirectProbe | null { return (this._directPool && this._probes.get(this._directPool)) ?? null; }
 
   /**
    * Set the read pool. Used by db.ts:connect or PostgresEngine.connect when
@@ -261,7 +274,7 @@ export class ConnectionManager {
     }
     const opts: Record<string, unknown> = {
       max: resolvePoolSize(this.opts.readPoolSize),
-      idle_timeout: 20,
+      idle_timeout: resolveIdleTimeoutSeconds(),
       connect_timeout: resolveUrlConnectTimeout(this.opts.url),
       // Explicit (matches the postgres.js implicit default; GBRAIN_POOL_MAX_LIFETIME_S overrides).
       max_lifetime: resolveMaxLifetimeSeconds(),
@@ -423,7 +436,7 @@ export class ConnectionManager {
     const size = resolveDirectPoolSize(this.opts.directPoolSize);
     const opts: Record<string, unknown> = {
       max: size,
-      idle_timeout: 20,
+      idle_timeout: resolveIdleTimeoutSeconds(),
       connect_timeout: resolveUrlConnectTimeout(this._directUrl),
       // Explicit (matches the postgres.js implicit default; GBRAIN_POOL_MAX_LIFETIME_S overrides).
       max_lifetime: resolveMaxLifetimeSeconds(),
@@ -431,7 +444,8 @@ export class ConnectionManager {
       // Always use prepared statements on the direct pool — no PgBouncer
       // here, so the prepare-cache invalidation issue doesn't apply.
       prepare: true,
-      onnotice: process.env.GBRAIN_PG_NOTICES === '1' ? undefined : () => {},
+      onnotice: this.resolveOnNotice(),
+      onclose: () => { if (pool) this._probes.delete(pool); }, // any direct connection closed: nothing in this pool is proven again
       ...poolHealthOptions({ ...this.opts.health?.('direct'), onpoisoned: (status: string) => this.opts.onpoisoned?.('direct', status) }, String(DDL_STMT_TIMEOUT_MS)),
       shared_types: resolveSharedTypes(this._directUrl),
       array_types: resolveArrayTypes(this._directUrl),
@@ -451,8 +465,19 @@ export class ConnectionManager {
     try {
       directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(this._directUrl) } : opts;
       pool = postgres(this._directUrl, traceSqlOptions(withPgTls(this._directUrl, directOpts), 'direct'));
-      // Probe to validate connectivity early.
-      await pool`SELECT 1`;
+      // Probe to validate connectivity early. It also records which backend and server it reached (peekDirectProbe); the
+      // shadow seal trusts none of it until the driver proves each socket. A server identity the role may not read leaves
+      // those fields null and opens the pool all the same. A login that may not run pg_backend_pid() or current_database()
+      // opens it with SELECT 1 and records no probe (the lane owner's ruling readiness-10635:1602-PST); the seal checks
+      // every direct connection as any other either way.
+      // Only a statement the server denies (42501 or 42883 at severity ERROR) falls back; any other error (a login refused at
+      // startup, which is FATAL, a lost connection, a timeout) rejects the open unchanged, as the plain SELECT 1 probe did.
+      const denied = <T>(next: () => Promise<T>) => (err: unknown) => { const e = err as { code?: unknown; severity?: unknown; severity_local?: unknown } | null; if ((e?.code === '42501' || e?.code === '42883') && (e.severity ?? e.severity_local) === 'ERROR') return next(); throw err; };
+      const [can] = await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') AS can`.catch(denied(() => pool!`SELECT pg_backend_pid() AS pid, current_database()::text AS db`.catch(denied(() => pool!`SELECT 1`.then(() => []))))); // silent-read-ok: a denied privilege check leaves the direct pool unproven
+      const before = driverPids(pool);
+      const [row] = can?.can ? await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid, extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started`.catch(denied(async () => [can])) : [can]; // silent-read-ok: a denied identity read leaves the direct pool unproven
+      const held = [before, driverPids(pool)].every((p) => p.length === 1 && p[0] === Number(row?.pid)); // one connection, the one that read it all
+      if (row) this._probes.set(pool, { pid: Number(row?.pid), driverPids: held ? [Number(row?.pid)] : null, database: row?.db ?? null, systemIdentifier: row?.sysid ?? null, postmasterStart: row?.started ?? null });
       logConnectionEvent({
         pool: 'ddl',
         op: 'init',
@@ -470,8 +495,56 @@ export class ConnectionManager {
         duration_ms: Date.now() - t0,
         error: { message: err instanceof Error ? err.message : String(err) },
       });
-      throw (this._directUrl ? await tlsRequiredDefaultError(this._directUrl, err, directOpts) : null) ?? err;
+      throw (this._directUrl ? await postgresSecurityConnectError(this._directUrl, err, directOpts) : null) ?? err;
     }
+  }
+
+  private resolveOnNotice(): (() => void) | undefined {
+    return process.env.GBRAIN_PG_NOTICES === '1' ? undefined : () => {};
+  }
+
+  /**
+   * Open a dedicated single-connection direct client for long-running out-of-tx DDL
+   * (e.g. CREATE/DROP INDEX CONCURRENTLY) so `ddl()` (max=1 on non-resident CLI commands)
+   * stays free for cycle-lock heartbeats and `pg_cancel_backend` abort signals.
+   * Returns null when only a transaction-mode pooler is available.
+   */
+  async openDedicatedDdlClient(): Promise<{ sql: Sql; close: () => Promise<void>; startupWorkMem?: boolean } | null> {
+    const targetPool = await this.ddl();
+    if (targetPool.options?.prepare === false) return null;
+    const useDirect = this.isDirectRouteConfigured() && Boolean(this._directUrl);
+    const targetUrl = useDirect ? this._directUrl! : this.opts.url;
+    if (!targetUrl) return null;
+    const opts: Record<string, unknown> = {
+      max: 1,
+      idle_timeout: 5,
+      connect_timeout: resolveUrlConnectTimeout(targetUrl),
+      max_lifetime: resolveMaxLifetimeSeconds(),
+      types: { bigint: postgres.BigInt },
+      onnotice: this.resolveOnNotice(),
+      shared_types: resolveSharedTypes(targetUrl),
+      array_types: resolveArrayTypes(targetUrl),
+    };
+    if (useDirect) {
+      opts.prepare = true;
+      opts.connection = {
+        statement_timeout: String(DDL_STMT_TIMEOUT_MS),
+        idle_in_transaction_session_timeout: String(DDL_IDLE_TX_TIMEOUT_MS),
+        maintenance_work_mem: BULK_MAINTENANCE_WORK_MEM,
+        application_name: gbrainApplicationName(),
+      };
+    } else {
+      // Single-URL deployments may point at a generic PgBouncer that rejects
+      // maintenance_work_mem as a startup parameter (08P01); mirror getReadPool()
+      // while preserving application_name (accepted by PgBouncer by default).
+      const timeouts = resolveSessionTimeouts();
+      opts.connection = { ...timeouts, application_name: gbrainApplicationName() };
+      const prepare = resolvePrepare(targetUrl);
+      if (typeof prepare === 'boolean') opts.prepare = prepare;
+    }
+    const directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(targetUrl) } : opts;
+    const client = postgres(targetUrl, traceSqlOptions(withPgTls(targetUrl, directOpts), 'direct'));
+    return { sql: client, close: () => endPoolBounded(client), startupWorkMem: useDirect };
   }
 
   /**

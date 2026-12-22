@@ -205,7 +205,9 @@ paragraphs either side (default 1, at most 5), with line numbers and
 matching paragraphs and 100,000 characters, and says `truncated` when it
 stops early. The line numbers are the ones a `--body window` read takes:
 `gbrain get <slug> --body window --lines 100-140` reads lines 100 to 140
-(`--lines 100` reads one line, `--bytes 0-999` the first 1,000 bytes).
+(`--lines 100` reads one line, `--bytes 0-999` the first 1,000 bytes). You can
+also append `#line=100` (centered 20 lines each side) or `#line=100-140`
+directly to the slug in `get_page` or `gbrain get '<slug>#line=100-140'`.
 Both read the same text a window does, so they show a remote caller nothing a
 window would not, and they work on segmented pages one segment at a time.
 Every `get_page` response carries `chars`, the characters of page text it
@@ -334,6 +336,8 @@ wrong with the page.
 | Company-brain inspection | 5 MB per file | unchanged |
 | Transcript ingest input (Claude Code `.jsonl`) | 10 MiB by default, 50 MiB hard cap | unchanged |
 | Code files | 5 MB | unchanged |
+| Document conversion (`gbrain capture --file`, `gbrain import <file>`, `gbrain import <dir> --convert-documents`, inbox drops for `.docx`/`.xlsx`/`.pptx`/`.csv`/`.tsv`/`.svg`) | 32 MiB input (5 MiB `.svg`; ZIP 16 MiB/member, 64 MiB decompressed, 5,000 entries, default 200× ratio after 1 MiB grace via `ingestion.zip_max_ratio`; 50 sheets / 10,000 rows × 100 cols; output capped at 24 MiB minus 64 KiB headroom) | split or shrink the file, or raise `ingestion.zip_max_ratio` (1–10,000) for a known-safe archive |
+| HEIC / HEIF / AVIF image decoding (`gbrain import`, multimodal image sync) | 268,402,689 px default (`ingestion.max_image_pixels`), 32,768 max dimension, 15 s decode timeout | resize the image, or raise `ingestion.max_image_pixels` (1,024–2,000,000,000) for a known-safe photo |
 
 **Reading a large page.** Large reads come back in windows, not as one
 response, because agent transports and harness result caps can't carry tens of
@@ -615,14 +619,23 @@ claim said.
 `gbrain delete <slug> --purge` purges a whole page the same way: facts filed on
 it (tombstoned), its takes, take proposals, open loops, core notices, stored
 write intents, attached file records and blobs, and the page row with its
-chunks, versions, timeline, links and raw data. It records the page's content
-hash and the hash of every saved version, so the same content or an older version of it is refused under any slug until
-`gbrain pages unpurge <slug>`; `gbrain pages purges list` shows the tombstones.
-An edited file imports normally. Its response carries the same store-by-store
-`receipt` as a fact purge, naming other pages whose prose still states one of
-the purged page's facts. A write refused because it carries purged content,
-or accepted as a no-op after its purged rows were dropped, keeps no copy of
-that content in its stored write request.
+chunks, versions, timeline, links and raw data. It also strips derived fact rows
+from target entity pages' `## Facts` fences, writes scoped `fact_purges`
+tombstones for derived claims with no surviving live input or independent
+duplicate claim (leaving unrelated facts, multi-input derivations with live
+inputs, and non-purged duplicates intact), and prevents `extract_facts`
+reconciliation from resurrecting purged or purge-hidden `needs_rederive` rows;
+retention purges and restore-time page-purge replays scrub derived facts the
+same way. It records the page's content hash and the hash of every saved
+version, so the same content or an older version of it is refused under any slug
+until `gbrain pages unpurge <slug>` (which also clears the purge request's
+`needs_rederive` marks on facts); `gbrain pages purges list` shows the
+tombstones, and `gbrain forget --purge --status --request-id <id>` also accepts
+a page-purge request id. An edited file imports normally. Its response carries
+the same store-by-store `receipt` as a fact purge, naming other pages whose
+prose still states one of the purged page's facts. A write refused because it
+carries purged content, or accepted as a no-op after its purged rows were
+dropped, keeps no copy of that content in its stored write request.
 
 The automatic purge of expired deleted pages does the same for the write journal on a brain without a write owner, in the transaction that deletes the page: the page's timeline entry text, edit diffs and stored write intents are removed from its journal entries, including entries written while the brain had a write owner. A write still pending keeps its intent and then fails on the missing page. Other pages' journal entries that quote the purged text are not swept. An explicit `gbrain delete --purge` now also removes the diff kept in the page's compacted edit receipts.
 

@@ -7,6 +7,8 @@ test/unmanaged-push-every-site-gst2456.serial.test.ts	R1	R1: mutates HOME, GBRAI
 test/unmanaged-push-history-scan-8902.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME and GBRAIN_GIT_ALLOW_FILE_TRANSPORT for real policy, scaffolding, sources push and bootstrap pushes to local bare remotes
 test/http-db-config.serial.test.ts	global-state	global-state: binds HTTP listeners; drains process-wide pending eval capture registry; withEnv scopes GBRAIN_HOME and GBRAIN_CONTRIBUTOR_MODE
 test/access-as.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts --as) that each open one on-disk PGLite brain and take its file lock in a temp GBRAIN_HOME; the cases seed and read that one brain in order
+test/access-member-personal-sources-as.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts --as, access check, auth create) that each open one on-disk PGLite brain and take its file lock in a temp GBRAIN_HOME; the cases seed and read that one brain in order (split from test/access-member-personal-sources.serial.test.ts)
+test/access-member-personal-sources-preview.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts --as, access check, auth create) that each open one on-disk PGLite brain and take its file lock in a temp GBRAIN_HOME; the cases seed and read that one brain in order (split from test/access-member-personal-sources.serial.test.ts)
 test/access-member-personal-sources.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts --as, access check, auth create) and a real serve --http child that each open one on-disk PGLite brain and take its file lock in a temp GBRAIN_HOME; the cases seed and read that one brain in order
 test/access-member-personal-sources-preview.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts --as) that each open one on-disk PGLite brain and take its file lock in a temp GBRAIN_HOME; the setup seeds that brain and the case reads it
 test/rust-cli-parity.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts) that each open one on-disk PGLite or Rust-engine brain in a temp GBRAIN_HOME; the setup imports the fixture into both brains and every case reads those brains
@@ -26,6 +28,9 @@ test/agent-journey-recovery.serial.test.ts	global-state	global-state: R3: constr
 test/agent-journey-tier2-json.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll (seedTimelineFinding in test/helpers/agent-journey-tier2.ts); ~60 real CLI subprocesses on one PGLite brain
 test/agent-journey-tier2.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll (seedTimelineFinding in test/helpers/agent-journey-tier2.ts); live gbrain serve over MCP stdio
 test/agent-journey-upgrade.serial.test.ts	global-state	global-state: binds local servers/ports
+test/agent-journey-mcp.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll (split from test/agent-journey.serial.test.ts; helpers in test/helpers/agent-journey-h1a.ts)
+test/agent-journey-missing-brain.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll (split from test/agent-journey.serial.test.ts; helpers in test/helpers/agent-journey-h1a.ts)
+test/agent-journey-silent-stdin.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll (split from test/agent-journey.serial.test.ts; helpers in test/helpers/agent-journey-h1a.ts)
 test/agent-journey.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll
 test/agent-operator-gate-fixes.serial.test.ts	global-state	global-state: binds local servers/ports
 test/agent-recovery-consent-journeys.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
@@ -89,6 +94,7 @@ test/codex-rollout-0154.serial.test.ts	R1	R1: mutates GBRAIN_HOME/CODEX_HOME for
 test/company-brain-connect-cli.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect
 test/company-brain-recovery.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll
 test/compile-context-core.serial.test.ts	R1	R1: mutates process.env (HOME, GBRAIN_HOME, CODEX_HOME) around the compile-context runs
+test/compiled-summary-withdrawal-invalidation.serial.test.ts	R1	R1: mutates process.env (HOME, GBRAIN_HOME, CODEX_HOME) and registers process-wide withdrawal invalidation hooks around compiled-summary withdrawal tests
 test/config-db-plane.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, GBRAIN_DATABASE_URL, DATABASE_URL)
 test/connection-manager.serial.test.ts	R1	R1: mutates process.env (GBRAIN_DISABLE_DIRECT_POOL, GBRAIN_DIRECT_POOL_SIZE, GBRAIN_DIRECT_DATABASE_URL)
 test/connectors-credentials.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
@@ -125,6 +131,7 @@ test/decide/evidence-copack-calibration.serial.test.ts	global-state	global-state
 test/decide/grounding-slot.serial.test.ts	global-state	global-state: process-wide test seams __setDecideTransportForTests, __resetDecideStoreForTests; configureGateway changes the process-wide AI gateway
 test/decide/judge-agreement-cli.serial.test.ts	R1	R1: mutates process.env (TYPESAFE_API_KEY, JEV_TYPESAFE_API_KEY)
 test/decide/newer-ref-hint-6497.serial.test.ts	global-state	global-state: patches process stdout/stderr/console
+test/decide/proposal-accept-pending-12216.serial.test.ts	global-state	global-state: mutates GBRAIN_HOME, GBRAIN_AUDIT_DIR, GBRAIN_WRITE_WAIT_MS via withEnv, process-global CLI options, AI gateway, and persistence consumers
 test/decide/qualify-items-out-6569.serial.test.ts	global-state	global-state: process-wide test seams __setDecideTransportForTests, __resetDecideStoreForTests; configureGateway changes the process-wide AI gateway; spyOn console.log, console.error
 test/decide/quickstart-doc.serial.test.ts	R2	R2: mock.module(../../src/core/interaction.ts) replaces modules for every file in the process
 test/decide/retrieval-search.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
@@ -193,7 +200,9 @@ test/eval-takes-quality-runner.serial.test.ts	R2	R2: mock.module(../src/core/ai/
 test/extract-all-stamp-intersection.serial.test.ts	global-state	global-state: spyOn process.exit; patches console
 test/extract-conversation-facts-diagnostics.serial.test.ts	global-state	global-state: process-wide test seams __setChatTransportForTests, __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway; spyOn console.log, process.exit, concurrency.resolveWorkersWithClamp, console.error (+2 more)
 test/extract-cross-source-links-db.serial.test.ts	R1	R1: mutates process.env (bracket or computed key)
+test/local-git-exclude.serial.test.ts	global-state	global-state: mutates process.cwd() via process.chdir and GBRAIN_HOME to verify gbrain sources attach against temp git repos and linked worktrees
 test/extract-endpoint-revision.serial.test.ts	global-state	global-state: spyOn console.error, process.exit
+test/sigkill-pglite-sync-recovery.serial.test.ts	global-state	global-state: spawns real SIGKILL'd child processes holding on-disk PGLite kernel locks and constructs per-case on-disk PGLiteEngine instances in temp homes
 test/extract-facts-embed-unavailable.serial.test.ts	R2	R2: mock.module(../src/core/ai/gateway.ts) replaces modules for every file in the process
 test/extract-facts-embed-warn.serial.test.ts	R2	R2: mock.module(../src/core/ai/gateway.ts) replaces modules for every file in the process
 test/extract-include-frontmatter-config.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect
@@ -257,6 +266,7 @@ test/import-source-cr-mode.serial.test.ts	global-state	global-state: process-wid
 test/init-search-mode.serial.test.ts	global-state	global-state: spawns real gbrain init/config CLI children against PGLite datastores in temp homes (180 s budget each)
 test/internal-breadth-callers.serial.test.ts	R2	R2: mock.module(../src/core/search/hybrid.ts) replaces modules for every file in the process
 test/jobs-child-readiness.serial.test.ts	global-state	global-state: spyOn console.error
+test/jobs-cli-arg-safety.serial.test.ts	global-state	global-state: patches process stdout/stderr/console, process.exit, and GBRAIN_HOME via withEnv
 test/jobs-embed-background-dryrun.serial.test.ts	R2	R2: mock.module(../src/core/embedding.ts) replaces modules for every file in the process
 test/jobs-embed-background-parity.serial.test.ts	R2	R2: mock.module(../src/core/embedding.ts) replaces modules for every file in the process
 test/jobs-embed-stall-wiring.serial.test.ts	R2	R2: mock.module(../src/commands/embed.ts) replaces modules for every file in the process
@@ -357,6 +367,7 @@ test/reconcile-owner-journey.serial.test.ts	global-state	global-state: R3: const
 test/reindex-code-max-cost.serial.test.ts	global-state	global-state: configureGateway changes the process-wide AI gateway
 test/reindex-code-model-source.serial.test.ts	R1	R1: mutates process.env (GBRAIN_NO_CODE_MODEL_NUDGE)
 test/reindex-code-nudge.serial.test.ts	R1	R1: mutates process.env (GBRAIN_NO_CODE_MODEL_NUDGE)
+test/reindex-code-keyless.serial.test.ts	global-state	global-state: configureGateway changes the process-wide AI gateway; console.log and process.stderr.write are captured per case
 test/reindex-search-vector-pages.serial.test.ts	R1	R1: mutates process.env (bracket or computed key)
 test/reindex-search-vector.serial.test.ts	R1	R1: mutates process.env (bracket or computed key)
 test/reindex-trace-transparency.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect
@@ -397,6 +408,7 @@ test/serve-http-status-mode.serial.test.ts	R1	R1: sets process.env.GBRAIN_HOME f
 test/serve-idle-sweep-source.serial.test.ts	R2	R2: mock.module(../src/core/sweep.ts, facts/drain-scheduler.ts, persistence/sync-movement.ts, serve-head-watcher.ts) replaces modules for every file in the process
 test/serve-source-guard.serial.test.ts	R1	R1: mutates process.env (GBRAIN_SOURCE)
 test/serve-status-mode.serial.test.ts	global-state	global-state: binds local servers/ports
+test/serve-sync-abort-pool-wedge-6165.serial.test.ts	global-state	global-state: process-wide test seams __resetDelegatedSyncForTests and installFaultHook; binds local HTTP server; withEnv scopes GBRAIN_HOME
 test/serve-sync-embed-drain.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; process-wide test seams __setEmbedTransportForTests, __resetDelegatedSyncForTests; configureGateway changes the process-wide AI gateway; patches process stdout/stderr/console
 test/serve-sync-handoff.serial.test.ts	global-state	global-state: process-wide test seams __resetDelegatedSyncForTests; binds local servers/ports; patches process stdout/stderr/console
 test/serve-sync-ipc-killswitch.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; patches process stdout/stderr/console
@@ -495,3 +507,14 @@ test/cli-reads-under-live-serve.serial.test.ts	global-state	global-state: starts
 test/shadow-capture.serial.test.ts	global-state	global-state: sets GBRAIN_HOME and GBRAIN_SHADOW_CAPTURE with withEnv and writes the capture directory under that home
 test/shadow-replay.serial.test.ts	global-state	global-state: sets GBRAIN_HOME and GBRAIN_RUST_ENGINE_ADDON with withEnv and spawns the real engine shadow __replay-child process against an on-disk capture directory
 test/google-socket.serial.test.ts	global-state	global-state: binds a real Unix socket under a temp GBRAIN_HOME and spawns real gbrain CLI children (google exec, config set) with GBRAIN_HOME and PATH set
+test/backup-rust-cli.serial.test.ts	R1	R1: mutates GBRAIN_HOME and GBRAIN_RUST_ENGINE_ADDON to run the backup CLI, create and restore against a real Rust brain in a temp home; restored in afterEach and afterAll
+test/known-names-thin-client.serial.test.ts	R2	R2: mock.module(../src/core/mcp-client.ts) replaces the module for every file in the process
+test/real-repo-onboarding-fixes.serial.test.ts	global-state	global-state: R3 constructs PGLiteEngine inside tests; mutates process-wide AI gateway via configureGateway and __setEmbedTransportForTests; withEnv scopes GBRAIN_HOME and GBRAIN_GIT_ALLOW_FILE_TRANSPORT
+test/remote-postgres-hook-budgets.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME, and GBRAIN_HOOKS and binds local resolve IPC sockets under a temp home; restored in afterEach
+test/astra-w1-models-money.serial.test.ts	global-state	global-state: mutates module-level AI gateway via configureGateway/resetGateway and __setGenerateTextTransportForTests, stubs globalThis.fetch, registers a chat usage sink, and sets env via withEnv
+test/minion-paid-jobs-abort-and-timeouts.serial.test.ts	global-state	global-state: mutates process-wide AI gateway via configureGateway/resetGateway, __setEmbedTransportForTests, and __setChatTransportForTests across paid minion handler cancellation tests
+test/mount-init-safety-wave.serial.test.ts	global-state	mutates process.cwd via process.chdir and environment via withEnv while spawning real gbrain CLI children against PGLite (Part 1: #12588-#12598)
+test/mount-init-safety-wave-part2.serial.test.ts	global-state	mutates environment via withEnv and runs in-process status/serve/config helpers while spawning real gbrain CLI children against PGLite (Part 2: Pass 1-5 hardening)
+test/mount-init-safety-wave-part3.serial.test.ts	global-state	mutates CLI options, gateway, and environment via withEnv while spawning real gbrain CLI children against PGLite and Postgres (Part 3: Pass 5 p0, Postgres arm, Pass 3 leaf guards)
+test/integration/multi-harness/continuity-sigkill-recovery.serial.test.ts	global-state	spawns a setsid child process opening an on-disk PGLite continuity ledger and terminates it with SIGKILL to prove Cut C crash recovery
+test/notifier-fair-slice-and-stall-status.serial.test.ts	global-state	global-state: process-wide delegated sync singleton (__resetDelegatedSyncForTests), residentNotifier singleton, and live dual-engine PGLite + Postgres tests

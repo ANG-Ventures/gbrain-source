@@ -102,7 +102,7 @@ export function readRoomDeclaration(channels: RoomChannels | undefined, args: Re
  * kept off the response). Every other op answers op_not_covered.
  */
 const EXTRACTORS: Record<string, (result: unknown, src: string, original: unknown) => Array<Slot | null>> = {
-  get_page: (r, src, original) => [bodyPageSlot(r, src, original)],
+  get_page: (r, src, original) => [bodyPageSlot(r, src, original), ...(isObj(r) ? arr(r.timeline_entries).map(timelineSlot) : [])],
   search: (r, src) => listOf(r).map(i => pageSlot(i, src)),
   query: (r, src) => listOf(r).map(i => pageSlot(i, src)),
   list_pages: (r, src) => listOf(r).map(i => pageSlot(i, src)),
@@ -116,6 +116,7 @@ const EXTRACTORS: Record<string, (result: unknown, src: string, original: unknow
   put_page: (r, src) => [pageSlot(r, src)],
   remember: r => isObj(r) && Array.isArray(r.items) ? r.items.map(factSlot) : [factSlot(r)],
   household_due: (r, src) => isObj(r) && Array.isArray(r.items) ? r.items.map(i => pageSlot(i, src)) : [],
+  at_risk: (r, src) => isObj(r) && Array.isArray(r.items) ? r.items.map(i => pageSlot(i, src)) : [],
 };
 /** Writes mark their own result, but a write's answer is never stamped degraded for its marks: a committed write must not read as one to retry. */
 const ROOM_WRITE_OPS: ReadonlySet<string> = new Set(['put_page', 'remember']);

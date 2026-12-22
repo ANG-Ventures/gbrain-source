@@ -16,7 +16,7 @@ import { hasDatabase } from './helpers.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { publicationConcurrency, tryAcquirePublicationCapacity } from '../../src/core/persistence/pool-capacity.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { busyPreReadIsRelationLevel, driverFragmentStaysAFragment, driverNativeExecutionWaitsForPreRead, driverQueriesKeepTheirContract, nestedThatWaitsForALaterCallMatchesShadowOff, driverHelpersKeepTheirProperties, driverStructuralWriteIsSeen, driverWriteSurvivesFailedPreRead, writesKeepOrderBesideNestedTransaction, nestedFollowedWritesStayInTheirSavepoint, finishedNestedIsNotBusy, heldCallKeepsItsContext, heldCallRollsBackWithItsTransaction, outerWriteSurvivesNestedRollback, sampledSiblingDoesNotWaitForItself, unawaitedFollowedWriteCommits, syncThrowRollsBackHeldWrite, failedPreReadKeepsSiblingWrites, failedPreReadKeepsTransaction, followHarness, PAGE, restoreFollowProbes } from '../helpers/follow-producer.ts';
+import { busyPreReadIsRelationLevel, driverFragmentStaysAFragment, driverNativeExecutionWaitsForPreRead, driverQueriesKeepTheirContract, nestedBesideHeldOuterCallsMatchesShadowOff, driverHelpersKeepTheirProperties, driverStructuralWriteIsSeen, driverWriteSurvivesFailedPreRead, writesKeepOrderBesideNestedTransaction, nestedFollowedWritesStayInTheirSavepoint, finishedNestedIsNotBusy, heldCallKeepsItsContext, heldCallRollsBackWithItsTransaction, outerWriteSurvivesNestedRollback, sampledSiblingDoesNotWaitForItself, unawaitedFollowedWriteCommits, syncThrowRollsBackHeldWrite, failedPreReadKeepsSiblingWrites, failedPreReadKeepsTransaction, followHarness, PAGE, restoreFollowProbes } from '../helpers/follow-producer.ts';
 
 const d = hasDatabase() ? describe : describe.skip;
 
@@ -32,7 +32,7 @@ d('shadow follow producer on Postgres', () => {
   beforeEach(async () => { ({ engine, close } = await template.clone()); }, 60_000);
   afterEach(async () => { restoreFollowProbes(); await close(); });
 
-  test('a transaction publishes one batch after commit with the rows it touched', async () => {
+  test('a transaction publishes one batch after commit with the rows and tables it touched', async () => {
     const h = followHarness(engine);
     let inside = -1;
     await h.engine.transaction(async (tx) => {
@@ -46,12 +46,24 @@ d('shadow follow producer on Postgres', () => {
     expect(inside).toBe(0);
     expect(h.batches).toHaveLength(1);
     const items = h.batches[0]!.items;
-    const alice = String((await engine.getPage('people/alice'))!.id);
-    const acme = String((await engine.getPage('companies/acme'))!.id);
-    expect(rows(items, 'links').map((i) => i.selector)).toEqual([{ from_page_id: alice, to_page_id: acme }]);
-    expect(rows(items, 'tags').map((i) => i.selector)).toEqual([{ page_id: alice, tag: 'team' }]);
-    expect(rows(items, 'facts')).toHaveLength(1);
-    expect(items.filter((i) => i.kind !== 'rows')).toEqual([]);
+    // Inside a transaction no pre-read runs: a link or tag write (its selector names a page) is relation-level, and so is pages. The batch
+    // then goes whole, so the fact is relation-level too.
+    for (const relation of ['pages', 'links', 'tags', 'facts']) {
+      expect(rows(items, relation)).toEqual([]);
+      expect(items).toContainEqual({ kind: 'relation', relation, reason: 'pre_read_busy' });
+    }
+    expect(items.filter((i) => i.kind === 'invalid')).toEqual([]);
+  }, 60_000);
+
+  test('a transaction whose writes need no pre-read keeps its row items', async () => {
+    const h = followHarness(engine);
+    await engine.putPage('people/alice', PAGE('Alice'));
+    await h.engine.transaction(async (tx) => {
+      await tx.insertFact({ fact: 'Alice likes tea', entity_slug: 'people/alice', source: 'mcp:remember' }, { source_id: 'default' });
+    });
+    expect(h.batches).toHaveLength(1);
+    expect(rows(h.batches[0]!.items, 'facts')).toHaveLength(1);
+    expect(h.batches[0]!.items.filter((i) => i.kind === 'relation' && i.reason === 'pre_read_busy')).toEqual([]);
   }, 60_000);
 
   test('a transaction\'s sql handle keys the publication counter the same with shadow on as off', async () => {
@@ -83,7 +95,7 @@ d('shadow follow producer on Postgres', () => {
   test('a driver query fragment is never sent on its own, and a query keeps .values()', async () => { await driverFragmentStaysAFragment(engine); }, 60_000);
   test('a driver write whose target or statement comes from an identifier, a builder or a fragment is seen as a write', async () => { await driverStructuralWriteIsSeen(engine); }, 60_000);
   test('a driver helper keeps its own properties (sql.typed, sql.types) inside a shadowed transaction', async () => { await driverHelpersKeepTheirProperties(engine); }, 60_000);
-  test('a nested transaction that waits for a later outer call commits what it commits with shadow off (a nested rollback, a later outer write)', async () => { await nestedThatWaitsForALaterCallMatchesShadowOff(engine); }, 60_000);
+  test('a nested transaction beside held outer calls commits what it commits with shadow off (a nested rollback, a later outer write)', async () => { await nestedBesideHeldOuterCallsMatchesShadowOff(engine); }, 60_000);
   test('a driver query started with .execute() or .forEach() waits behind a shadow pre-read', async () => { await driverNativeExecutionWaitsForPreRead(engine); }, 60_000);
   test('driver queries keep their native contract (start order, cursors, describe, cancel) with shadow on', async () => { await driverQueriesKeepTheirContract(engine); }, 60_000);
   test('a call held behind a slow pre-read is rolled back with its transaction when the callback fails', async () => { await heldCallRollsBackWithItsTransaction(engine); }, 60_000);
@@ -109,16 +121,16 @@ d('shadow follow producer on Postgres', () => {
     expect(rows(h.batches[0]!.items, 'pages').map((i) => i.selector.slug)).toEqual(['people/cara']);
   }, 60_000);
 
-  test('deletePage and removeTag carry the keys of the rows they removed', async () => {
+  test('deletePage and removeTag name what they remove as deletes, never reading the rows first', async () => {
     await engine.putPage('people/erin', PAGE('Erin'));
     await engine.addTag('people/erin', 'vip');
-    const erin = String((await engine.getPage('people/erin'))!.id);
-    const [tag] = await engine.executeRaw<{ id: string }>('SELECT id::text AS id FROM tags WHERE page_id = $1::bigint', [erin]);
     const h = followHarness(engine);
+    const id = String((await engine.executeRaw<{ id: unknown }>(`SELECT id FROM pages WHERE source_id = 'default' AND slug = 'people/erin'`))[0]!.id);
     await h.engine.removeTag('people/erin', 'vip');
     await h.engine.deletePage('people/erin');
-    expect(rows(h.batches[0]!.items, 'tags')[0]!.before_keys).toEqual([[tag!.id]]);
-    expect(rows(h.batches[1]!.items, 'pages')[0]!.before_keys).toEqual([[erin]]);
+    expect(await engine.getPage('people/erin')).toBeNull();
+    expect(rows(h.batches[0]!.items, 'tags')).toEqual([{ kind: 'rows', relation: 'tags', selector: { page_id: id, tag: 'vip' }, before_keys: null, deletes: true }]);
+    expect(rows(h.batches[1]!.items, 'pages')).toEqual([{ kind: 'rows', relation: 'pages', selector: { source_id: 'default', slug: 'people/erin' }, before_keys: null, deletes: true }]);
   }, 60_000);
 
   test('raw SQL write targets reach the batch and a failed write publishes relation-level', async () => {
