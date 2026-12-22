@@ -16,8 +16,8 @@ import type { CliDispatchContext } from '../cli/command-table.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 
 const HELP = `Usage:
-  gbrain transcripts archive run [--dry-run] [--source S] [--json]
-  gbrain transcripts archive backfill --from YYYY-MM-DD [--to YYYY-MM-DD] [--dry-run] [--source S] [--json]
+  gbrain transcripts archive run [--dry-run] [--embed] [--include-guardian] [--quiet-minutes N] [--max-bytes N] [--source S] [--json]
+  gbrain transcripts archive backfill --from YYYY-MM-DD [--to YYYY-MM-DD] [--dry-run] [--include-guardian] [--max-bytes N] [--source S] [--json]
   gbrain transcripts archive status [--source S] [--json]
   gbrain transcripts archive adopt-legacy --dir <folder> [--dry-run | --apply] [--source S] [--json]
   gbrain transcripts archive on | off [--json]
@@ -27,6 +27,7 @@ Writes one redacted page per conversation per local day (conversations/<harness>
 (conversations/days/<day>) into the archive source (default "conversations"). On by default on a personal brain,
 where the maintenance pass runs it; "gbrain transcripts archive off" stops it, and a shared brain turns it on with
 "gbrain transcripts archive on". Backfilled pages are keyword-only until "gbrain embed --held" approves their cost.
+Pass --max-bytes N (e.g. 1gb, 2gb, up to 16gb) or set transcripts.archive.max_bytes to raise the Hermes SQLite store cap (single-file JSONL transcripts stay capped at 50 MiB).
 Guide: docs/guides/conversation-archive.md`;
 
 function flag(args: string[], name: string): string | undefined {
@@ -74,7 +75,7 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
         const read = h.read_at ? h.conversations + ' conversation(s) read by the last ' + (h.read_mode ?? 'run') + ' (' + h.read_at + '), newest session day ' + (h.newest_session_day ?? '-') : 'not read by an archive run yet';
         console.log('  ' + h.reader.padEnd(18) + ' ' + (h.info ?? read + ', newest archived day ' + (h.newest_archived_day ?? '-')));
       }
-      console.log('  archived days: ' + status.archived_days + (status.legacy_days ? ', covered by a legacy archive: ' + status.legacy_days : ''));
+      console.log('  archived days: ' + status.archived_days + (status.archived_entries !== status.archived_days ? ' (' + status.archived_entries + ' entries)' : '') + (status.legacy_days ? ', covered by a legacy archive: ' + status.legacy_days : ''));
       for (const h of status.held) console.log('  held: ' + h.harness + ' ' + h.day + ' (' + h.code + ')');
       for (const e of status.errors) console.log('  error on the last run' + (e.at ? ' (' + e.at + ')' : '') + ': ' + e.reader + ' ' + e.code + ': ' + e.message);
       if (status.rescope) console.log('  not kept to the owner yet (' + status.rescope.code + '): ' + status.rescope.message);
@@ -106,9 +107,45 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
     return;
   }
   const dryRun = rest.includes('--dry-run');
+  const embed = rest.includes('--embed');
+  if (embed && sub === 'backfill') {
+    const { exitCliError, usageError } = await import('../cli/cli-error.ts');
+    exitCliError(usageError('--embed is only supported on "gbrain transcripts archive run", not backfill.', 'Run "gbrain transcripts archive backfill" first, then approve cost with "gbrain embed --held --dry-run".'), 'transcripts', { json });
+    return;
+  }
+  const hasQuietFlag = rest.includes('--quiet-minutes');
+  const quietRaw = flag(rest, '--quiet-minutes');
+  let quietMinutes: number | undefined;
+  if (hasQuietFlag) {
+    const trimmed = quietRaw?.trim() ?? '';
+    const parsed = trimmed === '' ? Number.NaN : Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      const { exitCliError, usageError } = await import('../cli/cli-error.ts');
+      exitCliError(usageError(`--quiet-minutes must be a non-negative integer (got '${quietRaw ?? ''}').`, 'Pass an integer >= 0 (e.g. --quiet-minutes 0).'), 'transcripts', { json });
+      return;
+    }
+    quietMinutes = parsed;
+  }
+  const hasMaxBytesFlag = rest.includes('--max-bytes');
+  let maxBytes: number | undefined;
+  if (hasMaxBytesFlag) {
+    const { parseTranscriptMaxBytes } = await import('../core/transcripts/byte-cap.ts');
+    const parsed = parseTranscriptMaxBytes(flag(rest, '--max-bytes'), '--max-bytes');
+    if (!parsed.ok) {
+      const { exitCliError, usageError } = await import('../cli/cli-error.ts');
+      exitCliError(usageError(parsed.error, 'Pass a valid size such as --max-bytes 1gb or --max-bytes 2gb (up to 16gb).'), 'transcripts', { json });
+      return;
+    }
+    maxBytes = parsed.bytes;
+  }
   const makeContext = dispatch.makeContext;
+  const includeGuardian = rest.includes('--include-guardian');
   const result = await archive.runTranscriptArchive(engine, {
     mode: sub, dryRun, sourceId,
+    ...(embed ? { embed: true } : {}),
+    ...(includeGuardian ? { includeGuardian: true } : {}),
+    ...(quietMinutes !== undefined ? { quietMinutes } : {}),
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
     ...(makeContext ? { makeContext: (source: string) => makeContext(engine, { source }) } : {}),
     ...(sub === 'backfill' ? { from: flag(rest, '--from'), to: flag(rest, '--to') } : {}),
   });
@@ -123,6 +160,16 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
     for (const d of result.days.filter(d => d.status === 'held')) console.log('  held: ' + d.harness + ' ' + d.day + ' (' + d.code + ')');
     for (const line of result.info) console.log('  ' + line);
     for (const e of result.errors) console.log('  error: ' + (e.reader ?? e.harness + (e.day ? ' ' + e.day : '')) + ' ' + e.code + ': ' + e.message);
+    if (result.embedded) {
+      const suffix = result.embedded.aborted
+        ? ' (aborted)'
+        : result.embedded.failed
+          ? ' (' + result.embedded.failed + ' batch failure(s))'
+          : '';
+      console.log(result.embedded.skipped
+        ? '  embedding skipped (' + result.embedded.skipped + ')'
+        : '  embedded ' + result.embedded.pages + ' page(s), ' + result.embedded.chunks + ' chunk(s)' + suffix);
+    }
     if (sub === 'backfill' && result.written) console.log('  backfilled pages are keyword-only; preview their embedding cost with: gbrain embed --held --dry-run');
   });
   if (result.errors.length) setCliExitVerdict(1);

@@ -225,9 +225,9 @@ the Apple Contacts source uses:
 - Only identity links are written. No page is edited, so what every caller
   can read stays the same.
 
-`--apply` also sets `google_contacts.identity_links` on, so each sync links
-the contacts it changed and settles the waiting ones. `--unlink` removes
-every link the source made and sets it off.
+`google_contacts.identity_links` defaults to `on`, so each sync links changed
+contacts and settles waiting ones. `--apply` backfills existing contacts; `--unlink`
+or `gbrain config set google_contacts.identity_links off` turns it off.
 
 #### Decide the contacts that wait
 
@@ -473,7 +473,7 @@ account reports `refresh_probe: unprobed`. Less-common flags
 hosted fast path (a verified OAuth client brokering consent, tokens still
 stored locally) is feature-gated off until the relay server exists; its full
 design lives at
-[`docs/designs/HOSTED_OAUTH_RELAY.md`](../designs/HOSTED_OAUTH_RELAY.md).
+[`internal/docs/designs/HOSTED_OAUTH_RELAY.md`](../../internal/docs/designs/HOSTED_OAUTH_RELAY.md).
 
 Sync freshness is honest by construction: the GMAIL sweep's success gates the
 source's synced stamp (it protects loop freshness — the thing `gbrain
@@ -493,6 +493,12 @@ until you run `gbrain sync --source <id>` once.
 and linked to the people in them"* or *"Also extract atoms from my email and
 calendar pages."*
 
+- **Unsent drafts, trash, and spam excluded.** Gmail thread ingestion drops
+  unsent `DRAFT` messages (including drafts moved to `TRASH` or `SPAM`) as well
+  as `TRASH` and `SPAM` messages inside active threads across both OAuth and
+  `gbrainio` readers. Unsent drafts never appear as replies, shift thread dates
+  or labels, or count as sent turns in open-loop detection, and draft-only
+  threads are skipped without creating pages.
 - **Links and timelines.** Every autopilot or dream cycle extracts links and
   timeline entries for connector pages straight from the database (a connector
   source has no checkout), source-scoped and bounded by the cycle's 3-minute
@@ -896,7 +902,7 @@ chmod -R go-rwx "$DIR"/emails "$DIR"/calendar "$DIR"/people
 
 ```bash
 find /path/to/google/dir \( -perm -040 -o -perm -004 \) -print | head   # prints nothing
-gbrain doctor   # [OK] google_file_modes
+gbrain doctor --only google_file_modes   # [OK] google_file_modes
 ```
 
 ### Related messages

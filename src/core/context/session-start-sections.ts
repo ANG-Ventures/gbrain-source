@@ -12,10 +12,14 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { gbrainPath } from '../config.ts';
+import { assertValidGbrainHomeForWrite } from '../gbrain-home-guard.ts';
 
-export type SessionStartSectionName = 'first_session' | 'nightly_learning' | 'standing_rules';
-/** Priority order: earlier names win the shared budget and print first. standing_rules (C2) renders only when rules.session_start is on. */
-export const SESSION_START_SECTION_ORDER: readonly SessionStartSectionName[] = ['first_session', 'nightly_learning', 'standing_rules'];
+export type SessionStartSectionName = 'first_session' | 'at_risk' | 'nightly_learning' | 'standing_rules';
+/**
+ * Priority order: earlier names win the shared budget and print first. standing_rules (C2) renders only when
+ * rules.session_start is on; at_risk (what needs the user this week) is on unless context.at_risk is off.
+ */
+export const SESSION_START_SECTION_ORDER: readonly SessionStartSectionName[] = ['first_session', 'at_risk', 'nightly_learning', 'standing_rules'];
 /** One byte budget shared by every named section. */
 export const SESSION_START_SECTIONS_MAX_BYTES = 2048;
 
@@ -24,6 +28,8 @@ export interface SessionStartSection {
   text: string;
   /** Reservation token the hook returns in its acknowledgement; only sections that count deliveries carry one. */
   receipt?: string;
+  /** A one-line short form kept in the section's place when its full text does not fit the shared budget. */
+  fallback?: string;
 }
 
 /** Sections in priority order, each kept whole or dropped whole, together within SESSION_START_SECTIONS_MAX_BYTES. */
@@ -33,10 +39,12 @@ export function fitSessionStartSections(sections: SessionStartSection[], maxByte
   const dropped: SessionStartSectionName[] = [];
   let used = 0;
   for (const s of ordered) {
-    const bytes = Buffer.byteLength(s.text, 'utf8') + (kept.length ? 2 : 0);
-    if (used + bytes > maxBytes) { dropped.push(s.name); continue; }
-    kept.push(s);
-    used += bytes;
+    const sep = kept.length ? 2 : 0;
+    const bytes = Buffer.byteLength(s.text, 'utf8') + sep;
+    if (used + bytes <= maxBytes) { kept.push(s); used += bytes; continue; }
+    const short = s.fallback ? Buffer.byteLength(s.fallback, 'utf8') + sep : Infinity;
+    if (used + short <= maxBytes) { kept.push({ name: s.name, text: s.fallback! }); used += short; continue; }
+    dropped.push(s.name);
   }
   return { kept, dropped };
 }
@@ -62,6 +70,7 @@ export function firstSessionOutcomePath(): string {
 /** Append one redacted outcome (session id hashed, reason a code), keeping the newest FIRST_SESSION_OUTCOME_MAX_LINES. Fail-open. */
 export function recordFirstSessionOutcome(entry: { harness: string; sessionId: string; outcome: FirstSessionOutcome; reason?: string; retried?: boolean; now?: Date }): void {
   try {
+    assertValidGbrainHomeForWrite();
     const path = firstSessionOutcomePath();
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const line: FirstSessionOutcomeEntry = {

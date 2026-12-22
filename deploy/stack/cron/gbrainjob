@@ -18,7 +18,7 @@ then writes
 $STATE/results/<job>.json and appends $STATE/results/<job>.jsonl, and mirrors both into $GBRAIN_RECEIPTS_DIR (a
 host bind mount) when it is set, where the host watch reads them:
 
-  {"job", "started", "ended", "rc", "result": "ok"|"fail", "effect": {...}, "tail": [...], "host", "revision"}
+  {"job", "started", "ended", "rc", "result": "ok"|"fail"|"deferred" (rc 76), "effect": {...}, "tail": [...], "host", "revision"}
 
 The container never pages by itself: a failed result line is what the host-side watch turns into an #alerts page.
 """
@@ -40,6 +40,7 @@ JOBS_DIR = Path(os.environ.get("GBRAIN_JOBS_DIR", "/opt/gbrain-cron/jobs"))
 CRONTAB = Path(os.environ.get("GBRAIN_CRONTAB", "/etc/gbrain/crontab"))
 TAIL_LINES = 12
 TERM_GRACE_S = 60
+DEFERRED_RC = 76          # the job put its run off (pg-backup, NAS dark); the host re-runs it (hermes-home missed_slot.py)
 INSTANCE_LOCK = "gbrain-cron-instance"
 
 # job -> schedule (must equal the crontab line; tests/test_stack.py asserts it), timeout seconds, and the optional
@@ -269,7 +270,7 @@ def run(job: str, args: list[str]) -> int:
         brain.release()
     db.release()
     rec = {"job": job, "started": started, "ended": now_iso(), "secs": round(time.monotonic() - t0, 1), "rc": rc,
-           "result": "ok" if rc == 0 else "fail", "effect": effect, "tail": tail,
+           "result": {0: "ok", DEFERRED_RC: "deferred"}.get(rc, "fail"), "effect": effect, "tail": tail,
            "host": os.environ.get("GBRAIN_HOST_NAME", socket.gethostname()),
            "revision": os.environ.get("GBRAIN_REVISION", "unknown")}
     write_result(job, rec)

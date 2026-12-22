@@ -1,10 +1,12 @@
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, renameSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { homedir } from 'os';
-import type { EngineConfig, EmbeddingColumnConfig } from './types.ts';
+import { GBrainError, type EngineConfig, type EmbeddingColumnConfig } from './types.ts';
 import { applyDbPlaneReadSideMerge, type DbPlaneEngineReader } from './config-db-merge.ts';
 import { loadConfigSnapshot } from './config-snapshot.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
+import { assertValidGbrainHomeForWrite, readConfigFileStrict } from './gbrain-home-guard.ts';
+import { assertValidPgliteDatabasePathForConfig } from './pglite-path-inspect.ts';
 import { dotenvValuesForKey } from './env-trust.ts';
 import { REMOTE_PRIVATE_PAGES_KEY } from './search/private-visibility.ts';
 import { RUNTIME_READER_CONFIG_KEYS } from './config-runtime-keys.ts';
@@ -55,6 +57,7 @@ export interface GBrainConfig {
    * ambient-writeback enable-nudge on it — a shared-declared brain is never
    * nudged. Written by `gbrain config set brain.audience personal|shared`. */
   brain?: { audience?: string };
+  facts?: { agent_noise_scrubber?: string; extract_cron_jobs?: string };
   memory?: {
     auto_writeback?: string;
     auto_writeback_transient_ttl?: string;
@@ -76,8 +79,6 @@ export interface GBrainConfig {
    * memorableGateAllowed in core/context/hook-heartbeat.ts.
    */
   integrations?: { memorable?: { enabled?: boolean } };
-  /** L1: whether the brain-first block carries the agent-policy line (on|off); written only owner-confirmed (commands/config/reserved-keys.ts). */
-  brain_first?: { policy_line?: string };
   /** Monthly backup-coverage check. File-plane for engine-free hook children. */
   backup?: { check_enabled?: boolean | string; check_interval_days?: number | string };
   /** #5232: CLI write wait in ms (file plane; persistence/write-wait.ts). */
@@ -183,7 +184,7 @@ export interface GBrainConfig {
    * server CEILING (D2): per-client row surfaces can narrow below it but
    * never widen past it.
    */
-  mcp_surface?: 'verbs' | 'starter' | 'full';
+  mcp_surface?: 'verbs' | 'core' | 'starter' | 'full';
   /**
    * MEMORY_VERBS v1 [D6C]: ISO timestamp stamped by `gbrain init` so
    * `gbrain protocol stats` can derive real TTHW (install → first verb call).
@@ -365,6 +366,9 @@ export interface GBrainConfig {
    * the other reflex knobs; the incident lever is the env var.
    */
   retrieval_reflex_volunteer?: boolean;
+  /** OpenClaw D1 context folding + unfold(id) (GST-5100, default on; file-plane / env GBRAIN_CONTEXT_FOLDING / pluginConfig). */
+  context_folding?: boolean | { enabled?: boolean; target_ratio?: number; keep_steps?: number; min_chars?: number; unfold_cap?: number; dir?: string };
+  context?: { prompt_cache_mode?: 'legacy' | 'tail_ephemeral' };
   embedding_image_ocr?: boolean;
   embedding_image_ocr_model?: string;
 
@@ -537,7 +541,7 @@ export interface GBrainConfig {
      */
     instructions?: string;
     /** I1: the profile `gbrain setup` registers per harness (full, or starter listing verbs); unset = shipped default (core/mcp-registration.ts). */
-    default_surface_claude_code?: 'full' | 'starter'; default_surface_codex?: 'full' | 'starter'; default_surface_hermes?: 'full' | 'starter';
+    default_surface_claude_code?: 'core' | 'starter' | 'full'; default_surface_codex?: 'core' | 'starter' | 'full'; default_surface_hermes?: 'core' | 'starter' | 'full';
     /**
      * Gate for `list_skills` / `get_skill` over a REMOTE transport. Runtime
      * default is OFF (absent key → OFF) so an upgrade never silently grants
@@ -553,6 +557,7 @@ export interface GBrainConfig {
      * Default OFF; local CLI callers bypass. The MCP advisor is read-only.
      */
     publish_advisor?: boolean;
+    publish_episodes?: boolean;
     /**
      * Explicit skills-dir override. Wins over autodetect — makes which skills
      * get published deterministic across laptop / daemon / container launches.
@@ -583,9 +588,9 @@ export interface GBrainConfig {
      * plane (`gbrain config set mcp.default_surface_dcr starter`) wins
      * over this file slot. Always bounded by the server ceiling (D2).
      */
-    default_surface_dcr?: 'verbs' | 'starter' | 'full';
+    default_surface_dcr?: 'verbs' | 'core' | 'starter' | 'full';
     /** Tools listed to agents (callable set unchanged; request_tools reaches the rest). Dual-plane, DB > file. */
-    advertised_surface?: 'verbs' | 'starter' | 'full';
+    advertised_surface?: 'verbs' | 'core' | 'starter' | 'full';
     /** Search/query row shape for remote MCP callers: 'lean' (default) | 'full'. Dual-plane, DB > file. */
     result_rows?: 'lean' | 'full';
     /** Stdio `request_tools {surface}` widens the session's tool surface (default true). Dual-plane, DB > file. */
@@ -732,12 +737,8 @@ export function loadConfig(): GBrainConfig | null {
   // untrusted (#427 guard above).
   loadGbrainEnvFile(getConfigDir);
 
-  let fileConfig: GBrainConfig | null = null;
-  try {
-    const raw = readFileSync(getConfigPath(), 'utf-8');
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    fileConfig = migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig;
-  } catch { /* no config file */ }
+  const parsed = readConfigFileStrict(getConfigPath);
+  const fileConfig = parsed ? (migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig) : null;
 
   // Try env vars (cwd-.env-origin DATABASE_URL excluded — see #427 guard above)
   const dbUrl = effectiveEnvDatabaseUrl();
@@ -1322,8 +1323,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // subagent handler's error message tells users to `config set` this, so it
   // must be a known key or `config set` rejects it without --force.
   'agent.use_gateway_loop',
-  // #2778: per-turn output-token cap for the subagent loop (default 8192).
-  'agent.max_output_tokens',
+  // #2778 output cap; GST-5462 (sb2-07) per-subagent sliding-window doom-loop breaker.
+  'agent.max_output_tokens', 'agent.doom_loop.enabled', 'agent.doom_loop.window', 'agent.doom_loop.warn', 'agent.doom_loop.stop',
   // #4921: subagent per-turn chat timeout (minions/handler-timeouts.ts, default 30 min).
   'ai.chat.per_turn_timeout_ms',
   'context.proactive_brief', // DB-plane, default off: wave 5 D5 brief (src/core/context/proactive-brief.ts)
@@ -1417,6 +1418,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.cjk_keyword_deadline_ms',
   'search.keyword_statement_timeout_ms',
   'search.keyword_timeout_negative_cache_seconds', // #6495: the longest skip in seconds, default 600, 0 = off; #7082: a serve's background re-run ends it sooner (postgres-engine/keyword-timeout-cache.ts)
+  'search.vector_bounded_fallback', // FALLBACK-289975 / DEFAULT-290115: default-on Postgres bounded concurrent vector fallback admission + adaptive walk cooldown ('on' default | 'off' opt-out)
   'search.adaptive_return',
   'search.adaptive_return_entity_max',
   'search.adaptive_return_other_max',
@@ -1426,7 +1428,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.autocut_min_keep',
   'search.autocut_min_top',
   // Ranker wave: shared RRF weight budget for expansion variant lists (mode.ts reads; `legacy` | (0, 4]).
-  'search.expansion_variant_budget',
+  'search.expansion_variant_budget', 'search.subquery_fusion',
   // Ranker wave (R1): relational-arm rows re-pinned above reranked text rows (mode.ts reads; `off` | 0..10).
   'search.relational_rerank_pin',
   // Multi-hop planner (mode.ts reads; boolean) and typed one-hop orientation (boolean; unset follows the planner).
@@ -1444,6 +1446,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.keyword_arm_confidence_floor',
   // Ranker wave (Phase E3): metadata boost gate — `lexical` skips post-fusion metadata boosts when the vector arm was the only voter (mode.ts reads; `always` | `lexical`).
   'search.metadata_boost_gate',
+  'search.supersession_promote', // GST-6937/XMEMORY-283180 opt-in toggle (default false; env GBRAIN_SEARCH_SUPERSESSION_PROMOTE) for Arm 3 supersession promotion, echo collapse & relaxed-title split
   'search.crag_escalation',
   'search.crag_think',
   // Evidence delivery (search/evidence-delivery.ts): default unit (auto),
@@ -1455,7 +1458,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.return_budget_max_remote',
   'search.auto_packing',
   'search.long_page_unit', 'search.long_page_min_chars', // F2: delivery unit for long (rendered body >= min_chars, default 20000) non-conversation hits under an implied auto: off | window | section (default) | page (search/evidence-delivery.ts)
-  'search.evidence_date_header', // C1: one-line date header per delivered block (default off; search/evidence-date.ts)
+  'search.evidence_date_header', // C1: one-line date header per delivered block (default on; explicit false/off/0/no opts out; search/evidence-date.ts)
   'search.evidence_titles', 'search.query_budget_unit', // GBRA-205, default off: titles on page date headers and think <page> tags (search/evidence-date.ts); query token_budget as the delivery hard cap, chunk | auto (search/evidence-packing.ts)
   'search.evidence_tail_trim', // GBRA-156: protected top-3 tail trim of auto conversation blocks (default off; search/evidence-tail-trim.ts)
   'search.entity_anchoring', // entity-anchored retrieval for entity-scoped current-state query/search (default off; search/entity-anchor.ts)
@@ -1488,6 +1491,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'cycle.extract_atoms.max_input_chars',
   'cycle.extract_atoms.max_output_tokens',
   'cycle.extract_atoms.pacing_ms',
+  'cycle.extract_atoms.route', 'ai.batch.max_requests', // #9820: batch route (sync | batch) and its per-batch request cap; cycle/extract-atoms-batch-route.ts
   'models.dream.patterns',
   'models.dream.synthesize_verdict',
   // #4152: preferred triage-model key (explicit pre-read in loadSynthConfig;
@@ -1630,6 +1634,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'dream.patterns.subagent_wait_timeout_ms',
   'dream.patterns.min_interval_hours', 'dream.patterns.child_read_budget_kb', // #6297: hours (default 6) / KB (default 200), 0 = off; cycle/phase-config-values.ts
   'dream.claim_conflicts.mode', 'dream.claim_conflicts.max_pairs', // GBRA-216: propose | off (default propose) / pairs per source per run (default 500); facts/claim-conflicts.ts
+  'people.candidates.min_conversations', 'people.candidates.min_facts', 'people.candidates.min_span_days', // #9906: listing thresholds (3 / 5 / 7); people/candidates.ts
   // Paid-loop breaker: dead submissions of one dream key within 24h before
   // it is refused (default 3; 0 disables). `gbrain dream reset-key` clears one.
   'dream.breaker.max_dead_submissions',
@@ -1647,6 +1652,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // Unset → UTC (date-only values are always UTC calendar dates). Validated at set time.
   'brain.timezone',
   'rules.session_start', // C2 (opt-in, off until the cross-harness eval passes): the session-start standing-rules section
+  'context.at_risk', // three-features PR 1: the at_risk session-start block, on unless off (household/at-risk.ts)
   // A12 (opt-in, default off): undated new pages in git-backed sources take the
   // file's git first-commit date as their effective-date fallback on full import.
   'sync.git_first_commit_dates',
@@ -1684,6 +1690,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // not prose skills. Default OFF; read-only over MCP.
   'mcp.publish_advisor',
   'mcp.publish_memory_settings', // GBRA-219: operator grant for set_memory_writeback over MCP (admin scope too); default off
+  'mcp.publish_episodes',
   // WP3 — unknown tool-call argument posture ('warn' default | 'reject').
   // Read dual-plane by src/mcp/validate-params.ts (DB > file > 'warn').
   'mcp.strict_params',
@@ -1694,6 +1701,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'mcp.instructions_governing_rule', // instruction 7: in_effect (default: the record in effect on the date asked about governs) | newest (the earlier recency sentence); src/mcp/instructions.ts
   // Skill-nag suppression (#2180): brain-resident pack install nag off-switch.
   'skillpack.nag_disabled',
+  'skills.save_dir', // gskills G5: file plane, engine-free (core/setup/skill-resolver-config.ts runSkillSaveDirConfigKey); where agent-saved skills go when no tier above it answers
+  'skills.follow.enabled', 'skills.follow.publish', 'skills.follow.source', // GST-4236 G2: per-machine personal skill follow and auto-publish switches (file plane, engine-free)
   // Self-upgrade (v0.42; file plane, read on the hot path)
   'self_upgrade.mode',
   'self_upgrade.channel',
@@ -1728,7 +1737,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'auto_link',
   // Entity mention index (core/mentions/policy.ts): off switch, +type/-type linkable types, names never linked, pages never linked (#5829),
   // aliases never derived, multi-word declared aliases, identity siblings; search's alias fan-out cap and generated-page demotion.
-  'mentions.auto_link', 'mentions.entity_types', 'mentions.ignore', 'mentions.exclude_slugs', 'mentions.alias_deny', 'mentions.multiword_aliases',
+  'mentions.auto_link', 'mentions.entity_types', 'mentions.ignore', 'mentions.allow', 'mentions.exclude_slugs', 'mentions.alias_deny', 'mentions.multiword_aliases',
   'mentions.sibling_merge', 'search.alias_fanout_max', 'search.demote_generated',
   // #4987: the write-path timeline extractor's off switch (read by
   // isAutoTimelineEnabled); registered so `gbrain config set auto_timeline off`
@@ -1779,7 +1788,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'sync.admission', // #6712 PR 4b: normal | imports_only | classify_only, what a managed pass admits (persistence/sync-admission.ts)
   'sync.max_deletes', 'sync.max_delete_ratio', 'sync.apply_held_deletions', // #7130 delete caps (sync-reconcile.ts), GBRA-133 held-deletion switch (persistence/sync-held-deletions.ts); per source: <key>.source.<id>
   'purge.retention_hours', // #7130: hours a soft-deleted page waits before the autopilot purge phase may purge it (default 72)
-  'cycle.purge.mcp_request_log_retention_days', // #6770: opt-in request-log retention, 30-3650 days (mcp-request-log-retention.ts)
+  'cycle.purge.mcp_request_log_retention_days', // #6770: request-log retention (default 90d; 30-3650 or 0/off; mcp-request-log-retention.ts)
   'sync.federated_v2',
   'sync.include_working_tree',
   'sync.metafile_pages', // GBRA-150: typed (default) | off, whether a nested folder-scaffolding file with type:/title: frontmatter is a page (core/sync.ts)
@@ -1915,6 +1924,7 @@ export function isConfigTruthy(raw: unknown): boolean {
 }
 
 export function saveConfig(config: GBrainConfig): void {
+  assertValidGbrainHomeForWrite();
   mkdirSync(getConfigDir(), { recursive: true });
   // Atomic write (tmp + rename): long-lived workers re-read this file per job
   // (gateway env refresh, keyed/keyless classification) — a truncate-then-write
@@ -1985,12 +1995,9 @@ export function ensureGitignore(): void {
 }
 
 export function toEngineConfig(config: GBrainConfig): EngineConfig {
-  return {
-    engine: config.engine,
-    database_url: config.database_url,
-    database_path: config.database_path,
-    keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms,
-  };
+  const isPglite = (config.engine ?? (config.database_path ? 'pglite' : 'postgres')) === 'pglite';
+  if (isPglite && !config.database_path && config.database_url) throw new GBrainError('PGLite configuration requires database_path (not database_url).', 'Missing PGLite database_path', 'Set database_path to a local filesystem directory or switch engine to postgres.', undefined, 'config_unreadable');
+  return { engine: config.engine, database_url: config.database_url, database_path: isPglite && config.database_path !== undefined ? assertValidPgliteDatabasePathForConfig(config.database_path as string) : config.database_path, keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms };
 }
 
 export function configDir(): string {
@@ -2002,10 +2009,10 @@ export function configDir(): string {
   if (override && override.trim()) {
     const trimmed = override.trim();
     if (!isAbsolute(trimmed)) {
-      throw new Error(`GBRAIN_HOME must be an absolute path; got: ${trimmed}`);
+      throw new GBrainError(`GBRAIN_HOME must be an absolute path; got: ${trimmed}`, 'Invalid GBRAIN_HOME configuration', 'Set GBRAIN_HOME to an absolute parent directory path (without ..), or unset it to use ~/.gbrain.', undefined, 'gbrain_home');
     }
     if (trimmed.split(/[\\/]/).includes('..')) {
-      throw new Error(`GBRAIN_HOME must not contain '..' segments; got: ${trimmed}`);
+      throw new GBrainError(`GBRAIN_HOME must not contain '..' segments; got: ${trimmed}`, 'Invalid GBRAIN_HOME configuration', 'Set GBRAIN_HOME to an absolute parent directory path without .. segments, or unset it to use ~/.gbrain.', undefined, 'gbrain_home');
     }
     return join(trimmed, '.gbrain');
   }
@@ -2038,9 +2045,10 @@ export function getDbUrlSource(): DbUrlSource {
   // user where the URL came from — reporting env:DATABASE_URL while
   // loadConfig ignores it would send them debugging the wrong layer.
   if (effectiveEnvDatabaseUrl()) return 'env:DATABASE_URL';
-  if (!existsSync(configPath())) return null;
   try {
-    const raw = readFileSync(configPath(), 'utf-8');
+    const cfgPath = configPath();
+    if (!existsSync(cfgPath)) return null;
+    const raw = readFileSync(cfgPath, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<GBrainConfig>;
     if (parsed.database_url) return 'config-file';
     if (parsed.database_path) return 'config-file-path';

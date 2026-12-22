@@ -40,7 +40,7 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
-            "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile') && isThinClient(loadConfig())",
+            "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile' || command === 'loops') && isThinClient(tryLoadConfig())",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
@@ -170,6 +170,25 @@
           }
         ],
         "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
+      "batch": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect-own-engine",
+        "preConnectRules": [
+          {
+            "condition": "command === 'batch'",
+            "connectsEngine": true,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "batch"
+            ]
+          }
+        ],
+        "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
       "beliefs": {
@@ -732,6 +751,13 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "episodes": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "errors": {
         "hasSwitchCase": false,
         "phase": "pre-connect",
@@ -870,7 +896,7 @@
             "unconditionalFor": []
           },
           {
-            "condition": "command === 'extract' && args.includes('--stale') && !hasHelpFlag(args) && await (await import('../commands/extract-stale-delegate.ts')).maybeDelegateExtractStale(loadConfig(), args)",
+            "condition": "command === 'extract' && args.includes('--stale') && !hasHelpFlag(args) && await (await import('../commands/extract-stale-delegate.ts')).maybeDelegateExtractStale(tryLoadConfig(), args)",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
@@ -955,7 +981,7 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
-            "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile') && isThinClient(loadConfig())",
+            "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile' || command === 'loops') && isThinClient(tryLoadConfig())",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
@@ -1048,7 +1074,7 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
-            "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile') && isThinClient(loadConfig())",
+            "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile' || command === 'loops') && isThinClient(tryLoadConfig())",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
@@ -1096,7 +1122,17 @@
       "identity": {
         "hasSwitchCase": true,
         "phase": "post-connect",
-        "preConnectRules": [],
+        "preConnectRules": [
+          {
+            "condition": "command === 'identity' && await (await import('../commands/identity.ts')).maybeDelegateOwnerCard(tryLoadConfig(), args)",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": []
+          }
+        ],
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
@@ -1185,7 +1221,10 @@
           "list",
           "get",
           "wait",
-          "stats"
+          "stats",
+          "submit",
+          "cancel",
+          "retry"
         ]
       },
       "ledger": {
@@ -1217,7 +1256,17 @@
       "loops": {
         "hasSwitchCase": true,
         "phase": "post-connect",
-        "preConnectRules": [],
+        "preConnectRules": [
+          {
+            "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile' || command === 'loops') && isThinClient(tryLoadConfig())",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": true,
+            "unconditionalFor": []
+          }
+        ],
         "thinClient": "none",
         "thinClientRoutedSubcommands": []
       },
@@ -1368,6 +1417,13 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "people": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "pglite-repair": {
         "hasSwitchCase": false,
         "phase": "pre-connect",
@@ -1425,7 +1481,7 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
-            "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile') && isThinClient(loadConfig())",
+            "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile' || command === 'loops') && isThinClient(tryLoadConfig())",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
@@ -1541,11 +1597,11 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
-            "condition": "command === 'recall' && isThinClient(loadConfig())",
+            "condition": "command === 'recall' && isThinClient(tryLoadConfig())",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
-            "terminates": false,
+            "terminates": true,
             "thinClientCheck": true,
             "unconditionalFor": []
           }
@@ -1623,6 +1679,25 @@
             "thinClientCheck": false,
             "unconditionalFor": [
               "reinit-pglite"
+            ]
+          }
+        ],
+        "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
+      "relay": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect",
+        "preConnectRules": [
+          {
+            "condition": "command === 'relay'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "relay"
             ]
           }
         ],
@@ -1757,7 +1832,7 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
-            "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile') && isThinClient(loadConfig())",
+            "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile' || command === 'loops') && isThinClient(tryLoadConfig())",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
@@ -1817,17 +1892,7 @@
       "serve": {
         "hasSwitchCase": true,
         "phase": "post-connect",
-        "preConnectRules": [
-          {
-            "condition": "command === 'serve' && (dbMarkerBrainId() ?? 'host') === 'host'",
-            "connectsEngine": false,
-            "refusesThinClient": false,
-            "routesThinClient": false,
-            "terminates": false,
-            "thinClientCheck": false,
-            "unconditionalFor": []
-          }
-        ],
+        "preConnectRules": [],
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
@@ -1933,6 +1998,25 @@
         "thinClient": "none",
         "thinClientRoutedSubcommands": []
       },
+      "skills-loop": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect",
+        "preConnectRules": [
+          {
+            "condition": "command === 'skills-loop'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "skills-loop"
+            ]
+          }
+        ],
+        "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
       "smoke-test": {
         "hasSwitchCase": false,
         "phase": "pre-connect",
@@ -1970,7 +2054,7 @@
             ]
           },
           {
-            "condition": "command === 'sources' && args[0] === 'refresh' && !hasHelpFlag(args) && await (await import('../commands/sources-refresh-delegate.ts')).maybeDelegateSourcesRefresh(loadConfig(), args.slice(1))",
+            "condition": "command === 'sources' && args[0] === 'refresh' && !hasHelpFlag(args) && await (await import('../commands/sources-refresh-delegate.ts')).maybeDelegateSourcesRefresh(tryLoadConfig(), args.slice(1))",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
@@ -2071,7 +2155,7 @@
             "unconditionalFor": []
           },
           {
-            "condition": "command === 'sync' && args[0] === 'trigger' && await (await import('../commands/sync-delegate.ts')).maybeTriggerThroughServe(loadConfig(), args.slice(1))",
+            "condition": "command === 'sync' && args[0] === 'trigger' && await (await import('../commands/sync-delegate.ts')).maybeTriggerThroughServe(tryLoadConfig(), args.slice(1))",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
@@ -2181,17 +2265,28 @@
             "terminates": true,
             "thinClientCheck": false,
             "unconditionalFor": []
+          },
+          {
+            "condition": "command === 'transcripts' && args[0] === 'audit-unwritten'",
+            "connectsEngine": true,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": []
           }
         ],
-        "thinClient": "refuse",
-        "thinClientRoutedSubcommands": []
+        "thinClient": "route-then-refuse",
+        "thinClientRoutedSubcommands": [
+          "audit-unwritten"
+        ]
       },
       "trust": {
         "hasSwitchCase": true,
         "phase": "post-connect",
         "preConnectRules": [
           {
-            "condition": "command === 'trust' && await (await import('../commands/trust.ts')).maybeDelegateTrust(loadConfig(), args)",
+            "condition": "command === 'trust' && await (await import('../commands/trust.ts')).maybeDelegateTrust(tryLoadConfig(), args)",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
@@ -2222,6 +2317,25 @@
         "thinClient": "none",
         "thinClientRoutedSubcommands": []
       },
+      "usage": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect",
+        "preConnectRules": [
+          {
+            "condition": "command === 'usage'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "usage"
+            ]
+          }
+        ],
+        "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
       "value": {
         "hasSwitchCase": true,
         "phase": "post-connect",
@@ -2239,7 +2353,7 @@
             "refusesThinClient": false,
             "routesThinClient": false,
             "terminates": true,
-            "thinClientCheck": false,
+            "thinClientCheck": true,
             "unconditionalFor": [
               "waiting"
             ]
@@ -2270,7 +2384,7 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
-            "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile') && isThinClient(loadConfig())",
+            "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile' || command === 'loops') && isThinClient(tryLoadConfig())",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
@@ -2280,6 +2394,13 @@
           }
         ],
         "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
+      "works": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       }
     },
@@ -2382,7 +2503,7 @@
       },
       {
         "commands": [],
-        "condition": "!['serve', 'jobs', 'autopilot'].includes(command)",
+        "condition": "!['serve', 'jobs', 'autopilot', 'relay'].includes(command)",
         "connectsEngine": false,
         "refusesThinClient": false,
         "routesThinClient": false,
@@ -2439,6 +2560,16 @@
         "unconditionalFor": []
       },
       {
+        "commands": [],
+        "condition": "!helpRequested && process.stderr.isTTY && process.stdout.isTTY && (cliOps.has(command) || cliAliases.has(command) || CLI_ONLY.has(command))",
+        "connectsEngine": false,
+        "refusesThinClient": false,
+        "routesThinClient": false,
+        "terminates": false,
+        "thinClientCheck": false,
+        "unconditionalFor": []
+      },
+      {
         "commands": [
           "sources"
         ],
@@ -2451,8 +2582,10 @@
         "unconditionalFor": []
       },
       {
-        "commands": [],
-        "condition": "cliOpts.as === undefined && cliOpts.room === undefined && !enforcedClass && ['search', 'query', 'get', 'recall'].includes(command) && await (await import('./cli-socket-client.ts')).maybeServeFromCliSocket(command, subArgs)",
+        "commands": [
+          "episodes"
+        ],
+        "condition": "cliOpts.as === undefined && cliOpts.room === undefined && !enforcedClass && (['search', 'query', 'get', 'recall'].includes(command) || (command === 'episodes' && subArgs[0] === 'query' && !helpRequested)) && await (await import('./cli-socket-client.ts')).maybeServeFromCliSocket(command, subArgs)",
         "connectsEngine": false,
         "refusesThinClient": false,
         "routesThinClient": false,
@@ -2464,6 +2597,18 @@
         "commands": [],
         "condition": "CLI_ONLY.has(command) && enforcedClass && !helpRequested && command !== 'errors' && command !== 'protocol'",
         "connectsEngine": true,
+        "refusesThinClient": false,
+        "routesThinClient": false,
+        "terminates": true,
+        "thinClientCheck": false,
+        "unconditionalFor": []
+      },
+      {
+        "commands": [
+          "episodes"
+        ],
+        "condition": "command === 'episodes' && subArgs[0] === 'query' && !helpRequested",
+        "connectsEngine": false,
         "refusesThinClient": false,
         "routesThinClient": false,
         "terminates": true,
@@ -2487,7 +2632,10 @@
       ],
       "config": [],
       "jobs": [
-        "stats"
+        "stats",
+        "submit",
+        "cancel",
+        "retry"
       ],
       "quarantine": [
         "list"
@@ -2510,6 +2658,9 @@
         "update",
         "resolve",
         "supersede"
+      ],
+      "transcripts": [
+        "audit-unwritten"
       ],
       "wakeshift": [
         "watch",

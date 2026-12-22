@@ -15,28 +15,31 @@ import { PreadmitBrainChanged } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { backgroundPaused, backgroundWorktreeInactive, declaredBackground, readBackgroundPauseShare, resolveAdmissionOrigin, type AdmissionOrigin } from './admission-origin.ts';
 import { EFFECT_BYTES_SQL, RECEIPT_RESERVATION_FLOOR, receiptReservation, retainedReceiptBytes, TRUE_UP_CLAMP_SQL } from './receipt-bytes.ts';
-import { writeHealth, type WriteHealthFacts } from './health.ts';
+import { matchWriteHealthFacts, writeHealth, type WriteHealthFacts, type WriteHealthRow } from './health.ts';
 import { OWNER_READ_BUDGET_MS, startOwnerRead } from './owner-activity.ts';
 import { assertBackgroundOwner } from './owner-verification.ts';
 import { writerStamp } from './writer-versions.ts';
 import { intentCarriesContent, intentCarriesPurgedContent, PURGE_PRESENCE_COLUMNS } from './purged-intent.ts';
 import { hostname } from 'node:os';
 import { claimOwner, claimOwnerKind, claimPhaseStamp, startClaimPhase } from './claim-phase.ts';
-import { CONSUMER_LIVE_MS, consumerIdentity, RESIDENT_CONSUMER_KINDS } from './consumer-heartbeat.ts';
+import { CONSUMER_LAPSED_MS, CONSUMER_LIVE_MS, consumerIdentity, RESIDENT_CONSUMER_KINDS } from './consumer-heartbeat.ts';
 import { classifyHolderLiveness, syncLockId } from '../db-lock.ts';
 import { publicFailureDetail } from './publication-failure.ts';
 import { ownerWidened } from '../search/private-visibility.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { ACTIVE_REFRESH_STATES_SQL, refreshFenceClear, RELEASED_DEFERRED } from './worktree-refresh-schema.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
-import { assertMutationProtocol, assertSharedSkillPersistence, declareDurablePersistence, declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
+import { attachRefreshRefusalContext, enrichWorktreeRefreshingError } from './refresh-refusal-diagnosis.ts';
+import { assertMutationProtocol, assertSharedSkillPersistence, canonicalSkillOperation, declareDurablePersistence, declarePersistenceProtocol, isPersistenceDeclaration, isSkillGitOperation, PERSISTENCE_PROTOCOL_PREDICATE, SKILL_BUNDLE_GIT_CAPABILITY } from './protocol.ts';
 import { assertGraduationAdmission } from './graduation-custody.ts';
 import { schemaAdmissionRefusal } from './schema-admission.ts';
+import { hasUncoveredDerivedAuthoritySql, UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL } from '../engine-sql/derived-authority-guard.ts';
 import { CAPACITY_VERIFY } from './capacity-verify.ts';
 import { readManagedMode } from './managed-mode.ts';
 import { hostIdFor } from './identity.ts';
 import { MANAGED_SYNC_PASS_OP } from './sync-pass-row.ts';
-import { BACKOFF_ELAPSED } from './transient-retry.ts';
+import { BACKOFF_ELAPSED, transientDatabaseFailure } from './transient-retry.ts';
+import { publicationDeadlinePassed } from './publication-deadline.ts';
 import { segmentWriteScope } from '../page-body/ingest.ts';
 import { sameAttestedActor } from '../access/member-facts.ts';
 import {
@@ -280,8 +283,9 @@ export function assertReplayIntent(row: WriteRequest, expectedDigest: string): W
   return row;
 }
 export async function admitWrite(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>,
-  transaction: <T>(fn: (tx: BrainEngine) => Promise<T>) => Promise<T> = fn => engine.transaction(fn, { pipelineFirst: isPersistenceDeclaration })): Promise<WriteRequest> {
-  const { requestId, apply } = await prepareAdmission(engine, input, overrides);
+  transaction: <T>(fn: (tx: BrainEngine) => Promise<T>) => Promise<T> = fn => engine.transaction(fn, { pipelineFirst: isPersistenceDeclaration }),
+  hooks?: { onReplay?: () => void }): Promise<WriteRequest> {
+  const { requestId, apply } = await prepareAdmission(engine, input, overrides, hooks);
   // #6355: a lent connection (the consumer's warm lane) whose session dropped is dead for every later attempt, so the
   // re-run takes a transaction from the engine's pool after the pool itself is rebuilt.
   let run = transaction;
@@ -290,13 +294,14 @@ export async function admitWrite(engine: BrainEngine, input: WriteAdmission, ove
     const brain = await declareDurablePersistence(tx, `${Math.min(100, remaining)}ms`, `${remaining}ms`);
     if (input.brainId !== undefined && brain !== input.brainId) throw new PreadmitBrainChanged();
     return apply(tx);
-  }), undefined, async error => { run = fn => engine.transaction(fn, { pipelineFirst: isPersistenceDeclaration }); await engine.reconnect({ error }); }));
+  }), undefined, async error => { run = fn => engine.transaction(fn, { pipelineFirst: isPersistenceDeclaration }); await engine.reconnect({ error }); }))
+    .catch(async error => { await enrichWorktreeRefreshingError(engine, error); throw error; });
 }
 /** Caller owns the transaction and retries its entire unit of work after rollback. */
 export async function admitWriteInTransaction(tx: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>): Promise<WriteRequest> {
   return (await prepareAdmission(tx, input, overrides)).apply(tx);
 }
-async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>) {
+async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>, hooks?: { onReplay?: () => void }) {
   const limits = await readJournalLimits(engine,overrides);
   const requestId = requireUuid(input.requestId ?? randomUUID());
   const fingerprint = intentDigest(input);
@@ -339,7 +344,9 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
           `Request ID ${requestId} was already accepted for a ${prior.target_kind ?? 'page'} write (protocol ${prior.protocol_version ?? 1}), so this ${input.targetKind ?? 'page'} write was not admitted. Read the original request${prior.principal_kind === 'local_cli' ? ' with the command in fix' : ' with get_write_request'} if you meant to replay it; otherwise submit this write with a new request_id.`,
           prior.principal_kind === 'local_cli' ? { fix: requestInspectFix(prior) } : {});
       }
-      return assertReplayIntent(prior, fingerprint);
+      const verified = assertReplayIntent(prior, fingerprint);
+      hooks?.onReplay?.();
+      return verified;
     }
     // #6904: only after a replay returned, so an accepted request id reconciles whatever the schema reads.
     const schemaRefusal = await schemaAdmissionRefusal(tx);
@@ -609,6 +616,8 @@ export async function chargePreparationAttempt(engine: SqlEngine, row: WriteRequ
  * own writes are admitted; a `syncing` refresh whose members all reached the
  * target is completed here, so a later cycle sync converges a crashed refresh.
  */
+interface AdmissionRefreshRow { id: string; state: string; source_ids: string[]; outcome?: Record<string, unknown> | null }
+
 /**
  * Share-locks the worktree, then checks its refresh fence and the source
  * binding (#6007: both read in one statement after the lock; the fence is
@@ -619,21 +628,25 @@ async function assertWorktreeAdmission(tx: BrainEngine, input: WriteAdmission, r
   // active refresh row is locked right after the worktree (protocol.ts lock order), so a deferral and the refresh's terminal
   // transition serialize on it, and the syncing completion below upgrades no lock.
   const [[worktree], [state]] = await pipelined(tx, [
-    () => tx.executeRaw<{ state: string; owner_epoch: string }>('SELECT state,owner_epoch::text AS owner_epoch FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE', [input.worktreeId]),
-    () => tx.executeRaw<{ refresh: { id: string; state: string; source_ids: string[] } | string | null; bound: boolean }>(`SELECT
-      (SELECT row_to_json(f) FROM (SELECT id,state,source_ids FROM persistence_worktree_refreshes
+    () => tx.executeRaw<{ state: string; owner_epoch: string; owner_host_id: string | null }>('SELECT state,owner_epoch::text AS owner_epoch,owner_host_id::text AS owner_host_id FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE', [input.worktreeId]),
+    () => tx.executeRaw<{ refresh: AdmissionRefreshRow | string | null; bound: boolean }>(`SELECT
+      (SELECT row_to_json(f) FROM (SELECT id,state,source_ids,CASE WHEN outcome ? 'holder' THEN jsonb_build_object('holder',outcome->'holder') ELSE '{}'::jsonb END AS outcome FROM persistence_worktree_refreshes
         WHERE worktree_id=$3::uuid AND state IN ${ACTIVE_REFRESH_STATES_SQL} LIMIT 1${barrier ? ' FOR NO KEY UPDATE' : ''}) f) AS refresh,
       EXISTS (SELECT 1 FROM persistence_source_bindings WHERE source_id=$1
         AND source_incarnation=$2::uuid AND worktree_id=$3::uuid AND topology_generation=$4) AS bound`,
     [input.sourceId, input.sourceIncarnation, input.worktreeId, input.topologyGeneration]),
-  ]) as [Array<{ state: string; owner_epoch: string }>, Array<{ refresh: { id: string; state: string; source_ids: string[] } | string | null; bound: boolean }>];
-  const refresh = typeof state?.refresh === 'string' ? JSON.parse(state.refresh) as { id: string; state: string; source_ids: string[] } : state?.refresh ?? null;
-  const deferTo = refresh ? await assertWorktreeNotRefreshing(tx, input, refresh, replayable, barrier) : null;
+  ]) as [Array<{ state: string; owner_epoch: string; owner_host_id: string | null }>, Array<{ refresh: AdmissionRefreshRow | string | null; bound: boolean }>];
+  const refresh = typeof state?.refresh === 'string' ? JSON.parse(state.refresh) as AdmissionRefreshRow : state?.refresh ?? null;
+  const deferTo = refresh ? await assertWorktreeNotRefreshing(tx, input, refresh, worktree?.owner_host_id ?? null, replayable, barrier) : null;
   // #6741 C: a background producer never takes a permanent request id against a worktree in recovery (a draining owner still replays).
   if (worktree?.state === 'recovering' && resolveAdmissionOrigin(input.origin) === 'background') throw backgroundWorktreeInactive(input.sourceId, worktree.state, ownerStatusFix(input.sourceId));
   if (!state?.bound || input.ownerEpoch != null && worktree && worktree.owner_epoch !== String(input.ownerEpoch)) throw opError('source_changed', 'The source binding changed during admission.',
     `Source ${input.sourceId}'s worktree binding changed (a claim, transfer or lifecycle change) while this write was being admitted, so nothing was accepted. Check the owner with the command in fix, then submit the write again; reusing the same request_id is safe because nothing was recorded.`,
     { fix: ownerStatusFix(input.sourceId) });
+  if (input.targetKind === 'skill_bundle' && isSkillGitOperation(input.operation) && input.worktreeId
+    && !(replayable && input.requestId && await getWriteRequest(tx, input.principal, input.requestId))) {
+    await assertSkillBundleGitConsumers(tx, input.worktreeId, input.sourceId);
+  }
   return deferTo;
 }
 
@@ -641,6 +654,19 @@ async function assertWorktreeAdmission(tx: BrainEngine, input: WriteAdmission, r
 export const REFRESH_BARRIER_CAPABILITY = 'refresh_barrier_1';
 /** GST-1582: a consumer that claims a write held for an import (`deferred_import_from`); an older one would stall on it. */
 export const IMPORT_HOLD_CAPABILITY = 'refresh_barrier_import_1';
+export { SKILL_BUNDLE_GIT_CAPABILITY, isSkillGitOperation, canonicalSkillOperation };
+export async function assertSkillBundleGitConsumers(tx: SqlEngine, worktreeId: string, sourceId: string): Promise<void> {
+  const [incapable] = await tx.executeRaw<{ incapable: boolean }>(`SELECT
+    EXISTS (SELECT 1 FROM persistence_consumers c JOIN persistence_worktrees w ON w.owner_host_id=c.host_id
+      WHERE w.id=$1::uuid AND c.renewed_at>now()-($2::integer*interval '1 millisecond')
+        AND NOT COALESCE($3=ANY(c.capabilities),false)) AS incapable`,
+  [worktreeId, CONSUMER_LAPSED_MS, SKILL_BUNDLE_GIT_CAPABILITY]);
+  if (incapable?.incapable) {
+    throw opError('writer_not_quiesced', 'An active persistence consumer does not support skill-bundle Git durability.',
+      'Upgrade or stop older gbrain consumers on the canonical owner host, then retry this shared-skill write with a new request_id.',
+      { fix: ownerStatusFix(sourceId) });
+  }
+}
 /** A single page write whose caller opted in may wait behind a refresh; jobs (managed sync included), grouped batches and skill bundles keep the refusal. */
 function deferrable(input: WriteAdmission): boolean {
   return input.deferrable === true && (input.targetKind ?? 'page') === 'page' && input.operation !== 'submit_job' && publicationGroupKey({ operation: input.operation, intent: input.intent }) === null;
@@ -661,7 +687,7 @@ export async function deferralRoom(tx: SqlEngine, worktreeId: string, capability
   return !!row && !row.incapable;
 }
 /** The refresh to defer this write behind, or null when it is admitted normally; otherwise refuses. */
-async function assertWorktreeNotRefreshing(tx: BrainEngine, input: WriteAdmission, refresh: { id: string; state: string; source_ids: string[] }, replayable: boolean,
+async function assertWorktreeNotRefreshing(tx: BrainEngine, input: WriteAdmission, refresh: AdmissionRefreshRow, ownerHostId: string | null, replayable: boolean,
   barrier: boolean): Promise<string | null> {
   if (refresh.state === 'syncing' && managedSyncJob(input)) return null;
   if (refresh.state === 'syncing') {
@@ -695,6 +721,7 @@ async function assertWorktreeNotRefreshing(tx: BrainEngine, input: WriteAdmissio
   // GST-1387: nothing was recorded, so the same call is retried after the delay (actor provider renders next: wait).
   error.fix = { argv: ['gbrain', 'sources', 'writer', 'status', '--source', input.sourceId, '--json'], consent: [], actor: 'provider', requires_exclusive: false,
     why: `A refresh of source ${input.sourceId}'s checkout holds its writes until it finishes syncing; this write was not recorded. Repeat the same call${input.requestId ? ` with request_id ${input.requestId}` : ''} after about ${seconds(hint.retryAfterMs)} s (retry_after_ms=${hint.retryAfterMs}); this read-only command shows the refresh's progress.` };
+  if (input.worktreeId) attachRefreshRefusalContext(error, { worktreeId: input.worktreeId, sourceId: input.sourceId, refreshId: refresh.id, state: refresh.state, outcome: refresh.outcome ?? {}, ownerHostId, requestId: input.requestId, retryAfterMs: hint.retryAfterMs, progress: refreshProgress(hint) });
   throw markNotAdmitted(error);
 }
 
@@ -1003,6 +1030,88 @@ export async function prepareRecoveries(engine: BrainEngine, members: { row: Wri
   });
 }
 
+const RECOVERY_CLEAR_MAX_ATTEMPTS = 4;
+const RECOVERY_CLEAR_RETRY_DELAYS_MS = [50, 100, 200];
+const RECOVERY_CLEAR_ATTEMPT_TIMEOUT_MS = 15_000;
+const RECOVERY_CLEAR_TOTAL_TIMEOUT_MS = 30_000;
+
+let recoveryClearTimingForTest: { attemptTimeoutMs: number; totalTimeoutMs: number; retryDelaysMs?: readonly number[] } | undefined;
+
+/** Test seam: override fresh recovery-clear attempt/total deadlines without waiting seconds. */
+export function _setRecoveryClearTimingForTest(
+  timing: { attemptTimeoutMs: number; totalTimeoutMs: number; retryDelaysMs?: readonly number[] } | undefined,
+): void {
+  recoveryClearTimingForTest = timing;
+}
+
+function isRecoveryClearTimeout(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'recovery_clear_timeout';
+}
+
+/** Retries recovery cleanup on transient DB contention (55P03/40P01/40001) or post-commit deadline abort while bounding fresh transaction acquisition and execution. */
+async function runRecoveryClearTransaction<T>(
+  engine: BrainEngine,
+  transaction: <R>(fn: (tx: BrainEngine) => Promise<R>) => Promise<R>,
+  fn: (tx: BrainEngine) => Promise<T>,
+): Promise<T> {
+  const attemptCapMs = recoveryClearTimingForTest?.attemptTimeoutMs ?? RECOVERY_CLEAR_ATTEMPT_TIMEOUT_MS;
+  const totalBudgetMs = recoveryClearTimingForTest?.totalTimeoutMs ?? RECOVERY_CLEAR_TOTAL_TIMEOUT_MS;
+  const retryDelays = recoveryClearTimingForTest?.retryDelaysMs ?? RECOVERY_CLEAR_RETRY_DELAYS_MS;
+  const startedAt = Date.now();
+  const freshTx = async <R>(work: (tx: BrainEngine) => Promise<R>): Promise<R> => {
+    const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+    if (remainingMs <= 0) {
+      throw Object.assign(new Error(`recovery clear budget exhausted after ${totalBudgetMs}ms`), {
+        name: 'AbortError',
+        code: 'recovery_clear_timeout',
+      });
+    }
+    const timeoutMs = Math.min(attemptCapMs, remainingMs);
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort(
+        Object.assign(new Error(`recovery clear transaction timed out after ${timeoutMs}ms`), {
+          name: 'AbortError',
+          code: 'recovery_clear_timeout',
+        }),
+      );
+    }, timeoutMs);
+    let body: Promise<unknown> = Promise.resolve();
+    try {
+      return await engine.transaction(
+        tx => {
+          const run = work(tx);
+          body = run;
+          return run;
+        },
+        { signal: controller.signal },
+      );
+    } catch (error) {
+      await body.then(() => undefined, () => undefined);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  let runner = transaction;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await runner(fn);
+    } catch (error) {
+      const deadlineAbort = runner !== freshTx && publicationDeadlinePassed();
+      const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+      const retryable = transientDatabaseFailure(error) || deadlineAbort || (isRecoveryClearTimeout(error) && remainingMs > 0);
+      if (attempt + 1 >= RECOVERY_CLEAR_MAX_ATTEMPTS || !retryable || remainingMs <= 0) throw error;
+      runner = freshTx;
+      const delayMs = Math.min(
+        retryDelays[attempt] ?? retryDelays[retryDelays.length - 1] ?? 0,
+        remainingMs,
+      );
+      if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 /** Clears the resolved recovery records of a committed group in one transaction; a record that changed is cleared on its own. */
 export async function clearResolvedRecoveries(engine: BrainEngine, rows: WriteRequest[],
   transaction: <T>(fn: (tx: BrainEngine) => Promise<T>) => Promise<T> = fn => engine.transaction(fn)): Promise<void> {
@@ -1010,7 +1119,7 @@ export async function clearResolvedRecoveries(engine: BrainEngine, rows: WriteRe
   if (resolved.length < 2) { for (const row of resolved) await clearResolvedRecovery(engine, row.id, row, transaction); return; }
   for (const row of resolved) for (const file of recoveryFiles(row.recovery!)) assertRecoveryStagingAbsent(file);
   const worktree = resolved[0]!.worktree_id;
-  const cleared = new Set((await transaction(async tx => {
+  const cleared = new Set((await runRecoveryClearTransaction(engine, transaction, async tx => {
     await declareDurablePersistence(tx);
     const keys = ['brain', ...(worktree ? [`worktree:${worktree}`] : [])];
     await lockCounters(tx, keys);
@@ -1114,7 +1223,7 @@ export async function clearResolvedRecovery(engine: BrainEngine, id: string, kno
   const row = known ?? await getWriteRequestById(engine, id);
   if (!row?.recovery || !isTerminal(row)) return;
   if (known) for (const file of recoveryFiles(row.recovery)) assertRecoveryStagingAbsent(file);
-  await transaction(async tx => {
+  await runRecoveryClearTransaction(engine, transaction, async tx => {
     const keys = ['brain', ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])];
     if (known) {
       // The settings, the counter lock and the clear of the exact known record are sent together.
@@ -1172,14 +1281,19 @@ export async function vacuumPersistenceQueues(engine: BrainEngine): Promise<numb
   return Number(requests?.rows ?? 0);
 }
 
+/** #10644: owned sources one coordinated segment sweep collects, so a sweep transaction stays bounded on a host owning thousands. */
+const SEGMENT_SWEEP_SOURCES_PER_WRITE = 100;
+
 /**
  * Wave B segment GC (spec 3.5), run by the resident owner next to the queue
  * vacuum: expires body stagings past their deadlines (their staged manifest
  * and chunk rows go with them), deletes retired chunk rows and manifest rows
  * no retained generation needs, and unreferenced segment texts past the grace
- * window. On a managed brain it collects only the sources this host owns, each
- * in a coordinated write. A brain that never staged a segment pays one
- * existence probe.
+ * window. On a managed brain it collects only the sources this host owns, in
+ * coordinated writes of up to SEGMENT_SWEEP_SOURCES_PER_WRITE sources each,
+ * each declaring only its own sources (#10644: a write per source cost every
+ * sync's consumer a transaction per owned source). A brain that never staged a
+ * segment pays one existence probe.
  */
 export async function sweepSegmentStorage(engine: BrainEngine): Promise<void> {
   const [row] = await engine.executeRaw<{ present: boolean }>(
@@ -1188,9 +1302,12 @@ export async function sweepSegmentStorage(engine: BrainEngine): Promise<void> {
   if (!await readManagedMode(engine)) { await engine.sweepSegments({ expireStagings: true }); return; }
   const owned = await engine.executeRaw<{ source_id: string }>(`SELECT s.source_id FROM persistence_source_bindings s
     JOIN persistence_worktrees w ON w.id=s.worktree_id WHERE w.owner_host_id=$1::uuid AND w.state='active'`, [hostIdFor(engine)]);
-  for (const { source_id: sourceId } of owned) {
-    const writes = await segmentWriteScope(engine, sourceId);
-    await writes(exec => exec.sweepSegments({ sourceId, expireStagings: true }));
+  // Each write declares only its own sources; the native page_body sweep scopes one source, so a Rust brain goes per source.
+  const per = engine.kind === 'rust' ? 1 : SEGMENT_SWEEP_SOURCES_PER_WRITE;
+  for (let at = 0; at < owned.length; at += per) {
+    const sourceIds = owned.slice(at, at + per).map(row => row.source_id);
+    const writes = await segmentWriteScope(engine, sourceIds);
+    await writes(exec => exec.sweepSegments(per === 1 ? { sourceId: sourceIds[0], expireStagings: true } : { sourceIds, expireStagings: true }));
   }
 }
 
@@ -1237,10 +1354,11 @@ export async function compactWriteReceiptsDetailed(engine: BrainEngine, retentio
     WHERE state IN ('committed','conflict','failed','cancelled') AND recovery IS NULL AND NOT compacted
     AND completed_at < now()-($1::double precision*interval '1 day')
     AND NOT EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state<>'committed')
+    ${UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL('r')}
     AND NOT COALESCE(${UNRESOLVED_CALLER_REFUSAL_SQL('r')}, false)
     ${OPEN_SYNC_CURSOR_EXCLUSION('r')}
     ${NEWEST_SYNC_RECEIPT_EXCLUSION('r')}
-    ORDER BY sequence LIMIT 100`, [retentionDays]);
+    ORDER BY completed_at, sequence LIMIT 100`, [retentionDays]);
   const result: ReceiptCompactionResult = { compacted: 0, freed_bytes: 0, skipped_by_reason: {} };
   for (const row of rows) {
     const done = await compactReceipt(engine, row).catch(error => {
@@ -1269,16 +1387,17 @@ export async function compactReceipt(engine: BrainEngine, row: Pick<WriteRequest
     await tx.executeRaw("SET LOCAL statement_timeout = '15s'");
     const keys = ['brain', principalKey(requestPrincipal(row as WriteRequest))];
     await lockCounters(tx, keys);
-    const [current] = await tx.executeRaw<WriteRequest & { eligible_age: boolean; open_cursor: boolean; open_pass: boolean }>(`SELECT r.*,
+    const [current] = await tx.executeRaw<WriteRequest & { eligible_age: boolean; open_cursor: boolean; open_pass: boolean; open_derivation_purge: boolean }>(`SELECT r.*,
         ($2::timestamptz IS NULL OR r.completed_at < $2::timestamptz) AS eligible_age,
         EXISTS (SELECT 1 FROM op_checkpoints c WHERE r.intent ? 'runId' AND c.op='managed-sync' AND c.completed_keys->0->>'runId'=r.intent->>'runId'
           AND COALESCE(c.completed_keys->0->>'done','false')<>'true') AS open_cursor,
-        COALESCE(${OPEN_SYNC_PASS_SQL('r')}, false) AS open_pass
+        COALESCE(${OPEN_SYNC_PASS_SQL('r')}, false) AS open_pass,
+        EXISTS (SELECT 1 FROM page_segment_derivation_purges sp WHERE sp.request_id=r.id) AS open_derivation_purge
       FROM persistence_requests r WHERE r.id=$1::uuid FOR UPDATE OF r`, [row.id, opts.completedBefore ?? null]);
     if (!current || current.compacted || current.recovery || !isTerminal(current)) return { skipped: 'changed' };
     if (!(opts.states ?? COMPACTABLE_STATES).includes(current.state) || !current.eligible_age) return { skipped: 'changed' };
     const unfinished = await tx.executeRaw("SELECT 1 FROM persistence_effects WHERE request_id=$1::uuid AND state<>'committed' LIMIT 1", [row.id]);
-    if (unfinished.length) return { skipped: 'unfinished_effect' };
+    if (unfinished.length || current.open_derivation_purge || await hasUncoveredDerivedAuthoritySql(tx, row.id)) return { skipped: 'unfinished_effect' };
     if (current.open_cursor) return { skipped: 'open_sync_cursor' };
     if (current.open_pass) return { skipped: 'open_sync_pass' };
     if (await newestSyncReceipt(tx, current)) return { skipped: 'newest_sync_receipt' };
@@ -1295,12 +1414,15 @@ export function receiptFor(stored: WriteRequest, facts?: WriteHealthFacts, now =
   // PR B: a deferred row reads as queued (every receipt reader, an older client's included, knows that state) plus `deferred`.
   const state: Exclude<RequestState, 'deferred'> = stored.state === 'deferred' ? 'queued' : stored.state;
   const row = { ...stored, state };
-  const outcome = row.outcome && 'private_rows_kept' in row.outcome && !ownerWidened() ? (({ private_rows_kept: _kept, ...rest }) => rest)(row.outcome) : row.outcome;
+  let outcome = row.outcome && 'private_rows_kept' in row.outcome && !ownerWidened() ? (({ private_rows_kept: _kept, ...rest }) => rest)(row.outcome) : row.outcome;
+  if (outcome && '_affected_withdrawal' in outcome) outcome = (({ _affected_withdrawal: _w, ...rest }) => rest)(outcome);
   return {
     ...(outcome ?? {}),
     ...(outcome ? { outcome } : {}),
     request_id: row.request_id, ...(row.client_request_id ? { client_request_id: row.client_request_id } : {}), state,
     ...(stored.state === 'deferred' ? { deferred: { ...(stored.deferred_refresh_id ? { refresh_id: stored.deferred_refresh_id } : {}),
+      ...(facts?.refresh ? { refresh_state: facts.refresh.state, refresh_released: facts.refresh.released } : {}),
+      ...(facts?.refresh?.resumed ? { refresh_resumed: true } : {}),
       ...(stored.deferred_import_from != null ? { pending_import: true } : {}) } } : {}),
     ...writeHealth(row, facts, now),
     ...(row.error_code ? { write_error: row.error_code } : {}),
@@ -1328,14 +1450,16 @@ const STUCK_RECOVERY = (r: string) => `(${r}.state='recovering' OR (${r}.recover
 export async function writeHealthFacts(engine: BrainEngine, rows: WriteRequest[]): Promise<Map<string, WriteHealthFacts>> {
   if (rows.length > 100) throw new RangeError('Receipt health pages are limited to 100 rows.');
   const pending = rows.filter(row => !isTerminal(row));
-  const result = new Map<string, WriteHealthFacts>();
-  if (!pending.length || healthQueries.has(engine)) return result;
+  if (!pending.length || healthQueries.has(engine)) return new Map();
   const roots = [...new Set(pending.map(row => row.worktree_id ?? `db:${row.source_incarnation}`))];
+  const refreshIds = pending.flatMap(row => row.state === 'deferred' && row.deferred_refresh_id ? [row.deferred_refresh_id] : []);
   const abort = new AbortController();
   const observed_at = new Date().toISOString();
-  const query = engine.executeRaw<{ root: string; sequence: string | null; started_sequence: string | null; started_unlaned: string | null; recovery_required: boolean; owner_unavailable: boolean; inspect_owner: boolean }>(`
+  const query = engine.executeRaw<WriteHealthRow>(`
     WITH roots AS (SELECT unnest($1::text[]) AS root)
     SELECT roots.root,head.sequence::text,head.started_sequence::text,head.started_unlaned::text,COALESCE(head.inspect_owner,false) AS inspect_owner,
+      linked.id AS refresh_id,linked.state AS refresh_state,linked.released_at IS NOT NULL AS refresh_released,
+      linked.outcome ? 'previous_holder' AS refresh_resumed,
       COALESCE(head.recovering,false) OR EXISTS (SELECT 1 FROM persistence_effects e
         WHERE e.worktree_id=w.id AND e.recovery IS NOT NULL)
         OR EXISTS (SELECT 1 FROM persistence_worktree_refreshes f WHERE f.worktree_id=w.id AND f.state='recovery_required') AS recovery_required,
@@ -1358,7 +1482,9 @@ export async function writeHealthFacts(engine: BrainEngine, rows: WriteRequest[]
         r.blocked_reason IN ('unexpected_file_bytes','unexpected_staging_bytes') AS inspect_owner FROM persistence_requests r
         WHERE r.worktree_id IS NULL AND r.source_incarnation=CASE WHEN roots.root LIKE 'db:%' THEN substring(roots.root FROM 4)::uuid END
         AND r.state IN ('queued','running','recovering') ORDER BY r.sequence LIMIT 1)
-    ) head ON true`, [roots], { signal: engine.kind === 'postgres' ? abort.signal : undefined })
+    ) head ON true
+    LEFT JOIN persistence_worktree_refreshes linked ON linked.worktree_id=w.id AND linked.id=ANY($2::uuid[])`,
+  [roots, refreshIds], { signal: engine.kind === 'postgres' ? abort.signal : undefined })
     .catch(() => null).finally(() => { if (healthQueries.get(engine) === query) healthQueries.delete(engine); });
   healthQueries.set(engine, query);
   // GBRA-248: owner facts read beside the head facts, inside the same 500 ms budget.
@@ -1369,19 +1495,5 @@ export async function writeHealthFacts(engine: BrainEngine, rows: WriteRequest[]
     timer = setTimeout(() => { abort.abort(); resolve(null); }, OWNER_READ_BUDGET_MS);
   })]).finally(() => { if (timer) clearTimeout(timer); });
   const owners = await settleOwners(facts ? OWNER_READ_BUDGET_MS - (performance.now() - ownerReadStarted) : 0) ?? new Map();
-  if (!facts) return result;
-  const byRoot = new Map(facts.map(fact => [fact.root, fact]));
-  for (const row of pending) {
-    const fact = byRoot.get(row.worktree_id ?? `db:${row.source_incarnation}`);
-    if (!fact) continue;
-    // #5984 Phase 4.5: a foreground write publishing beside running lane groups (claimed sync jobs) is not waiting on them.
-    const head = row.state === 'queued' ? fact.sequence : row.worktree_id && row.operation !== 'submit_job' ? fact.started_unlaned : fact.started_sequence;
-    const owner = row.worktree_id ? owners.get(row.worktree_id) : undefined;
-    result.set(row.id, { observed_at, recovery_required: fact.recovery_required,
-      owner_unavailable: fact.owner_unavailable,
-      inspect_owner: fact.inspect_owner,
-      earlier_write: head != null && BigInt(head) < BigInt(row.sequence),
-      ...(owner ? { owner } : {}) });
-  }
-  return result;
+  return facts ? matchWriteHealthFacts(pending, facts, owners, observed_at) : new Map();
 }

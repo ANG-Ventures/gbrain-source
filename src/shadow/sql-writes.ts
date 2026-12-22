@@ -4,7 +4,7 @@
  *
  * One lexer pass drops comments and turns string literals (quoted, E'..', dollar-quoted) into plain tokens, so a keyword
  * inside text never counts and a `--` inside a string does not hide the statement after it. Every statement is then
- * scanned for the write forms INSERT INTO, UPDATE, DELETE FROM, MERGE INTO and TRUNCATE, at any depth, so a data-modifying CTE is found. `FOR UPDATE`, `DO UPDATE` and `THEN UPDATE/DELETE` are
+ * scanned for the write forms INSERT INTO, UPDATE, DELETE FROM, MERGE INTO and TRUNCATE, at any depth, so a data-modifying CTE is found. `FOR UPDATE`, `DO UPDATE`, a lock's `SHARE UPDATE EXCLUSIVE` and `THEN UPDATE/DELETE` are
  * not writes to a table of their own. Names may be quoted and schema-qualified; unquoted names fold to lower case and
  * `public.` is dropped. DDL, a `SELECT ... INTO`, `TRUNCATE ... CASCADE`, and a statement whose leading keyword is
  * not known to be read-only (EXECUTE, CALL, DO, COPY ...) are `invalid`: the follower cannot know what they changed.
@@ -12,7 +12,8 @@
  */
 export type SqlWrite = { kind: 'relation'; relation: string } | { kind: 'invalid'; reason: string };
 
-interface Token { text: string; quoted: boolean }
+export interface SqlToken { text: string; quoted: boolean; literal?: string }
+type Token = SqlToken;
 
 const NO_WRITE_LEAD = new Set([
   'SELECT', 'VALUES', 'TABLE', 'SHOW', 'EXPLAIN', 'SET', 'RESET', 'BEGIN', 'START', 'COMMIT', 'END', 'ROLLBACK', 'SAVEPOINT',
@@ -31,7 +32,7 @@ const LITERAL: Token = { text: "'", quoted: false };
  * that is not a name; comments vanish; `;` ends a statement. Anything left open (a string, a quoted name, a comment or a
  * dollar quote with no end) throws, which the caller reports as unparsable.
  */
-function tokenize(sql: string): Token[][] {
+export function tokenizeSql(sql: string): SqlToken[][] {
   const statements: Token[][] = [[]];
   const push = (t: Token): void => { statements[statements.length - 1]!.push(t); };
   const end = (index: number): number => { if (index < 0) throw new Error('unterminated'); return index; };
@@ -55,7 +56,7 @@ function tokenize(sql: string): Token[][] {
         if (open >= 0 && open < close) { depth++; at = open + 2; } else { depth--; at = close + 2; }
         i = at;
       }
-    } else if (c === "'") { i = closing(i + 1, "'", false); push(LITERAL); }
+    } else if (c === "'") { const stop = closing(i + 1, "'", false); push({ text: "'", quoted: false, literal: sql.slice(i + 1, stop - 1).replace(/''/g, "'") }); i = stop; }
     else if (c === '"') { const stop = closing(i + 1, '"', false); push({ text: sql.slice(i + 1, stop - 1).replace(/""/g, '"'), quoted: true }); i = stop; }
     else if (c === '$' && /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.test(sql.slice(i, i + 130))) {
       const tag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i, i + 130))![0];
@@ -115,7 +116,7 @@ function scanStatement(toks: Token[], out: SqlWrite[]): void {
     if (word === 'INSERT' && kw(toks[i + 1]) === 'INTO') i = target(i + 2, 'insert') - 1;
     else if (word === 'MERGE' && kw(toks[i + 1]) === 'INTO') i = target(i + 2, 'merge') - 1;
     else if (word === 'DELETE' && kw(toks[i + 1]) === 'FROM' && prev !== 'THEN') i = target(i + 2, 'delete') - 1;
-    else if (word === 'UPDATE' && !['DO', 'THEN', 'FOR', 'KEY', 'NO', 'ON'].includes(prev) && isName(toks[i + 1])) i = target(i + 1, 'update') - 1;
+    else if (word === 'UPDATE' && !['DO', 'THEN', 'FOR', 'KEY', 'NO', 'ON', 'SHARE'].includes(prev) && isName(toks[i + 1])) i = target(i + 1, 'update') - 1;
     else if (word === 'TRUNCATE') {
       let j = i + 1;
       for (;;) {
@@ -133,7 +134,7 @@ function scanStatement(toks: Token[], out: SqlWrite[]): void {
 export function sqlWrites(sql: string): SqlWrite[] {
   const out: SqlWrite[] = [];
   try {
-    for (const statement of tokenize(sql)) scanStatement(statement, out);
+    for (const statement of tokenizeSql(sql)) scanStatement(statement, out);
   } catch {
     return [{ kind: 'invalid', reason: 'unparsable:error' }];
   }

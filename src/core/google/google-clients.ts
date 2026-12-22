@@ -23,12 +23,15 @@
 import { CredentialError } from '../creds/errors.ts';
 import type { GoogleAccessProvider } from './access.ts';
 import { apiEnableLink, projectNumberFromClientId } from '../creds/providers/google.ts';
+import { abortableSleep } from '../embed-retry.ts';
 import { parseRetryAfterMs } from '../github-source.ts';
 import { readBoundedHttpBody } from '../guarded-http.ts';
 import {
   bareAddress,
   DEFAULT_CALENDAR_ID,
   GOOGLE_SERVICE_API,
+  isExcludedGmailMessage,
+  isUnsentGmailDraft,
   splitAddressList,
   type GoogleService,
   type CalendarEventData,
@@ -39,12 +42,9 @@ import {
 import { htmlToText, trimQuotedReply } from './google-render.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { GMAIL_MIME_LIMITS, gmailPartHeader, inspectGmailAttachments, walkGmailMime, type GmailMimePart } from './attachment-receipts.ts';
+import { calendarBaseUrl, gmailBaseUrl, peopleBaseUrl } from './base-url.ts';
 
 export type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
-
-const GMAIL_BASE = 'https://gmail.googleapis.com/gmail/v1';
-const CALENDAR_BASE = 'https://www.googleapis.com/calendar/v3';
-const PEOPLE_BASE = 'https://people.googleapis.com/v1';
 
 const PAGINATION_CAP = 500;
 
@@ -63,6 +63,33 @@ const DEFAULT_RETRIES = 2;
  * succeeded.
  */
 const DEFAULT_RATE_LIMIT_RETRIES = 6;
+
+const DEFAULT_TRANSIENT_RETRIES = 3;
+
+const TRANSIENT_BACKOFF_CAP_MS = 16_000;
+
+const TRANSIENT_HTTP_STATUSES = new Set([500, 502, 503, 504]);
+
+const TRANSIENT_NETWORK_CODES = /^(ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ETIMEDOUT|ESOCKETTIMEDOUT|EAI_AGAIN|DNS_ETIMEOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_SOCKET)$/;
+
+export function transientBackoffMs(attempt: number): number {
+  const base = Math.min(TRANSIENT_BACKOFF_CAP_MS, 2 ** attempt * 1_000);
+  const half = base / 2;
+  return Math.round(half + Math.random() * half);
+}
+
+export function isTransientNetworkError(e: unknown): boolean {
+  let cur: unknown = e;
+  for (let depth = 0; depth < 5 && cur !== undefined && cur !== null; depth++) {
+    const obj = cur as { code?: unknown; name?: unknown; cause?: unknown };
+    if (obj.name === 'AbortError' || obj.name === 'RetryAbortError') return false;
+    if (typeof obj.code === 'string' && TRANSIENT_NETWORK_CODES.test(obj.code)) return true;
+    if (obj.name === 'TimeoutError') return true;
+    cur = obj.cause;
+  }
+  const msg = e instanceof Error ? e.message : String(e);
+  return /\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|EPIPE)\b|socket connection was closed unexpectedly|socket hang up|fetch failed/i.test(msg);
+}
 
 /** Backoff ceiling for a rate-limit retry with no Retry-After header. */
 const RATE_LIMIT_BACKOFF_CAP_MS = 60_000;
@@ -104,33 +131,53 @@ export class GoogleApiClient {
   async fetchJSON<T>(
     url: string,
     apiHint: ApiHint,
-    opts: { signal?: AbortSignal; retries?: number; rateLimitRetries?: number; maxResponseBytes?: number } = {},
+    opts: { signal?: AbortSignal; retries?: number; rateLimitRetries?: number; transientRetries?: number; maxResponseBytes?: number } = {},
   ): Promise<T> {
     const retries = opts.retries ?? DEFAULT_RETRIES;
-    // Rate-limit-class failures get their OWN (larger) retry budget — see
-    // the class doc comment. The shared `attempt` counter is bounded by
-    // whichever budget is larger; each branch below still checks its own
-    // budget, so a plain 401 exhausts at `retries` exactly as before.
+    // Track auth-refresh, rate-limit, and transient 5xx/network retries
+    // independently so transient faults never exhaust the 401 refresh budget.
     const rateLimitRetries = opts.rateLimitRetries ?? DEFAULT_RATE_LIMIT_RETRIES;
-    const maxAttempt = Math.max(retries, rateLimitRetries);
-    for (let attempt = 0; attempt <= maxAttempt; attempt++) {
+    const transientRetries = opts.transientRetries ?? DEFAULT_TRANSIENT_RETRIES;
+    let authAttempts = 0;
+    let rateLimitAttempts = 0;
+    let transientAttempts = 0;
+    for (;;) {
       const token = await this.tokens.getAccessToken();
-      const res = await this.fetchImpl(url, {
-        headers: { authorization: `Bearer ${token}` },
-        ...(opts.signal ? { signal: opts.signal } : {}),
-      });
-      const readJSON = () => opts.maxResponseBytes
-        ? readBoundedHttpBody(new Response(res.body), opts.maxResponseBytes, opts.signal ?? new AbortController().signal)
+      let res: Response;
+      const readJSON = (response: Response) => opts.maxResponseBytes
+        ? readBoundedHttpBody(new Response(response.body), opts.maxResponseBytes, opts.signal ?? new AbortController().signal)
           .then(bytes => JSON.parse(bytes.toString('utf8')))
-        : res.json();
-      if (res.ok) return (await readJSON()) as T;
+        : response.json();
+      try {
+        res = await this.fetchImpl(url, {
+          redirect: 'manual',
+          headers: { authorization: `Bearer ${token}` },
+          ...(opts.signal ? { signal: opts.signal } : {}),
+        });
+        if (res.ok) return (await readJSON(res)) as T;
+      } catch (e) {
+        if (opts.signal?.aborted || transientAttempts >= transientRetries || !isTransientNetworkError(e)) throw e;
+        const waitMs = transientBackoffMs(transientAttempts);
+        transientAttempts++;
+        this.log(
+          `[google] ${e instanceof Error ? e.message : String(e)} on ${apiHint}; retrying in ${Math.round(waitMs / 1000)}s ` +
+            `(transient, attempt ${transientAttempts}/${transientRetries})`,
+        );
+        await abortableSleep(waitMs, opts.signal);
+        if (opts.signal?.aborted) opts.signal.throwIfAborted();
+        continue;
+      }
+      if (res.status >= 300 && res.status < 400) {
+        throw new CredentialError('upstream', `: HTTP ${res.status} redirect rejected on ${apiHint}`);
+      }
 
-      if (res.status === 401 && attempt < retries) {
+      if (res.status === 401 && authAttempts < retries) {
+        authAttempts++;
         this.log('[google] HTTP 401; refreshing access token');
         await this.tokens.forceRefresh();
         continue;
       }
-      const body = (await readJSON().catch(() => ({}))) as GoogleErrorBody;
+      const body = (await readJSON(res).catch(() => ({}))) as GoogleErrorBody;
       if (res.status === 403) {
         const reason = body.error?.errors?.[0]?.reason ?? '';
         const msg = body.error?.message ?? '';
@@ -148,19 +195,29 @@ export class GoogleApiClient {
         }
       }
       if (res.status === 403 || res.status === 429) {
-        const waitMs = parseRetryAfterMs(res.headers.get('retry-after')) ?? rateLimitBackoffMs(attempt);
-        if (attempt < rateLimitRetries) {
+        const waitMs = parseRetryAfterMs(res.headers.get('retry-after')) ?? rateLimitBackoffMs(rateLimitAttempts);
+        if (rateLimitAttempts < rateLimitRetries) {
+          rateLimitAttempts++;
           this.log(
             `[google] HTTP ${res.status}; retrying in ${Math.round(waitMs / 1000)}s ` +
-              `(rate limit, attempt ${attempt + 1}/${rateLimitRetries})`,
+              `(rate limit, attempt ${rateLimitAttempts}/${rateLimitRetries})`,
           );
-          await new Promise<void>((resolve) => {
-            const t = setTimeout(resolve, waitMs);
-            opts.signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
-          });
+          await abortableSleep(waitMs, opts.signal);
+          if (opts.signal?.aborted) opts.signal.throwIfAborted();
           continue;
         }
         throw new CredentialError('rate_limited', undefined, `HTTP ${res.status} on ${url}`);
+      }
+      if (TRANSIENT_HTTP_STATUSES.has(res.status) && transientAttempts < transientRetries) {
+        const waitMs = parseRetryAfterMs(res.headers.get('retry-after')) ?? transientBackoffMs(transientAttempts);
+        transientAttempts++;
+        this.log(
+          `[google] HTTP ${res.status} on ${apiHint}; retrying in ${Math.round(waitMs / 1000)}s ` +
+            `(transient, attempt ${transientAttempts}/${transientRetries})`,
+        );
+        await abortableSleep(waitMs, opts.signal);
+        if (opts.signal?.aborted) opts.signal.throwIfAborted();
+        continue;
       }
       // 404 / 410 surface to callers — cursor-expiry handling is theirs.
       if (res.status === 404 || res.status === 410) {
@@ -425,12 +482,12 @@ export class GmailClient extends GoogleApiClient {
   readonly supportsHistory: boolean = true;
 
   async getProfile(opts: { signal?: AbortSignal } = {}): Promise<{ emailAddress: string; historyId: string }> {
-    return this.fetchJSON(`${GMAIL_BASE}/users/me/profile`, 'gmail', opts);
+    return this.fetchJSON(`${gmailBaseUrl()}/users/me/profile`, 'gmail', opts);
   }
 
   /** The account's labels (system and user), for resolving `g_loops_exclude_labels` names to ids once per sweep (#5445). */
   async getLabels(opts: { signal?: AbortSignal } = {}): Promise<Array<{ id: string; name: string; type: string }>> {
-    const body = await this.fetchJSON<{ labels?: Array<{ id?: string; name?: string; type?: string }> }>(`${GMAIL_BASE}/users/me/labels`, 'gmail', opts);
+    const body = await this.fetchJSON<{ labels?: Array<{ id?: string; name?: string; type?: string }> }>(`${gmailBaseUrl()}/users/me/labels`, 'gmail', opts);
     return (body.labels ?? []).flatMap((l) => typeof l.id === 'string' && typeof l.name === 'string' ? [{ id: l.id, name: l.name, type: l.type ?? 'user' }] : []);
   }
 
@@ -438,7 +495,7 @@ export class GmailClient extends GoogleApiClient {
   async listMessageIds(q: string, opts: GmailListOptions = {}): Promise<Array<{ id: string; threadId: string }>> {
     return this.drainPages(
       (t) =>
-        `${GMAIL_BASE}/users/me/messages?maxResults=100&q=${encodeURIComponent(q)}${t ? `&pageToken=${encodeURIComponent(t)}` : ''}`,
+        `${gmailBaseUrl()}/users/me/messages?maxResults=100&q=${encodeURIComponent(q)}${t ? `&pageToken=${encodeURIComponent(t)}` : ''}`,
       (body) => ({
         items: (body.messages as Array<{ id: string; threadId: string }> | undefined) ?? [],
         nextPageToken: (body.nextPageToken as string | undefined) ?? null,
@@ -472,7 +529,7 @@ export class GmailClient extends GoogleApiClient {
     let truncated = false;
     await this.drainPages(
       (t) =>
-        `${GMAIL_BASE}/users/me/history?startHistoryId=${encodeURIComponent(startHistoryId)}&maxResults=100${t ? `&pageToken=${encodeURIComponent(t)}` : ''}`,
+        `${gmailBaseUrl()}/users/me/history?startHistoryId=${encodeURIComponent(startHistoryId)}&maxResults=100${t ? `&pageToken=${encodeURIComponent(t)}` : ''}`,
       (body) => {
         const records = (body.history as Array<Record<string, unknown>> | undefined) ?? [];
         for (const rec of records) {
@@ -519,7 +576,7 @@ export class GmailClient extends GoogleApiClient {
       fields = `&fields=${encodeURIComponent(`id,messages(id,internalDate,labelIds,payload(${payload}))`)}`;
     }
     const raw = await this.fetchJSON<RawGmailThread>(
-      `${GMAIL_BASE}/users/me/threads/${encodeURIComponent(threadId)}?format=full${fields}`,
+      `${gmailBaseUrl()}/users/me/threads/${encodeURIComponent(threadId)}?format=full${fields}`,
       'gmail',
       opts.metadataOnly ? { ...opts, maxResponseBytes: 2 * 1024 * 1024 } : opts,
     );
@@ -530,8 +587,27 @@ export class GmailClient extends GoogleApiClient {
       throw new Error('Gmail returned malformed thread identities; historical metadata was preserved.');
     }
     const normalizedThreadId = typeof raw.id === 'string' && raw.id ? raw.id : threadId;
+    const allRawMessages = raw.messages ?? [];
+    const rawMessages = opts.metadataOnly
+      ? allRawMessages
+      : allRawMessages.filter((m) => !isExcludedGmailMessage(m.labelIds ?? []));
+    const excludedMessageCount = allRawMessages.length - rawMessages.length;
+    let pathAnchor: { internalDateMs: number; subject: string } | undefined;
+    if (!opts.metadataOnly && excludedMessageCount > 0 && rawMessages.length > 0) {
+      let earliestMs = Infinity;
+      let earliestSubject = '';
+      for (const m of allRawMessages) {
+        if (isUnsentGmailDraft(m.labelIds ?? [])) continue;
+        const ms = Number(m.internalDate ?? 0);
+        if (ms < earliestMs) {
+          earliestMs = ms;
+          earliestSubject = header(m, 'Subject');
+        }
+      }
+      if (Number.isFinite(earliestMs)) pathAnchor = { internalDateMs: earliestMs, subject: earliestSubject };
+    }
     let receiptBudget: number = GMAIL_MIME_LIMITS.receiptBytes;
-    const messages: GmailMessageMeta[] = (raw.messages ?? []).map((m, index) => {
+    const messages: GmailMessageMeta[] = rawMessages.map((m, index) => {
       const messageId = typeof m.id === 'string' && m.id ? m.id : `missing:${threadId}:${index}`;
       const fromRaw = header(m, 'From');
       const { text: rawText, isHtml } = opts.metadataOnly ? { text: '', isHtml: false } : extractBody(m.payload);
@@ -541,6 +617,7 @@ export class GmailClient extends GoogleApiClient {
       const text = truncateUtf8(rawText, cap * 16);
       let bodyText = isHtml ? htmlToText(text) : text;
       bodyText = trimQuotedReply(bodyText);
+      const bodyTruncated = rawText.length > cap * 16 || bodyText.length > cap;
       if (bodyText.length > cap) bodyText = truncateUtf8(bodyText, cap) + '\n[truncated]';
       const internalDateMs = Number(m.internalDate ?? 0);
       const attachmentInspection = inspectGmailAttachments(m.payload, account, messageId, receiptBudget);
@@ -563,11 +640,18 @@ export class GmailClient extends GoogleApiClient {
         replyTo: splitAddressList(header(m, 'Reply-To')),
         calendarMethod: extractCalendarMethod(m.payload),
         bodyText,
+        ...(bodyTruncated ? { bodyTruncated: true } : {}),
         attachmentInspection,
       };
     });
     messages.sort((a, b) => a.internalDateMs - b.internalDateMs);
-    return { threadId: normalizedThreadId, account, messages };
+    return {
+      threadId: normalizedThreadId,
+      account,
+      messages,
+      ...(excludedMessageCount > 0 ? { excludedMessageCount } : {}),
+      ...(pathAnchor ? { pathAnchor } : {}),
+    };
   }
 }
 
@@ -635,7 +719,7 @@ export class CalendarClient extends GoogleApiClient {
   ): Promise<{ events: CalendarEventData[]; nextSyncToken: string | null }> {
     let nextSyncToken: string | null = null;
     const calId = encodeURIComponent(opts.calendarId?.trim() || DEFAULT_CALENDAR_ID);
-    const base = `${CALENDAR_BASE}/calendars/${calId}/events?maxResults=250&singleEvents=true`;
+    const base = `${calendarBaseUrl()}/calendars/${calId}/events?maxResults=250&singleEvents=true`;
     const raw = await this.drainPages<RawCalendarEvent>(
       (t) => {
         const params = new URLSearchParams();
@@ -668,7 +752,7 @@ export class CalendarClient extends GoogleApiClient {
   async getEvent(account: string, calendarId: string, eventId: string, opts: { signal?: AbortSignal } = {}): Promise<CalendarEventData | null> {
     const calId = encodeURIComponent(calendarId.trim() || DEFAULT_CALENDAR_ID);
     try {
-      return calendarEvent(await this.fetchJSON<RawCalendarEvent>(`${CALENDAR_BASE}/calendars/${calId}/events/${encodeURIComponent(eventId)}`, 'calendar-json', opts), account);
+      return calendarEvent(await this.fetchJSON<RawCalendarEvent>(`${calendarBaseUrl()}/calendars/${calId}/events/${encodeURIComponent(eventId)}`, 'calendar-json', opts), account);
     } catch (e) {
       if (e instanceof GoogleCursorExpiredError) return null;
       throw e;
@@ -687,7 +771,7 @@ export class CalendarClient extends GoogleApiClient {
    */
   async probeCalendar(calendarId: string, opts: { signal?: AbortSignal } = {}): Promise<{ readable: true } | { readable: false; httpStatus: 403 | 404 }> {
     try {
-      await this.fetchJSON(`${CALENDAR_BASE}/calendars/${encodeURIComponent(calendarId.trim() || DEFAULT_CALENDAR_ID)}/events?maxResults=1&fields=kind`,
+      await this.fetchJSON(`${calendarBaseUrl()}/calendars/${encodeURIComponent(calendarId.trim() || DEFAULT_CALENDAR_ID)}/events?maxResults=1&fields=kind`,
         'calendar-json', { ...opts, retries: 1, rateLimitRetries: 1 });
       return { readable: true };
     } catch (e) {
@@ -700,7 +784,7 @@ export class CalendarClient extends GoogleApiClient {
   async listCalendars(opts: { signal?: AbortSignal } = {}): Promise<
     Array<{ id: string; summary: string; primary: boolean; accessRole: string }>
   > {
-    const base = `${CALENDAR_BASE}/users/me/calendarList?maxResults=250`;
+    const base = `${calendarBaseUrl()}/users/me/calendarList?maxResults=250`;
     const raw = await this.drainPages<{
       id?: string;
       summary?: string;
@@ -813,7 +897,7 @@ function connectionsUrl(syncToken: string | null | undefined, pageToken: string 
   const params = new URLSearchParams({ personFields: CONTACT_PERSON_FIELDS, pageSize: '200', requestSyncToken: 'true' });
   if (syncToken) params.set('syncToken', syncToken);
   if (pageToken) params.set('pageToken', pageToken);
-  return `${PEOPLE_BASE}/people/me/connections?${params.toString()}`;
+  return `${peopleBaseUrl()}/people/me/connections?${params.toString()}`;
 }
 
 export class PeopleClient extends GoogleApiClient {
@@ -860,7 +944,7 @@ export class PeopleClient extends GoogleApiClient {
   async getContact(resourceName: string, opts: { signal?: AbortSignal } = {}): Promise<ContactData | null> {
     const path = resourceName.split('/').map(encodeURIComponent).join('/');
     try {
-      return contactData(await this.fetchJSON<RawPerson>(`${PEOPLE_BASE}/${path}?personFields=${CONTACT_PERSON_FIELDS}`, 'people', opts));
+      return contactData(await this.fetchJSON<RawPerson>(`${peopleBaseUrl()}/${path}?personFields=${CONTACT_PERSON_FIELDS}`, 'people', opts));
     } catch (e) {
       if (e instanceof GoogleCursorExpiredError) return null;
       throw e;
@@ -879,7 +963,7 @@ export class PeopleClient extends GoogleApiClient {
       (t) => {
         const params = new URLSearchParams({ pageSize: '1000', groupFields: 'name,groupType' });
         if (t) params.set('pageToken', t);
-        return `${PEOPLE_BASE}/contactGroups?${params.toString()}`;
+        return `${peopleBaseUrl()}/contactGroups?${params.toString()}`;
       },
       (body) => {
         const nextPageToken = (body.nextPageToken as string | undefined) ?? null;

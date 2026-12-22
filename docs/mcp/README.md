@@ -81,11 +81,13 @@ Every gbrain tool error is one content block holding a JSON envelope. Read
 - `report`: tell the user what happened; the host operator runs `gbrain doctor --json`.
 
 Then run `fix.verify`, which is always read-only. A mutating call with an
-unknown outcome points at its write receipt (`get_write_request`), never at a
-blind retry. Successful results can carry extra `[gbrain notice …]` text blocks
-after `content[0]`; read them too (a `degraded` notice means an empty result is
-not proof the user has no notes). Full contract, including the scope-failure
-`error`/`code` pairs: [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md).
+unknown outcome points at its write receipt (`get_write_request`) or status read
+(`get_action` or `ledger_entries` for action-ledger calls, `list_jobs` for
+jobs), never at a blind retry. Successful results can carry extra
+`[gbrain notice …]` text blocks after `content[0]`; read them too (a `degraded`
+notice means an empty result is not proof the user has no notes). Full contract,
+including the scope-failure `error`/`code` pairs:
+[AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md).
 
 ## Search and query result rows
 
@@ -160,7 +162,10 @@ stored.
 Over MCP, text is also quoted by its stored trust tier: anything below "your
 notes" (written by an agent, tool data, external, or unverified origin) comes
 back quoted on search, `query`, `recall`, `assemble_evidence`, `get_page`
-(title and frontmatter included; `include_content` fences the whole markdown),
+(title and free-text frontmatter included, while non-prose scalar frontmatter
+literals such as ISO dates, UUIDs, numbers, booleans, hex digests, matching
+slugs, semver versions, and closed enums stay unfenced; `include_content`
+fences the whole markdown),
 `fetch`, `get_timeline`, `chronicle_day`, `chronicle_since`,
 `chronicle_on_this_day`, `volunteer_chronicle` (its ontology values too), `ontology_get`, `ontology_conflicts`, `takes_list`, `takes_search` (claim and source),
 where a timeline row's free-text `source` is quoted with its summary and detail,
@@ -202,7 +207,7 @@ graph signals, the full `delivered` object):
 {"query": "acme-example renewal terms", "fields": "full"}
 ```
 
-`_meta.retrieval.rows` reports `"lean"` or `"full"` for every remote call.
+`_meta.retrieval.rows` reports `"lean"` or `"full"` when `include_meta: true` is set (or for local CLI / thin clients).
 
 | Client | Rows by default | How to get full rows |
 | --- | --- | --- |
@@ -218,6 +223,12 @@ claim and never grants access.
 
 Say to your agent: *"Search my brain for the acme-example renewal terms and
 show me every ranking field for the top result."*
+
+### Inline payload budget for `recall`
+
+Remote MCP `recall` responses whose JSON body exceeds 23,000 UTF-8 bytes are automatically compacted to stay inline inside agent tool-result caps (such as Claude Code's inline threshold) instead of spilling large 50-result payloads to disk. Top-ranked hits keep richer excerpts (top 5 up to 1,200 characters, lower ranks up to 500 characters) with quote fences, redaction markers, and UTF-16 surrogate pairs preserved, and both `facts` and `results` share the byte budget so neither arm starves the other.
+
+When trimmed or compacted, the response adds `truncated: true`, `total_available`, and `inline_budget` (with kept/dropped counts and a `continuation` guide naming `get_page("slug", source_id=...)` where callable, plus `around_chunk_id` on `full`). When rows are dropped, feedback handles (`answer_id`/`feedback`) are suppressed so ratings never update unseen pages, and `delivered`/`delivery` diagnostics are reconciled to the returned rows. Compacted replies reserve per-row `room_access` headroom before room marking so room counts, notices, and audit entries match the emitted rows without shortening room-scoped reads. Responses already within 23,000 bytes pass through untouched. Pass an explicit `budget_tokens` (or `limit`, `max_chars`, or `return_unit` where exposed) — or set `gbrain config set mcp.result_rows full` — to bypass inline compaction; local CLI and thin CLI (`X-Gbrain-Client`) calls are never compacted.
 
 ### Fact rows in `query`
 
@@ -246,12 +257,9 @@ rows only fill free slots, so `limit` caps the whole result.
 
 ## Recent facts in `_meta.brain_hot_memory`
 
-Most successful tool calls carry `_meta.brain_hot_memory`: up to 10 recent
-facts from the connection's own source. For a token, that is its write source,
-the first id of its source grant. For a member token whose first source is the
-member's private source, the block holds that member's own facts. A harness
-that answers a channel or other shared session should send
-`_meta.hot_memory: "off"` with each call, on the request beside `arguments`
-or inside the arguments, so those facts can't ride into a reply other people
-read. Without it, the block is unchanged. When it appears and which facts it
-holds: [MCP_META_CHANNELS.md](../protocol/MCP_META_CHANNELS.md#brain_hot_memory-when-it-appears-and-how-to-turn-it-off).
+Remote MCP calls omit `_meta.brain_hot_memory` by default, even when a tool
+call passes `include_meta: true`. Pass request-level `_meta.include_meta: true`
+or `_meta.hot_memory: "on"` to attach up to 10
+recent facts from the connection's write source. Shared-channel harnesses can
+pin `_meta.hot_memory: "off"` (which overrides `include_meta: true`). Details:
+[MCP_META_CHANNELS.md](../protocol/MCP_META_CHANNELS.md#brain_hot_memory).

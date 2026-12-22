@@ -31,6 +31,7 @@ import {
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { confidenceFactor, recallConfidence } from './decay.ts';
 import { readRecallSwitches } from './recall-config.ts';
+import { matchesNegativeFilter, type ParsedQueryOperators } from '../search/query-operators.ts';
 
 export const QUESTION_MAX_CHARS = 2000;
 /** Candidates per arm, separate from the output `limit`. */
@@ -175,6 +176,7 @@ function rankingUnavailable(p: Record<string, unknown>, error: unknown) {
     why: `Reading the fact candidates failed (${error instanceof Error ? error.message.slice(0, 160) : 'unknown error'}); an empty list here would read as "no saved facts".`,
     fix: { argv: recallArgv(args), mcp: { tool: 'recall', arguments: args }, consent: [], actor: 'provider', requires_exclusive: false, why: 'Retry the same recall after a few seconds.', verify },
   });
+  (e as Error & { cause?: unknown }).cause = error;
   e.protocolVersion = MEMORY_VERBS_VERSION;
   return e;
 }
@@ -195,6 +197,8 @@ export interface QuestionRecallInput {
   fromQuery?: boolean;
   /** #10288: `since` also admits facts with no event date saved in the window (recall's `include_undated`). */
   includeUndated?: boolean;
+  /** sb2-09 PR 2: single-AST exclusions applied on raw authored c.fact before scoring/limit. */
+  operators?: ParsedQueryOperators;
 }
 
 export interface QuestionRecall {
@@ -255,7 +259,8 @@ export async function rankFactsByQuestion(ctx: OperationContext, input: Question
     if (!embedding && pool.literal && !pool.terms.some(t => (pool.stems?.get(t) ?? [t]).length > 0)) return empty({ reason: 'no_query_terms' });
     const weighted = switches.weighting;
     const grouped = switches.grouping && !input.entity;
-    const scored = scoreFactCandidates(question, pool.candidates, pool.terms, pool.stems, pool.literal);
+    const poolCandidates = input.operators?.hasExclusions ? pool.candidates.filter(c => !matchesNegativeFilter(c.fact, input.operators!)) : pool.candidates;
+    const scored = scoreFactCandidates(question, poolCandidates, pool.terms, pool.stems, pool.literal);
     const ranked = scored.filter(s => admitted(s, rule) || (input.fromQuery === true && s.terms > 0 && s.matched === s.terms));
     const unembedded = uncomparable.reduce((n, r) => n + r.n, 0);
     const why = reason ?? (embedding && !pool.column ? 'facts_embedding_column_missing' : undefined);

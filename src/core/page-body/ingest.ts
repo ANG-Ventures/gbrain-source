@@ -113,11 +113,11 @@ export interface PreparedSegmentedBody {
  * collecting its own write (`principal`, else the local maintenance writer).
  * On any other brain they run directly.
  */
-export async function segmentWriteScope(engine: BrainEngine, sourceId: string, principal?: Principal):
+export async function segmentWriteScope(engine: BrainEngine, sourceIds: string | readonly string[], principal?: Principal):
   Promise<<T>(fn: (exec: BrainEngine) => Promise<T>) => Promise<T>> {
   if (!await readManagedMode(engine)) return fn => fn(engine);
   const attribution = principal ? principalAttribution(principal) : await maintenanceAttribution(engine);
-  return fn => engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => fn(tx), attribution));
+  return fn => engine.transaction(tx => withCoordinatedWrite(tx, typeof sourceIds === 'string' ? [sourceIds] : [...sourceIds], () => fn(tx), attribution));
 }
 
 /** A region of a string as a byte stream, sliced on code-point boundaries. */
@@ -322,7 +322,7 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
   const body: SegmentedBodyColumns = {
     content_hash: contentHash, body_bytes: byteStart, truth_bytes: truthBytes, body_lines: lineStart, segment_count: rows.length,
     segmenter_version: SEGMENTER_VERSION, truth_lead: leads.truth, timeline_lead: leads.timeline,
-    body_flags: { ...input.flags, has_protected: hasProtected },
+    body_flags: { ...input.flags, has_protected: hasProtected, outline_commonmark: true },
   };
   if (!input.live) {
     const createChunks = input.chunking.quarantined || byteStart <= SEGMENTED_CREATE_SEAL_MAX_BYTES ? { slug: input.slug, chunks: [] as SegmentChunkInput[] } : null;

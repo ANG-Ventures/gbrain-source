@@ -10,7 +10,7 @@
  */
 import type { BrainEngine } from './engine.ts';
 import { loadConfig, loadConfigWithEngine } from './config.ts';
-import { loadConfigSnapshot } from './config-snapshot.ts';
+import { isBulkConfigExcludedKey, loadConfigSnapshot } from './config-snapshot.ts';
 import { assessContentSanity, ContentSanityBlockError, DEFAULT_BYTES_BLOCK, type ContentSanityResult } from './content-sanity.ts';
 import { carryStoredQuarantineOverride, dropClassifierMarkers, hasCurrentQuarantineOverride, QUARANTINE_OVERRIDE_KEY, withQuarantineOverride } from './quarantine-override.ts';
 import { logContentSanityAssessment } from './audit/content-sanity-audit.ts';
@@ -72,14 +72,14 @@ export function loadImportSanityConfig(engine: BrainEngine): Promise<ImportSanit
 }
 
 async function readImportSanityConfig(engine: BrainEngine): Promise<ImportSanityConfig> {
-  const baseCfg = loadConfig();
+  let baseCfg: ReturnType<typeof loadConfig> = null;
+  try { baseCfg = loadConfig(); } catch { /* silent-read-ok: mounted brain lifts content-sanity from DB/env when host config.json is unreadable */ }
   let effectiveCfg = baseCfg;
   // One whole-table read answers the DB config lift and the write-gate keys (#6007 statement budget).
   const snapshot = await loadConfigSnapshot(engine);
   const reader = snapshot ? {
-    getConfig: async (key: string) => snapshot[key] ?? null,
+    getConfig: async (key: string, opts?: { timeoutMs?: number }) => isBulkConfigExcludedKey(key) ? engine.getConfig(key, opts) : snapshot[key] ?? null,
     getAllConfig: async () => snapshot,
-    listConfigKeys: async (prefix: string) => Object.keys(snapshot).filter(key => key.startsWith(prefix)),
   } : engine;
   const readKey = async (key: string) => { try { return await reader.getConfig(key); } catch { return null; } };
   const gateKeys = Promise.all([readKey('write_gate.external_mode'), readKey('write_gate.agent_mode')]);
@@ -123,6 +123,8 @@ export interface ContentDispositionContext {
   bodyBytes?: number;
   /** Wave B: the bytes_block a streamed page is judged against while `content_sanity.bytes_block` is unset (its page ceiling). */
   defaultBytesBlock?: number;
+  /** Full post-write tag set when the caller unions existing page tags or replaces tags outside the parsed Markdown. */
+  effectiveTags?: readonly string[];
 }
 
 export interface ContentDisposition {
@@ -268,7 +270,7 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
       `[gbrain] content-sanity warn: ${slug} (${sanityResult.bytes} bytes) — exceeds warn threshold; stored and searchable, no action needed\n`,
     );
   }
-  const gate = ctx.writeGate ? await applyTrustAllowRules(engine, assessPageForGate(parsed, ctx.writeGate, sanityCfg.writeGate ?? DEFAULT_WRITE_GATE_CONFIG),
+  const gate = ctx.writeGate ? await applyTrustAllowRules(engine, assessPageForGate({ ...parsed, tags: ctx.effectiveTags ?? parsed.tags }, ctx.writeGate, sanityCfg.writeGate ?? DEFAULT_WRITE_GATE_CONFIG),
     { sourceId: sourceId ?? 'default', sourceUri: ctx.writeGate.origin?.source_uri ?? null }) : null;
   if (gate) {
     if (gate.verdict === 'reject') throw writeGateRejectedError(gate);

@@ -30,8 +30,8 @@ import { TOKEN_ID_RE } from '../core/token-mint.ts';
 import { normalizeTokenScopes } from '../core/legacy-token-scope.ts';
 import { sqlQueryForEngine, type SqlQuery } from '../core/sql-query.ts';
 import type { OAuthTransaction } from '../core/oauth-grants.ts';
-import { readClientGrant, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../core/grants/service.ts';
-import { parseClientRescopeArgs, parseRescopeGrantArgs, splitRescopeTarget, type RescopeGrantArgs } from '../core/grants/cli.ts';
+import { readClientGrant, readGrantSourceState, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../core/grants/service.ts';
+import { formatInactiveGrantSources, parseClientRescopeArgs, parseRescopeGrantArgs, splitRescopeTarget, type RescopeGrantArgs } from '../core/grants/cli.ts';
 import { GRANT_PROFILES, GrantError, TOKEN_TTL_MAX_SECONDS, TOKEN_TTL_MIN_SECONDS, grantFromClient, privatePagesFromColumn, readSharedFromColumns, type ClientGrant, type PrincipalGrant, type PrivatePagesGrant } from '../core/grants/model.ts';
 import { PRIVATE_FACTS_HELP, privateFactsRescopeLines, privateFactsWarning, renderPrivateFacts } from './auth-private-facts.ts';
 import { listClientRows } from './auth-client-rows.ts';
@@ -621,7 +621,7 @@ export interface RegisterScopedClientOpts {
   /** Per-client tool-surface tier, written via provider.rescopeClient — the
    * ONLY surface-column writer (sets surface_set_by='operator', the lock
    * request_tools cannot override). Never a raw column UPDATE. */
-  surface?: 'verbs' | 'starter' | 'full';
+  surface?: 'verbs' | 'core' | 'starter' | 'full';
   /** INSTALL_SURFACE_SET_BY when `surface` is an install default (the client lists the memory verbs). */
   surfaceSetBy?: 'operator' | typeof INSTALL_SURFACE_SET_BY;
   /** Result of preflightOauthClientColumns — decides which optional-column
@@ -643,7 +643,7 @@ export interface RegisteredClient {
   redirectUris: string[];
   sourceId: string;
   federatedRead: string[];
-  surface?: 'verbs' | 'starter' | 'full';
+  surface?: 'verbs' | 'core' | 'starter' | 'full';
   tokenTtl?: number;
   created: { source: boolean };
   /** Previous surface row value when opts.surface was written (for the
@@ -710,7 +710,7 @@ export async function registerScopedClient(
     }
   }
 
-  let surfaceApplied: 'verbs' | 'starter' | 'full' | undefined;
+  let surfaceApplied: 'verbs' | 'core' | 'starter' | 'full' | undefined;
   let surfaceOld: string | null | undefined;
   let surfaceSkipped = false;
   if (opts.surface !== undefined) {
@@ -845,9 +845,9 @@ async function registerClient(name: string, args: string[]) {
  * surface AND surface_set_by); one of the three known surfaces → itself;
  * anything else → undefined (caller errors out). Exported for unit tests.
  */
-export function parseRescopeSurfaceValue(value: string): 'verbs' | 'starter' | 'full' | null | undefined {
+export function parseRescopeSurfaceValue(value: string): 'verbs' | 'core' | 'starter' | 'full' | null | undefined {
   if (value === 'clear') return null;
-  if (value === 'verbs' || value === 'starter' || value === 'full') return value;
+  if (value === 'verbs' || value === 'core' || value === 'starter' || value === 'full') return value;
   return undefined;
 }
 
@@ -909,10 +909,9 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
     const message = error instanceof Error ? error.message : String(error);
     const grantError = error instanceof GrantError ? error : undefined;
     const fix = grantError?.code === 'client_not_found' ? renderAction(CLIENT_NOT_FOUND_FIX, cliRenderContext()) : undefined;
-    if (json) {
-      console.log(JSON.stringify({ error: { code: grantError?.code ?? 'rescope_failed', reasons: grantError?.reasons ?? [], message, ...(fix ? { fix, docs: 'docs/guides/error-codes.md#client_not_found' } : {}) } }, null, 2));
-    }
+    if (json) console.log(JSON.stringify({ error: { code: grantError?.code ?? 'rescope_failed', reasons: grantError?.reasons ?? [], message, inactive_sources: grantError?.inactiveSources, ...(fix ? { fix, docs: 'docs/guides/error-codes.md#client_not_found' } : {}) } }, null, 2));
     console.error('Error:', message);
+    if (grantError?.inactiveSources) console.error(formatInactiveGrantSources(grantError.inactiveSources));
     if (fix) console.error('Fix: Run gbrain auth clients --json on this brain, then retry with an existing client id. No grants or tokens changed.');
     process.exit(1);
   }
@@ -933,13 +932,15 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
   const existing = await readClientGrant(engine, clientId);
   if (parsed.printOnly) {
     const bound = bind ? await bind() : undefined;
+    const inactive = await readGrantSourceState(engine, existing, true).then(s => s.inactiveSources, () => { console.error('Warning: could not check whether the granted sources are active.'); return undefined; });
     if (parsed.json) {
-      console.log(JSON.stringify({ before: existing, after: existing, revision: existing.revision, dryRun: true, changed: false, written: false, principal_grant: grantFromClient(existing), ...(bound ? { binding: bound } : {}) }, null, 2));
+      console.log(JSON.stringify({ before: existing, after: existing, revision: existing.revision, dryRun: true, changed: false, written: false, principal_grant: grantFromClient(existing), inactive_sources: inactive, ...(bound ? { binding: bound } : {}) }, null, 2));
       return;
     }
     console.log(`OAuth client grants: ${existing.clientName} (${clientId})`);
     console.log(`  Revision: ${existing.revision}`);
     printClientGrantAxes(existing);
+    if (inactive) console.log(`  ${formatInactiveGrantSources(inactive)}`);
     if (bound) { console.log(bindingLine(bound, parsed.dryRun)); return; }
     console.log(`No change made. To change a grant, pass a grant flag, for example: gbrain auth rescope --client ${clientId} --sources default --dry-run`);
     return;
@@ -954,7 +955,7 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
   }) : {};
   const result = await rescopeClientGrant(engine, clientId, { ...profile, ...parsed.patch }, {
     actor: 'operator:cli', expectedRevision: parsed.expectedRevision ?? existing.revision,
-    repair: parsed.repair, dryRun: parsed.dryRun,
+    repair: parsed.repair, dryRun: parsed.dryRun, includeInactiveSourceDiagnostics: true,
   });
   const bound = bind ? await bind() : undefined;
   const reads = await clientReadsChange(engine, clientId, result.before, result.after);
@@ -1415,7 +1416,7 @@ ${PRIVATE_FACTS_HELP}
      --source <id>                                        New write source
      --federated-read <id1,id2,...>                       New read-scope source list
      --bound-slug-prefixes <p1,p2|none>                   Replace the slug-prefix write fence ('none' clears it)
-     --surface <verbs|starter|full|clear>                 Pin the client's MCP tool surface (operator lock —
+     --surface <verbs|core|starter|full|clear>            Pin the client's MCP tool surface (operator lock —
                                                           request_tools cannot override; 'clear' removes the pin
                                                           so server/config resolution applies again). Always
                                                           bounded by the server's --surface ceiling.

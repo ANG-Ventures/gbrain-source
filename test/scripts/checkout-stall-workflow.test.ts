@@ -5,7 +5,10 @@ import { load } from 'js-yaml';
 import { FORK_GITHUB_HOSTED, LINUX_RUNNER_RE } from '../helpers/fork-runners.ts';
 
 // Fork (t_85e7b5f0): these run on ubuntu-latest upstream too (no Ubicloud), so the stall guard never applied to them.
-const UPSTREAM_GITHUB_HOSTED = FORK_GITHUB_HOSTED ? ['eval-gates-pin.yml', 'promote-stable.yml', 'release.yml', 'stable-daily.yml'] : [];
+const UPSTREAM_GITHUB_HOSTED = FORK_GITHUB_HOSTED ? ['doc-deletion-guard.yml', 'eval-gates-pin.yml', 'harness-check.yml', 'production-soak-schedule.yml',
+  'promote-stable.yml', 'readme-quickstart.yml', 'release.yml', 'rust-master-preserved-base.yml', 'stable-daily.yml'] : [];
+// The same for single jobs of workflows whose other jobs do run on Ubicloud upstream.
+const UPSTREAM_GITHUB_HOSTED_JOBS = FORK_GITHUB_HOSTED ? ['engine-pregate-nightly.yml:issue', 'rust-engine.yml:reuse-join', 'rust-engine.yml:scope'] : [];
 
 // On the Ubicloud runners a checkout's git fetch sometimes runs for 15 to 20 minutes, against about 15 s for a healthy
 // one, and no git setting bounds it. So every checkout in a workflow that runs on those runners is a pair: a first
@@ -27,7 +30,7 @@ describe('a stalled checkout is bounded and tried again', () => {
   });
 
   test.each(workflows.map(w => [w.file, w] as const))('%s pairs every checkout with a bounded retry', (_file, w) => {
-    for (const [job, spec] of Object.entries(w.parsed.jobs).filter(([, spec]) => onUbicloud(spec))) {
+    for (const [job, spec] of Object.entries(w.parsed.jobs).filter(([job, spec]) => onUbicloud(spec) && !UPSTREAM_GITHUB_HOSTED_JOBS.includes(`${w.file}:${job}`))) {
       const steps = spec.steps ?? [];
       for (let i = 0; i < steps.length; i++) {
         const first = steps[i];

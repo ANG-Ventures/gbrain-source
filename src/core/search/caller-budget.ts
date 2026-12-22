@@ -15,6 +15,8 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { LITERAL_QUERY_OPERATORS, isLiteralQueryOperators, literalQueryOperators, type ParsedQueryOperators } from './query-operators.ts';
+import { parseAndValidateQueryOperators } from './operator-errors.ts';
 
 export const CALLER_BUDGET_CONFIG_KEY = 'search.caller_budget_ms';
 
@@ -70,14 +72,23 @@ export async function resolveCallerBudgetMs(
   }
 }
 
-/** The absolute deadline (`deadlineAt`, Date.now() ms) for a caller's search, counted from now; `{}` = no budget. */
+/**
+ * The absolute deadline (`deadlineAt`, Date.now() ms) for a caller's search, counted from now; `{}` = no budget.
+ * A budgeted caller also reads its query as text: it sends whole user turns, so `-flag` or `path:` in a pasted log is
+ * not an exclusion or a folder filter (upstream refuses the latter with invalid_params).
+ */
 export async function callerDeadline(
   engine: BrainEngine,
   callerName: string | null | undefined,
   startedAt: number = Date.now(),
 ): Promise<{ deadlineAt?: number }> {
   const budgetMs = await resolveCallerBudgetMs(engine, callerName);
-  return budgetMs ? { deadlineAt: startedAt + budgetMs } : {};
+  return budgetMs ? { deadlineAt: startedAt + budgetMs, ...LITERAL_QUERY_OPERATORS } : {};
+}
+
+/** The op's query operators: none for a budgeted caller (see callerDeadline), upstream's validated parse otherwise. */
+export function callerQueryOperators(deadline: { deadlineAt?: number }, ...args: Parameters<typeof parseAndValidateQueryOperators>): ParsedQueryOperators {
+  return isLiteralQueryOperators(deadline) ? literalQueryOperators(args[0]) : parseAndValidateQueryOperators(...args);
 }
 
 /**

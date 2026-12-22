@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use gbrain_store::Store;
 use gbrain_store::error::{INVALID_STATE, StoreError};
 use gbrain_store::snapshot::{SnapshotManifest, SnapshotOp};
 use gbrain_store::verify::verify_store_dir;
@@ -187,6 +188,70 @@ impl Pool {
                     format!("a result could not be encoded: {e}"),
                 )
             })
+        })
+    }
+
+    /// `storedSeedIdAt(dir)`: resolves the id of the seed that owns the brain directory `dir`, or
+    /// `null` when no seed has written to it, through a read-only read that writes nothing (no
+    /// format move, no upgrade, no repair, no bookkeeping), so a store at an older native format is read as it is. The shadow admission asks this before it opens a
+    /// store writable, so a store it refuses stays byte for byte as it was.
+    ///
+    /// Rejects as a read-only open does: `store_io` for a record file that is missing or was not
+    /// closed cleanly, `store_locked` while a writable handle has it open, `format_unknown`.
+    #[napi]
+    pub fn stored_seed_id_at<'env>(
+        &self,
+        env: &'env Env,
+        dir: String,
+    ) -> napi::Result<Object<'env>> {
+        spawn(env, &self.pool, move || {
+            let seed_id = Store::stored_seed_id_at(&PathBuf::from(dir)).map_err(task_error)?;
+            Ok(seed_id.map_or(Value::Null, Value::String))
+        })
+    }
+
+    /// `holdToRetire(dir)`: takes the retire-only exclusive open of the brain directory `dir`
+    /// (`Store::hold_to_retire`): no upgrade, no seed or fingerprint-context check, no read or write.
+    /// Resolves `{ holdId, seedId }`; the lock stays until `releaseRetireHold(holdId)`. Rejects
+    /// `store_locked` while another handle holds the store, `store_missing`, `format_unknown`,
+    /// `store_io` and `store_corrupt`.
+    #[napi]
+    pub fn hold_to_retire<'env>(&self, env: &'env Env, dir: String) -> napi::Result<Object<'env>> {
+        let holds = Arc::clone(&self.retire_holds);
+        spawn(env, &self.pool, move || {
+            let hold = Store::hold_to_retire(&PathBuf::from(dir)).map_err(task_error)?;
+            let seed_id = hold
+                .seed_id()
+                .map_or(Value::Null, |id| Value::String(id.to_string()));
+            let mut holds = holds.lock().unwrap_or_else(|e| e.into_inner());
+            if holds.2 {
+                return Err(TaskError::shutdown());
+            }
+            holds.0 += 1;
+            let id = holds.0;
+            holds.1.insert(id, hold);
+            Ok(serde_json::json!({ "holdId": id.to_string(), "seedId": seed_id }))
+        })
+    }
+
+    /// `releaseRetireHold(holdId)`: drops a hold `holdToRetire` took. An unknown id resolves too.
+    #[napi]
+    pub fn release_retire_hold<'env>(
+        &self,
+        env: &'env Env,
+        hold_id: String,
+    ) -> napi::Result<Object<'env>> {
+        let holds = Arc::clone(&self.retire_holds);
+        spawn(env, &self.pool, move || {
+            let hold = hold_id.parse::<u64>().ok().and_then(|id| {
+                holds
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .1
+                    .remove(&id)
+            });
+            drop(hold);
+            Ok(())
         })
     }
 }

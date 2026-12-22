@@ -10,6 +10,10 @@
 # container only after postgres is healthy; a down DB fails the dump and the result line says so).
 # Env: GBRAIN_RESTIC_REPO, GBRAIN_RESTIC_HOST, RESTIC_PASSWORD_FILE, PGHOST/PGPORT/PGUSER/PGDATABASE/PGPASSFILE,
 #      GBRAIN_BACKUP_STAMP_DIR (host bind; last-success-gbrain-pg-backup, read by the fleet backup freshness check).
+# Exit 76 = deferred (t_710a0b8f; the host script's t_eb5b1a21 rule): the repo is unreadable, the NAS's :22 gives no
+# answer, and the last good dump is younger than GBRAIN_PG_DEFER_MAX_H (44 h). On the host, hermes-home's
+# missed_slot.py reads the result=deferred receipt and runs this job once more when the NAS is out of its window. A
+# second missed night, no stamp, or a NAS that answers while the repo does not is still FAILED, exit 1.
 set -euo pipefail
 ST="${GBRAIN_STATE_DIR:-/state}"
 RUN_LOG="$ST/pg-backup.log"
@@ -24,6 +28,15 @@ if ! restic cat config >/dev/null 2>&1; then
   if [ "${GBRAIN_RESTIC_INIT_OK:-0}" = 1 ]; then
     restic init >/dev/null 2>&1 || { echo "gbrain-pg-backup FAILED: restic init failed at $RESTIC_REPOSITORY"; exit 1; }
   else
+    NAS=""
+    case "$RESTIC_REPOSITORY" in sftp:*) NAS="${RESTIC_REPOSITORY#sftp:}"; NAS="${NAS%%:*}"; NAS="${NAS#*@}" ;; esac
+    LAST=$(cut -d' ' -f1 "${GBRAIN_BACKUP_STAMP_DIR:-}/last-success-gbrain-pg-backup" 2>/dev/null) || LAST=""
+    case "$LAST" in ''|*[!0-9]*) LAST=0 ;; esac
+    AGE_H=$(( ($(date +%s) - LAST) / 3600 ))
+    if [ -n "$NAS" ] && [ "$AGE_H" -lt "${GBRAIN_PG_DEFER_MAX_H:-44}" ] \
+        && ! timeout 10 bash -c ': < "/dev/tcp/$1/$2"' _ "$NAS" "${GBRAIN_NAS_PORT:-22}" 2>/dev/null; then
+      echo "gbrain-pg-backup deferred: NAS $NAS does not answer (last dump $AGE_H h old)"; exit 76
+    fi
     # Production never inits: an unreachable NAS must page, not silently start a second, empty repo.
     echo "gbrain-pg-backup FAILED: restic repo unreadable at $RESTIC_REPOSITORY"; exit 1
   fi

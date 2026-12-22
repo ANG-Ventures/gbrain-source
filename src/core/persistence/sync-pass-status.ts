@@ -53,6 +53,8 @@ export interface PassConvergence {
    * a pass written before them).
    */
   levels: { heads: number; whole: number; patched: number } | null;
+  /** GST-3534: the newest stamp named `commit`, older than the HEAD it saw (`head_seen`), so the next sync owes the newer commits; else null. */
+  stamped_behind: { commit: string; head_seen: string } | null;
 }
 
 /** The live block of one source's pass row (design §9's field table). `holds` are the incarnation's holds the status read. */
@@ -73,7 +75,8 @@ export async function passConvergence(engine: Pick<BrainEngine, 'executeRaw'>, i
     episode: episode ? { full_id: episode.full_id ?? null, opened_at: episode.opened_at, inherited: episode.inherited, selection_fp: digest(episode.selection),
       reserved_usd: o.cost?.reserved_usd ?? null, approved_usd: o.cost?.approved_usd ?? null } : null,
     admission: input.admission, not_converged_streak: o.not_converged_streak ?? 0,
-    duration_ms: t.duration_ms, timings_ms: t.timings_ms, last_full_at: o.converged?.last_full_at ?? null, levels: t.levels ?? null };
+    duration_ms: t.duration_ms, timings_ms: t.timings_ms, last_full_at: o.converged?.last_full_at ?? null, levels: t.levels ?? null,
+    stamped_behind: o.stamped_behind ?? null };
 }
 
 /** GST-2869: the rewrite was the attempt that exhausted a transient hold's retries, so the hold now waits on a person. */
@@ -156,8 +159,30 @@ export function passStatusState(row: PassRow, withheld: DeletesWithheld | null, 
   if (passHealth(row, { now, stalledMs: Number.POSITIVE_INFINITY }).reason === 'settle_mismatch') return ['resumable', 'settle_mismatch'];
   if (writebackFailed) return ['blocked', 'writeback_failed'];
   if (withheld) return ['blocked', 'deletes_withheld'];
+  if (row.value.obligations.stamped_behind) return ['resumable', 'pass_unfinished'];
   if (t.outcome === 'synced' && t.stop_reason === 'selection_scoped') return ['synced', 'selection_scoped'];
   return null;
+}
+
+/** #7130: deleting pages is the user's decision, never an agent's: next is ask_user whatever the actor. */
+export function deletesWithheldNext(sourceId: string): Action {
+  return { ask_user: true, argv: ['gbrain', 'sync', '--source', sourceId, '--dry-run', '--json'], consent: [], actor: 'user', requires_exclusive: false,
+    verify: { argv: ['gbrain', 'sync', 'status', '--source', sourceId, '--json'] },
+    user_message: `Sync of ${sourceId} withheld a bulk delete (over half of its file-backed pages, or over sync.max_deletes / sync.max_delete_ratio); nothing was deleted. Review the withheld set in the dry run. If the checkout is the wrong one or incomplete, restore it and sync again; if the deletion is intended, run GBRAIN_ALLOW_MASS_RECONCILE=1 gbrain sync --source ${sourceId} on the brain host.`,
+    why: 'The dry run lists the withheld set and its hash (read-only); everything else of the source is synced.' };
+}
+
+/** `SyncResult.deletes_withheld`: the withheld record as `sync status --json` reads it, and status's next step. */
+export interface SyncDeletesWithheld extends Pick<DeletesWithheld,
+  'source_id' | 'count' | 'reconcilable' | 'ratio' | 'set_hash' | 'samples' | 'trip' | 'caps'> {
+  /** This run withheld a set no earlier run had (first trip, or the set changed); false: the same set is still withheld. */
+  newly_withheld: boolean;
+  fix: Action;
+}
+export function syncDeletesWithheld(record: DeletesWithheld, priorSetHash: string | null): SyncDeletesWithheld {
+  const { source_id, count, reconcilable, ratio, set_hash, samples, trip, caps } = record;
+  return { source_id, count, reconcilable, ratio, set_hash, samples, ...(trip ? { trip } : {}), ...(caps ? { caps } : {}),
+    newly_withheld: priorSetHash !== set_hash, fix: deletesWithheldNext(source_id) };
 }
 
 /** The next step for a pass reason (`resume`: the plain sync's arguments). */
@@ -174,10 +199,7 @@ export function passStatusNext(sourceId: string, reason: PassStatusReason, row: 
           why: `The last ${row.value.obligations.not_converged_streak} passes of ${sourceId} ended not converged; another sync will not change that. Report what doctor shows with the gbrain version (read-only).` }
         : { ...sync, why: 'The last pass ran out of rounds before every path settled; the same sync continues from the current level.' };
     case 'deletes_withheld':
-      // #7130: deleting pages is the user's decision, never an agent's: next is ask_user whatever the actor.
-      return { ask_user: true, argv: ['gbrain', 'sync', '--source', sourceId, '--dry-run', '--json'], consent: [], actor: 'user', requires_exclusive: false, verify,
-        user_message: `Sync of ${sourceId} withheld a bulk delete (over half of its file-backed pages, or over sync.max_deletes / sync.max_delete_ratio); nothing was deleted. Review the withheld set in the dry run. If the checkout is the wrong one or incomplete, restore it and sync again; if the deletion is intended, run GBRAIN_ALLOW_MASS_RECONCILE=1 gbrain sync --source ${sourceId} on the brain host.`,
-        why: 'The dry run lists the withheld set and its hash (read-only); everything else of the source is synced.' };
+      return deletesWithheldNext(sourceId);
     case 'admission_paused':
       return { argv: ['gbrain', 'config', 'set', 'sync.admission', 'normal'], consent: [], actor: 'user', requires_exclusive: false, verify,
         user_message: `sync.admission pauses what sync admits for ${sourceId}; restore it with gbrain config set sync.admission normal when the pause is over.`,
@@ -197,6 +219,7 @@ export function passStatusNext(sourceId: string, reason: PassStatusReason, row: 
       return { ...sync, why: 'The last pass converged at a narrower selection and did not advance last_commit; the plain sync runs the configured selection.' };
     default:
       return { ...sync, why: reason === 'settle_mismatch' ? 'A path keeps settling without reading settled; the next sync re-admits it once and holds it after three passes in a row.'
+        : row.value.obligations.stamped_behind ? `The newest pass stamped ${row.value.obligations.stamped_behind.commit} while other writers kept committing past it; the plain sync imports the newer commits.`
         : 'The newest pass did not finish; the plain sync continues it from the current level.' };
   }
 }

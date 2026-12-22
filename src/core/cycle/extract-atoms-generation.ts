@@ -8,7 +8,10 @@ import { relative, resolve, sep } from 'node:path';
 import type { BrainEngine, LinkBatchInput } from '../engine.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { ATOM_KIND, atomGenerationAdapter, atomOwnerKey, atomPagePin, readAtomInput, TRANSCRIPT_KEY_PREFIX, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
-import { ATOM_RETIRED_BY_REEXTRACT, publishManagedAtomGeneration, type AtomOrigin, type ManagedAtomSession } from '../persistence/atom-maintenance.ts';
+import { publishManagedAtomGeneration, type AtomOrigin, type ManagedAtomSession } from '../persistence/atom-maintenance.ts';
+import { isExtractorOwnedAtom, isUserDeletedTombstone, readTranscriptGenerationOwnership } from '../persistence/atom-preservation.ts';
+import type { Visibility } from '../search/private-visibility.ts';
+import { OperationError } from '../ops/contract.ts';
 import { ATOM_RETIRED_BY_EXTRACT, type DerivedRetiredBy } from '../persistence/derived-retirement-hold.ts';
 import { markdownItem } from '../generations/adapters/page.ts';
 import type { GenerationKey } from '../generations/contract.ts';
@@ -26,10 +29,11 @@ import { relativeEscapesRoot } from '../path-confine.ts';
  * additively, stays provisional (`pending:<hash>`) and retires nothing. A held result changes nothing and is logged.
  */
 export async function publishUnmanagedAtoms(engine: BrainEngine, sourceId: string, item: ExtractAtomsItem, atoms: ReadonlyArray<{ slug: string; content: string }>,
-  links: LinkBatchInput[], opts: { partial: boolean; runId: string; originLabel: string }) {
+  links: LinkBatchInput[], opts: { partial: boolean; runId: string; originLabel: string; embed?: boolean; requestedVisibility?: Visibility }) {
   const { key, context, locator } = atomGenerationOrigin(sourceId, item);
   context.links = links;
-  context.embed = isAvailable('embedding');
+  context.embed = opts.embed !== false && isAvailable('embedding'); // #9820: a batch pickup spends nothing new; the embedding backfill embeds its atoms
+  if (opts.requestedVisibility) context.requestedVisibility = opts.requestedVisibility;
   const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: atoms.map(atom => markdownItem(atom.slug, atom.content)),
     input: { pin: atomInputPin(item), size: Buffer.byteLength(item.content) }, partial: opts.partial, context, runId: opts.runId, locator });
   for (const complete of context.postCommit ?? []) {
@@ -49,7 +53,7 @@ export async function publishUnmanagedAtoms(engine: BrainEngine, sourceId: strin
  * generation's managed atoms retire through the managed writer, as an approved retirement bound to their identities.
  */
 export async function retireRenamedOriginAtoms(engine: BrainEngine, sourceId: string, item: { slug: string; identity?: { pageId: number } },
-  opts: { runId: string; originLabel: string; signal?: AbortSignal; managed?: { session: ManagedAtomSession; origin: AtomOrigin } }): Promise<string[]> {
+  opts: { runId: string; originLabel: string; signal?: AbortSignal; managed?: { session: ManagedAtomSession; origin: AtomOrigin; replacement?: { activationId?: string; generationKey?: GenerationKey; origin: AtomOrigin } } }): Promise<string[]> {
   const retired: string[] = [];
   if (!item.identity) return retired;
   for (const from of await renamedOriginSlugs(engine, sourceId, item.slug, item.identity.pageId, opts.managed !== undefined)) {
@@ -58,8 +62,8 @@ export async function retireRenamedOriginAtoms(engine: BrainEngine, sourceId: st
     if (opts.managed) {
       const slugs = (await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id=$1 AND type='atom' AND deleted_at IS NULL
         AND frontmatter->>'source_slug'=$2 AND frontmatter->>'managed_extraction'='true' ORDER BY slug`, [sourceId, from.slug])).map(row => row.slug);
-      retired.push(...await retireApprovedAtoms(engine, key, slugs, { retiredBy: ATOM_RETIRED_BY_REEXTRACT, runId: opts.runId, expectedGeneration: from.generation,
-        managed: { session: opts.managed.session, origin: { ...opts.managed.origin, locator: from.slug } } }));
+      retired.push(...await retireApprovedAtoms(engine, key, slugs, { retiredBy: ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, expectedGeneration: from.generation,
+        managed: { session: opts.managed.session, origin: { ...opts.managed.origin, locator: from.slug }, replacement: opts.managed.replacement } }));
       continue;
     }
     const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: [], proof: originGone(), runId: opts.runId,
@@ -76,12 +80,50 @@ export async function retireRenamedOriginAtoms(engine: BrainEngine, sourceId: st
  * the visibility it had then), and the page's own atoms whose verified quote a world withdrawal since its last scan took
  * out of the input (withdrawnQuoteAtoms). Returns the retired slugs.
  */
+/**
+ * #10922: private renamed pages retire old world atoms BEFORE publishing the new generation so a publish failure or
+ * hold never leaves private content visible under the old world slug (GST-4061). Non-private renamed pages publish
+ * first and bind old-slug retirement to the new slug's activation/live generation so a held, failed, or deleted
+ * replacement never leaves zero live atoms while accepted-pending batches still queue cleanup in order.
+ */
+export async function publishManagedAtomsWithRename(engine: BrainEngine, sourceId: string, item: ExtractAtomsItem,
+  managedAtoms: ReadonlyArray<{ slug: string; content: string; links: LinkBatchInput[]; requestedVisibility?: string }>,
+  opts: { session: ManagedAtomSession; origin: AtomOrigin; visibility: string; truncated: boolean; runId: string; originLabel: string; signal?: AbortSignal }) {
+  const genOrigin = atomGenerationOrigin(sourceId, item);
+  const retireOld = (replacement?: { activationId?: string; generationKey?: GenerationKey; origin: AtomOrigin }) =>
+    item.kind === 'page' && !opts.truncated
+      ? retireRenamedOriginAtoms(engine, sourceId, item, { runId: opts.runId, originLabel: opts.originLabel, signal: opts.signal,
+          managed: { session: opts.session, origin: opts.origin, replacement } })
+      : Promise.resolve([]);
+  if (opts.visibility === 'private') await retireOld();
+  const generation = await publishManagedAtomGeneration(engine, opts.session, opts.origin, [...managedAtoms], { ...genOrigin, content: item.content, runId: opts.runId });
+  if (generation.state === 'held') {
+    console.error(heldLine(opts.originLabel, genOrigin.key, generation.reason));
+    return null;
+  }
+  if (opts.visibility !== 'private') {
+    const replacement = generation.state === 'admitted' && generation.activationId
+      ? { activationId: generation.activationId, origin: opts.origin }
+      : { generationKey: genOrigin.key, origin: opts.origin };
+    try {
+      await retireOld(replacement);
+    } catch (error) {
+      if (error instanceof OperationError && error.code === 'revision_conflict') {
+        console.error(`[extract_atoms] ${opts.originLabel}: kept renamed-origin atoms live because replacement was not ready (${error.message})`);
+      } else {
+        throw error;
+      }
+    }
+  }
+  return generation.receipts;
+}
+
 export async function retireOnEmptyRescan(engine: BrainEngine, sourceId: string, item: Extract<ExtractAtomsItem, { kind: 'page' }>, promptContent: string,
-  visibility: string, opts: { runId: string; originLabel: string; signal?: AbortSignal; managed?: { session: ManagedAtomSession; origin: AtomOrigin } }): Promise<string[]> {
+  visibility: string, opts: { runId: string; originLabel: string; signal?: AbortSignal; omitRows?: ReadonlySet<number>; managed?: { session: ManagedAtomSession; origin: AtomOrigin } }): Promise<string[]> {
   const retired = visibility === 'private' ? await retireRenamedOriginAtoms(engine, sourceId, item, opts) : [];
-  const quoted = await withdrawnQuoteAtoms(engine, sourceId, item, promptContent, opts.managed !== undefined);
+  const quoted = await withdrawnQuoteAtoms(engine, sourceId, item, promptContent, opts.managed !== undefined, opts.omitRows);
   retired.push(...await retireApprovedAtoms(engine, atomGenerationOrigin(sourceId, item).key, quoted,
-    { retiredBy: opts.managed ? ATOM_RETIRED_BY_REEXTRACT : ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, managed: opts.managed }));
+    { retiredBy: ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, managed: opts.managed }));
   return retired;
 }
 
@@ -92,7 +134,7 @@ export async function retireOnEmptyRescan(engine: BrainEngine, sourceId: string,
  * (generation_fenced). Returns the retired slugs.
  */
 export async function retireApprovedAtoms(engine: BrainEngine, key: GenerationKey, slugs: readonly string[],
-  opts: { retiredBy: DerivedRetiredBy; runId: string; expectedGeneration?: number; managed?: { session: ManagedAtomSession; origin: AtomOrigin } }): Promise<string[]> {
+  opts: { retiredBy: DerivedRetiredBy; runId: string; expectedGeneration?: number; managed?: { session: ManagedAtomSession; origin: AtomOrigin; replacement?: { activationId?: string; generationKey?: GenerationKey; origin: AtomOrigin } } }): Promise<string[]> {
   if (!slugs.length) return [];
   const rows = await atomGenerationAdapter.readItems(engine, key, slugs);
   const live = slugs.filter(slug => rows.get(slug)?.live);
@@ -100,7 +142,7 @@ export async function retireApprovedAtoms(engine: BrainEngine, key: GenerationKe
   const approved = { retire: live, retiredBy: opts.retiredBy, expect: Object.fromEntries(live.map(slug => [slug, rows.get(slug)!.identityHash])) };
   if (opts.managed) {
     const outcome = await publishManagedAtomGeneration(engine, opts.managed.session, opts.managed.origin, [],
-      { key, content: null, approved, runId: opts.runId, expectedGeneration: opts.expectedGeneration });
+      { key, content: null, approved, runId: opts.runId, expectedGeneration: opts.expectedGeneration, replacement: opts.managed.replacement });
     return outcome.state === 'admitted' && outcome.receipts.every(receipt => receipt.state === 'committed') ? live : [];
   }
   const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: [], input: await readAtomInput(engine, key), approved,
@@ -173,13 +215,31 @@ export async function resolveTranscriptKeys(engine: BrainEngine, sourceId: strin
 export async function resolveTranscriptAtomSlug(engine: BrainEngine, sourceId: string, title: string, item: { filePath: string; transcriptKey?: string },
   undatedDate: string, atomSlug: (title: string, srcRef: string, sourcePageSlug: string | undefined, undatedDate: string) => string): Promise<string> {
   const legacy = atomSlug(title, item.filePath, undefined, undatedDate);
-  const [held] = await engine.executeRaw<{ source_path: string | null }>(
-    `SELECT frontmatter->>'source_path' AS source_path FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL`, [sourceId, legacy]);
-  if (!held || held.source_path === item.filePath || !held.source_path) return legacy;
-  const [mine] = await engine.executeRaw<{ locator: string | null }>(
-    `SELECT locator FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='live'`,
-    [sourceId, ATOM_KIND, atomOwnerKey({ kind: 'transcript', transcriptKey: item.transcriptKey ?? item.filePath })]);
-  return mine?.locator === held.source_path ? legacy : atomSlug(title, item.filePath, item.transcriptKey ?? item.filePath, undatedDate);
+  const disambiguated = atomSlug(title, item.filePath, item.transcriptKey ?? item.filePath, undatedDate);
+  const [held] = await engine.executeRaw<{ type: string; deleted_at: Date | string | null; frontmatter: Record<string, unknown> | null }>(
+    `SELECT type, deleted_at, frontmatter FROM pages WHERE source_id=$1 AND slug=$2`, [sourceId, legacy]);
+  if (!held) return legacy;
+  const fm = typeof held.frontmatter === 'string' ? JSON.parse(held.frontmatter) as Record<string, unknown> : (held.frontmatter ?? {});
+  const sourcePath = typeof fm.source_path === 'string' ? fm.source_path : null;
+  const sameTranscript = async (): Promise<boolean> => {
+    if (sourcePath === null) return false;
+    const owned = await readTranscriptGenerationOwnership(
+      engine,
+      { sourceId, kind: ATOM_KIND, ownerKey: atomOwnerKey({ kind: 'transcript', transcriptKey: item.transcriptKey ?? item.filePath }) },
+      undefined,
+      [legacy],
+    );
+    if (owned.foreignLiveItemKeys.has(legacy)) return false;
+    return sourcePath === item.filePath || owned.locators.includes(sourcePath) || owned.itemKeys.has(legacy);
+  };
+  if (isUserDeletedTombstone({ deleted_at: held.deleted_at, frontmatter: fm })) {
+    if (held.type === 'atom' && fm.source_slug == null && isExtractorOwnedAtom(legacy, fm) && (await sameTranscript() || !sourcePath)) {
+      return legacy;
+    }
+    return disambiguated;
+  }
+  if (held.type !== 'atom' || fm.source_slug != null || !isExtractorOwnedAtom(legacy, fm)) return disambiguated;
+  return (!sourcePath && !held.deleted_at) || await sameTranscript() ? legacy : disambiguated;
 }
 
 /**

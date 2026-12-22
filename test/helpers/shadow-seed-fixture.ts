@@ -8,16 +8,24 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
 import { openRustStore } from '../../src/core/rust-engine/store.ts';
 import { openRustEngine } from '../../src/core/rust-engine.ts';
+
+/**
+ * Stamps the engine a shadow comparison reads through, comparison-only (private-provenance.ts): the shadow child's
+ * answers are comparison records, never answers a user sees, so the seeded-copy gate exempts them. Only the shadow
+ * runner stamps (the comparison engines the shadow fixtures open, after connect); no caller record, owner-IPC route
+ * or remote route can name or forward the stamp (the symbol is module-private and a handle is rebuilt from the wire).
+ */
+export { markComparisonOnlyEngine } from '../../src/core/rust-engine/store-members/private-provenance.ts';
 import { digestTable } from '../../src/core/persistence/graduation-digest.ts';
 import { runSeed, type SeedRecord } from '../../src/shadow/seed.ts';
 
 export const SEED_FIXTURE_SLUGS = ['people/alice-example', 'companies/acme-example'] as const;
 
-/** Two pages with a link, a tag, a timeline entry and a fact. */
-export async function fillSeedFixture(engine: BrainEngine): Promise<void> {
+/** Two pages with a link (`works_at` unless `linkType` names another), a tag, a timeline entry and a fact. */
+export async function fillSeedFixture(engine: BrainEngine, linkType = 'works_at'): Promise<void> {
   await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Alice runs the widget team.', timeline: '' });
   await engine.putPage('companies/acme-example', { type: 'company', title: 'Acme Example', compiled_truth: 'Acme makes widgets for everyone.', timeline: '' });
-  await engine.addLink('people/alice-example', 'companies/acme-example', 'works at', 'works_at');
+  await engine.addLink('people/alice-example', 'companies/acme-example', 'works at', linkType);
   await engine.addTag('people/alice-example', 'team');
   await engine.addTimelineEntry('people/alice-example', { date: '2026-03-01', source: 'meeting', summary: 'Alice joined Acme' });
   await engine.insertFact({ fact: 'Alice prefers async standups', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });

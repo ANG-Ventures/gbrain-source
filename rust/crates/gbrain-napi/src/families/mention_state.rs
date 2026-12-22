@@ -216,6 +216,19 @@ impl Brain {
         })
     }
 
+    /// `scrubPurgedGazetteerEntries(sourceId, slugs)`: removes gazetteer entries whose target slug was purged.
+    #[napi]
+    pub fn scrub_purged_gazetteer_entries<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        slugs: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.scrub_purged_gazetteer_entries(&source_id, &slugs)
+        })
+    }
+
     /// `resetMentionRevisions`.
     #[napi]
     pub fn reset_mention_revisions<'env>(
@@ -223,9 +236,10 @@ impl Brain {
         env: &'env Env,
         source_ids: Option<Vec<String>>,
         page_ids: Option<Vec<i64>>,
+        after_page_id: Option<i64>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.reset_mention_revisions(source_ids.as_deref(), page_ids.as_deref())
+            s.reset_mention_revisions(source_ids.as_deref(), page_ids.as_deref(), after_page_id)
         })
     }
 

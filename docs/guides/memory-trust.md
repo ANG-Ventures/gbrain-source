@@ -53,9 +53,18 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   a write-gate receipt and carries the flag "unconfirmed, agent-written" or
   its external label wherever it is read. External content is flagged too
   (`write_gate.external_mode` is `flag`; `write_gate.agent_mode` is `flag`).
-  `gbrain trust review` lists flagged items; confirming one clears its flag.
+  `gbrain trust review` lists flagged items; confirming one promotes it to
+  `user_confirmed` and clears its flag, while `gbrain trust acknowledge <ref>`
+  (interactive TTY only) dismisses a flagged page or unconfirmed standing
+  preference at its current revision without promoting `trust_tier` or changing
+  activation eligibility (any material content edit re-surfaces it). Imported
+  transcript warnings are grouped by source and provider by default so
+  actionable items stay at the top; pass `--expand-transcripts`, `--limit`,
+  `--offset`, `--all`, or `--include-acknowledged` to inspect every row.
 - **Flagged items still reach proactive context, labeled**
-  (`trust.agent_activation` is `allow`).
+  (`trust.agent_activation` is `allow`). Write-gate replies and `gbrain trust
+  review` reflect the active policy (`allow` vs `suppress`, matching
+  `loadTrustReadConfig` / proactive read enforcement in every state).
 - **A restated private fact stays private.** When a remote `remember`, or
   a `## Facts` row of a page write, repeats the exact claim of a
   private fact that a more trusted writer saved about the same entity (on
@@ -300,18 +309,30 @@ records when it was claimed and when its lift finished.
 
 Atoms extracted before gbrain recorded `extracted_by` as an agent signal
 could be lifted to "your notes" by an earlier claim (#6533).
-`gbrain trust claim-sources --relower --dry-run` lists the claim-lifted rows
-whose own signals now say lower, and `gbrain trust claim-sources --relower`
-lowers them. It only lowers: it never raises a row, it touches only rows with
-`write_origin.channel = "trust_claim"`, rows on a lowered page follow it, and
-each lowered row records `write_origin.channel = "trust_relower"`. It leaves
-alone a row you confirmed or lowered with `gbrain trust confirm` or `lower`,
-and the facts on a page you confirmed.
+`gbrain trust claim-sources --relower --dry-run` lists the claim-lifted or
+backfilled rows whose own signals or parent page now say lower, and
+`gbrain trust claim-sources --relower` lowers them. It only lowers: it never
+raises a row, direct re-lowering touches only rows classified by `trust_claim`,
+`trust_backfill`, or an earlier `trust_relower` with no `owner_decision`, rows
+on a lowered page follow it, and each lowered row records
+`write_origin.channel = "trust_relower"`. Direct re-lowering leaves alone rows
+you confirmed with `gbrain trust confirm` (or settled with an owner decision),
+rows written by a direct owner sync, and rows at or below "your notes" on a
+page you confirmed; as with any tier lowering, rows linked via
+`derivation_inputs` still follow a lowered input through derived-tier
+propagation.
 
 Legacy Life Chronicle event pages (`captured_via: life-chronicle:auto`) are
 model summaries of another page (#9284). A claim caps them at "written by an
 agent" and never above the tier of the page they summarise. Events an earlier
 claim lifted change only when you run `--relower`.
+
+Legacy synthesized concept pages (`synthesized_by: synthesize_concepts*`, written
+before `trust_tier` markers were stamped on derived concepts) are model-written
+(#11067). A claim and `gbrain trust backfill` cap them (and their child facts,
+takes, and timeline entries) at "written by an agent", never "your notes".
+Concept pages an earlier claim already lifted change only when you run
+`gbrain trust claim-sources --relower`.
 
 `gbrain sources set-trust <id> <lower tier>` or `--clear` ends a claim. Rows
 it already lifted keep their tier. To lower them anyway, name the source:
@@ -434,6 +455,70 @@ replaced with the page now: `label_only` when only `visibility`, `access` or
 (`agent_page_edit:put_page`, `derived_page:submit_job`, ...). It changes no
 tier: raising a page back is your decision in `gbrain trust review`.
 
+<a id="refusing-writes-that-would-lower-trust"></a>
+## Refusing writes that would lower trust
+
+By default, an agent write (`put_page`, `edit_page`, `append_page`, or `put_pages`) that replaces a `user_confirmed` or `operator_curated` page lowers its trust tier and files a `lower_page` proposal in `gbrain trust review`. Curator or summary agents that should never overwrite owner-confirmed pages can opt in to `refuse_lowering: true` (CLI `--refuse-lowering`) on `put_page`, `edit_page`, `append_page`, or `put_pages` (per page or as a batch default). When set, gbrain checks the page's live trust tier inside the write transaction under the page lock — closing the race when you confirm a page without changing its revision — and refuses with `trust_lowering_refused` before writing any file, version, or `lower_page` proposal. Omitting `refuse_lowering` downgrades the page's `trust_tier` and is reserved only for intentional full-page rewrites.
+
+On MCP connections, `put_page` and `edit_page` accept `refuse_lowering: true` across `core`, `starter`, and `full` surfaces (with zero extra schema bytes on `core` and `starter`), while `append_page`, `put_pages`, and `add_link` remain `full`-surface or CLI verbs.
+
+**Say to your agent:** *"Update the draft notes you wrote, using `refuse_lowering: true` so you never overwrite pages I confirmed."*
+
+<a id="scoped-status-updates"></a>
+## Scoped status updates
+
+Curated pages (`operator_curated` or `user_confirmed`) stay 100% owner-authored: gbrain never adds a trust-lowering bypass or lets an automated writer modify raw Markdown inside a curated page without lowering its trust tier. Choose the path that matches the kind of update:
+
+- **Live mutable status tables or dashboards — linked companion status page (`<slug>-status`):** Write automated status updates to a dedicated `agent_written` companion page (using `<slug>-updates` if `<slug>` already ends in `-status`). Zero agent bytes ever enter the curated `.md` file, so automated ticks cause zero Git merge conflicts and zero 120 s `uncommitted_local_edit` blocks on your curated file.
+- **Append-only dated events or structured facts — existing managed-fence verbs (`add_timeline_entry`, `remember`):** Both verbs preserve `pages.trust_tier = 'operator_curated'` by writing only inside gbrain-managed `gbrain:timeline` or `gbrain:facts` fences. Unlike a companion page, they **do** rewrite the curated `.md` file on disk (subject to normal file-lock and uncommitted-edit checks), so reserve them for dated log entries or structured facts rather than high-frequency status table ticks.
+
+### Companion status page template
+
+Use declared `type: note` (avoiding `page_type_undeclared` warnings from undeclared types) and set `facts_backstop: false` so automated status ticks opt out of paid LLM fact extraction (`opted_out`) at $0 model cost. Link back to the curated tracker in the body with `[[<slug>]]` rather than relying on custom frontmatter keys such as `status_for` for machine parsing over remote MCP (remote reads quote untrusted string frontmatter values):
+
+```markdown
+---
+type: note
+facts_backstop: false
+---
+# Tracker Status (Automated)
+
+Tracks live automated status for [[projects/tracker-example]].
+
+| Item | State | Updated (UTC) |
+|---|---|---|
+| build-alpha | green | 2026-12-16T16:00Z |
+```
+
+### Privacy for private or restricted trackers
+
+Do **not** rely on `privacyLabelGuard` to protect a companion status page: `privacyLabelGuard` inspects only existing pages written locally and skips both page creation and all remote MCP writes. A new companion page defaults to `world` visibility, while setting `visibility: private` locks out non-owner remote bots on their next write.
+
+For a private or restricted tracker, create and maintain the companion page with explicit `readable_by` matching the tracker's intended audience plus the authorized bot principal (for example `readable_by: [alice-example, bot-example]`). Remote writes enforce `readable_by` so unauthorized readers stay blocked while the authorized bot can keep updating the companion.
+
+### Discovery, collision guard, and renames
+
+1. **Primary deterministic discovery:** When migrating a curated tracker once, remove any stale inline bot-managed status table from `<slug>` and add a static link `[[<slug>-status]]` (or `[[<slug>-updates]]` if `<slug>` already ends in `-status`). This works uniformly on stdio, hosted `serve --http`, private trackers, and slug-fenced bots.
+2. **Collision guard before first write:** Automated writers target `<slug>-status` directly and check first with `get_page` and `get_backlinks` before creating or overwriting so an unrelated existing page at that slug is never clobbered.
+3. **Secondary graph discovery (`get_backlinks`):** Locally, `[[<slug>]]` links inline. Over remote MCP, mention links run as an async post-commit `links` effect (gated on `mcp.remote_auto_links`, skipping private targets and targets outside a slug-fenced writer's grant). On hosted `serve --http` without stdio sweeps, `get_backlinks` requires `gbrain sweep --once` or full-surface `add_link`.
+4. **Rename hygiene:** When renaming a curated tracker, update `[[<new-slug>]]` in the companion body; the next bot write runs the `links` effect and removes the stale obsolete backlink.
+
+### Workflow migration checklist & operator instrumentation
+
+1. Remove any stale inline bot-managed status table from curated tracker `<slug>` and add a static `[[<slug>-status]]` link (one-time owner edit).
+2. Point automated status writers at `<slug>-status` with `refuse_lowering: true`, `type: note`, `facts_backstop: false`, a `[[<slug>]]` back-reference, and explicit `readable_by` whenever the tracker is private.
+3. Update reader or summary prompts to read both `<slug>` and `<slug>-status` (or follow `[[<slug>-status]]`).
+
+Measure refusal decay after rollout without raw SQL using the existing writer failures CLI (explicit `--since 14d` overrides the 7-day default within the 30-day receipt retention window):
+
+```bash
+gbrain sources writer failures <source> --code trust_lowering_refused --state all --since 14d --json
+```
+
+Track any two-page reading friction with `gbrain friction`.
+
+**Say to your agent:** *"Write automated build status updates to `projects/tracker-example-status` with `refuse_lowering: true` and `facts_backstop: false`, linking back to `[[projects/tracker-example]]` without touching the curated tracker."*
+
 ## Scan older memory (only when you agree)
 
 ```bash
@@ -455,8 +540,8 @@ Claim your own sources first, so your notes are not treated as unverified.
   rows from before trust tiers, with `fix.next: tell_user_to_run` naming
   `gbrain trust claim-sources`. It also warns, with the resume command, while
   a claim's lift has not finished, and names `gbrain trust claim-sources
-  --relower` while claim-lifted rows rank above their own signals. A fresh or
-  empty brain is ok.
+  --relower` while rows a claim or backfill lifted rank above their own
+  signals or parent page. A fresh or empty brain is ok.
 - `trust_scan` warns while older rows at "written by an agent" or below have
   not been scanned. Its fix is yours to run (`tell_user_to_run`).
 - `trust_tiers` reports the tier mix and recommends `gbrain trust backfill`.

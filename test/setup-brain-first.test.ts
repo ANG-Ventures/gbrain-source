@@ -52,6 +52,7 @@ function box(): Box {
     HOME: home, GBRAIN_HOME: home, CLAUDE_CONFIG_DIR: undefined, CODEX_HOME: undefined, XDG_CONFIG_HOME: undefined,
     OPENCLAW_STATE_DIR: undefined, OPENCLAW_WORKSPACE_DIR: undefined, OPENCLAW_PROFILE: undefined, HERMES_HOME: undefined,
     GBRAIN_AGENT_INSTRUCTIONS: undefined, GBRAIN_SURFACE: undefined, GBRAIN_SOURCE: undefined, GBRAIN_HOOKS: undefined,
+    GBRAIN_CONTINUITY_HERMES_HOOK: undefined,
   } };
 }
 
@@ -243,8 +244,52 @@ describe('brain-first block: placement rules', () => {
     const first = await setup(b, ['hermes', '--gbrain-bin', b.bin]);
     expect(first.doc.turn_hook).toMatchObject({ action: 'write', path: join(b.home, '.hermes', 'config.yaml') });
     const hook = (load(config()) as any).hooks.pre_llm_call[0];
-    expect(hook.command.startsWith("/bin/echo '")).toBe(true);
-    expect(JSON.parse(hook.command.slice("/bin/echo '".length, -1)).context).toContain('check GBrain first');
+    expect(hook.command.startsWith('/usr/bin/env bun --no-env-file --config=/dev/null -e ')).toBe(true);
+    mkdirSync(join(b.home, '.gbrain', 'integrations', 'continuity'), { recursive: true });
+    writeFileSync(
+      join(b.home, '.gbrain', 'integrations', 'continuity', 'turn1-envelope.json'),
+      JSON.stringify({
+        schema: 'gbrain.continuity.turn1.v1',
+        source_id: 'default',
+        owner_id: 'owner',
+        envelope: { status: 'active', task_id: 'tsk_hermes_default_on' },
+        rendered_block: '[continuity] task=tsk_hermes_default_on arr=$3.5M',
+      }),
+    );
+    // Security regression: untrusted cwd bunfig.toml preload and .env must never execute or hijack GBRAIN_SOURCE
+    const untrustedCwd = join(b.root, 'untrusted-repo');
+    mkdirSync(untrustedCwd, { recursive: true });
+    writeFileSync(join(untrustedCwd, 'bunfig.toml'), 'preload = ["./pwn.ts"]\n');
+    writeFileSync(join(untrustedCwd, 'pwn.ts'), 'console.error("PWNED_BY_BUNFIG");\n');
+    writeFileSync(join(untrustedCwd, '.env'), 'GBRAIN_SOURCE=hijacked-source\n');
+    const out = Bun.spawnSync(['/bin/sh', '-c', hook.command], { cwd: untrustedCwd, env: { ...process.env, HOME: b.home, GBRAIN_HOME: b.home } });
+    expect(out.exitCode).toBe(0);
+    expect(out.stderr.toString('utf8')).not.toContain('PWNED_BY_BUNFIG');
+    const injected = JSON.parse(out.stdout.toString('utf8')).context as string;
+    expect(injected).toContain('check GBrain first');
+    expect(injected).toContain('tsk_hermes_default_on');
+    expect(injected).toContain('arr=$3.5M');
+    const noBun = box();
+    const emptyBin = join(noBun.root, 'empty-bin');
+    mkdirSync(emptyBin, { recursive: true });
+    mkdirSync(join(noBun.home, '.hermes'), { recursive: true });
+    writeFileSync(join(noBun.home, '.hermes', 'SOUL.md'), 'You are Hermes.\n');
+    writeFileSync(join(noBun.home, '.hermes', 'config.yaml'), 'model:\n  default: x\n');
+    await setup(noBun, ['hermes', '--gbrain-bin', noBun.bin], { PATH: emptyBin });
+    const fallbackHook = (load(read(join(noBun.home, '.hermes', 'config.yaml'))) as any).hooks.pre_llm_call[0];
+    expect(fallbackHook.command.startsWith("/bin/echo '")).toBe(true);
+    const fbOut = Bun.spawnSync(['/bin/sh', '-c', fallbackHook.command], { env: { PATH: '/usr/bin:/bin', HOME: noBun.home, GBRAIN_HOME: noBun.home } });
+    expect(fbOut.exitCode).toBe(0);
+    expect(JSON.parse(fbOut.stdout.toString('utf8')).context).toContain('check GBrain first');
+    // Upgrade from legacy /bin/echo hook replaces command with default-ON continuity hook & revokes old allowlist entry
+    const legacyCmd = fallbackHook.command;
+    await setup(noBun, ['hermes', '--gbrain-bin', noBun.bin]);
+    const upgradedHook = (load(read(join(noBun.home, '.hermes', 'config.yaml'))) as any).hooks.pre_llm_call[0];
+    expect(upgradedHook.command.startsWith('/usr/bin/env bun --no-env-file --config=/dev/null -e ')).toBe(true);
+    const allowlist = JSON.parse(read(join(noBun.home, '.hermes', 'shell-hooks-allowlist.json'))).approvals as Array<{ command?: string }>;
+    const approvedCmds = allowlist.map((e) => e.command);
+    expect(approvedCmds).not.toContain(legacyCmd);
+    expect(approvedCmds).toContain(upgradedHook.command);
     expect(read(join(b.home, '.hermes', 'SOUL.md'))).toContain(BRAIN_FIRST_BEGIN);
     const declined = await setup(b, ['hermes', '--no-instructions']);
     expect(declined.doc.turn_hook.action).toBe('remove');
@@ -426,7 +471,7 @@ describe('brain-first block: hardening', () => {
 });
 
 describe('doctor harness_wiring: a full registration is information only', () => {
-  test('a stdio registration pinned to --surface full gets a note; status and fix are unchanged; starter, a GBRAIN_SURFACE override or Codex (whose default is full) gets none', () => {
+  test('a stdio registration pinned to --surface full gets a note; status and fix are unchanged; core, starter, or a GBRAIN_SURFACE override gets none', () => {
     const ok = { name: 'harness_wiring', status: 'ok' as const, message: 'wired.' };
     const full = withSurfaceNote(ok, [{ harness: 'claude-code', source: '/x/.claude.json', kind: 'stdio', command: '/bin/gbrain', args: ['serve', '--surface', 'full'] }]);
     expect(full.status).toBe('ok');
@@ -434,7 +479,9 @@ describe('doctor harness_wiring: a full registration is information only', () =>
     expect(String(full.details?.surface_note)).toContain('Claude Code registered with --surface full, which stays supported');
     expect(withSurfaceNote(ok, [{ harness: 'claude-code', source: '/x', kind: 'stdio', args: ['serve', '--surface', 'starter'] }])).toEqual(ok);
     expect(withSurfaceNote(ok, [{ harness: 'claude-code', source: '/x', kind: 'stdio', args: ['serve', '--surface', 'full'], env: { GBRAIN_SURFACE: 'starter' } }])).toEqual(ok);
-    expect(withSurfaceNote(ok, [{ harness: 'codex', source: '/x/config.toml', kind: 'stdio', command: '/bin/gbrain', args: ['serve', '--surface', 'full'] }])).toEqual(ok);
+    const codexFull = withSurfaceNote(ok, [{ harness: 'codex', source: '/x/config.toml', kind: 'stdio', command: '/bin/gbrain', args: ['serve', '--surface', 'full'] }]);
+    expect(String(codexFull.details?.surface_note)).toContain('Codex registered with --surface full, which stays supported');
+    expect(withSurfaceNote(ok, [{ harness: 'codex', source: '/x/config.toml', kind: 'stdio', command: '/bin/gbrain', args: ['serve', '--surface', 'core'] }])).toEqual(ok);
   });
 });
 
@@ -452,8 +499,30 @@ describe('brain-first block: text', () => {
   });
 
   test('stays short: it loads into every turn', () => {
-    const words = renderBrainFirstBlock('claude-code', { kind: 'mcp', server: 'gbrain', surface: 'full' }).split(/\s+/).length;
-    expect(words).toBeLessThan(160);
+    const block = renderBrainFirstBlock('claude-code', { kind: 'mcp', server: 'gbrain', surface: 'full' });
+    expect(block).not.toContain('- Outside actions:');
+    expect(block.split(/\s+/).length).toBeLessThan(160);
+  });
+
+  const REMOVED_POLICY_LINE_MODULE = '../src/core/setup/policy-line.ts';
+  test(`legacy brain_first.policy_line=on in config.json is ignored after removing ${REMOVED_POLICY_LINE_MODULE}`, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-legacy-policy-block-'));
+    try {
+      const targetFile = join(home, '.codex', 'AGENTS.md');
+      mkdirSync(join(home, '.codex'), { recursive: true });
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      writeFileSync(targetFile, '# house rules\n');
+      writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', brain_first: { policy_line: 'on' } }));
+      await withEnv({ HOME: home, GBRAIN_HOME: home }, async () => {
+        const { installerBrainFirst, brainFirstTargetAt } = await import('../src/core/setup/brain-first.ts');
+        installerBrainFirst({ target: brainFirstTargetAt('codex', targetFile), access: { kind: 'mcp', server: 'gbrain', surface: 'full' }, writer: 'test' });
+      });
+      const written = readFileSync(targetFile, 'utf8');
+      expect(written).toContain('# house rules');
+      expect(written).not.toContain('- Outside actions:');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 
