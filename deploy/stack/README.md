@@ -64,7 +64,7 @@ and only then run the checkout.
 ```
 cd <stack_dir>                                    # hosts/<h>.toml stack_dir: a checkout of this repo, deploy/stack
 python3.14 ./gbrainctl build  --host studio       # three images from a CLEAN worktree at the pinned revision
-python3.14 ./gbrainctl render --host studio       # .env + secrets/* from 1P (6 op-cached-read refs)
+python3.14 ./gbrainctl render --host studio       # .env + secrets/* from 1P (7 op-cached-read refs; nas-fleet 6)
 python3.14 ./gbrainctl up     --host studio --allow-prod
 python3.14 ./gbrainctl status --host studio       # every container's revision label vs the pin
 python3.14 ./gbrainctl compose --host studio -- logs --tail 50 server

@@ -20,6 +20,11 @@ services:
     platform: linux/arm64
     cpus: 4.0
     mem_limit: 4g
+    environment:
+      # t_d1a377fd: embeddings go through the openai-elr door (free grant org first, paid org last), with the
+      # door's own key (`secrets:` below). Studio only: the door listens on this host's loopback, so nas-fleet keeps
+      # api.openai.com and the direct key.
+      OPENAI_BASE_URL: "http://host.docker.internal:18829/c/gbrain/v1"
   rerank-proxy:
     platform: linux/arm64
     cpus: 0.5
@@ -32,3 +37,9 @@ services:
     platform: linux/arm64
     cpus: 2.0
     mem_limit: 4g
+    environment:
+      OPENAI_BASE_URL: "http://host.docker.internal:18829/c/gbrain/v1"   # as in server above
+
+secrets:
+  openai-key:   # what server and cron read as /run/secrets/openai-key: here the door's key, never the direct one
+    file: ./secrets/openai-door-key
