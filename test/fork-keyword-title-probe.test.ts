@@ -3,7 +3,7 @@
  * planning cost took the nightly freshness gate's PGLite cell from 592 to 1330 ms. Result parity on real title matches is
  * test/search/keyword-title-prefix-and-as-isolation.test.ts.
  */
-import { expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { countKeywordPages, searchKeywordPages } from '../src/core/engine-sql/keyword-pages.ts';
 import type { ScopedRead } from '../src/core/engine-sql/brands.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -32,12 +32,15 @@ for (const [titleHit, probing, probes, armed] of [[false, true, 1, 0], [true, tr
   });
 }
 
-test('a PGLite session caps the GIN pending list, which every title lookup reads whole', async () => {
-  const engine = new PGLiteEngine();
-  await engine.connect({});
-  try {
+describe('PGLite session', () => {
+  let engine: PGLiteEngine;
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+  }, 60_000);
+  afterAll(async () => { await engine.disconnect(); });
+
+  test('caps the GIN pending list, which every title lookup reads whole', async () => {
     expect(await engine.executeRaw<{ v: string }>(`SELECT current_setting('gin_pending_list_limit') AS v`)).toEqual([{ v: '128kB' }]);
-  } finally {
-    await engine.disconnect();
-  }
-}, 60_000);
+  });
+});
