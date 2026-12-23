@@ -263,6 +263,12 @@ describe('workflow shard-weight caching and required check preservation', () => 
     expect(stressWf.jobs.plan!.steps!.some(s => s.uses?.startsWith('actions/cache/restore@') && s.with?.key?.includes('shard-weights-v1-stress-'))).toBe(true);
     expect(stressWf.jobs.result!.steps!.some(s => s.uses?.startsWith('actions/cache/save@') && s.with?.key?.includes('shard-weights-v1-stress-'))).toBe(true);
 
+    // A red race hunt still saves what it measured: on a cold cache the plan is over budget, so weights
+    // saved only after a green report would never warm it.
+    const stressWeightSteps = stressWf.jobs.result!.steps!.filter(s => s.with?.key?.includes('shard-weights-v1-stress-') || s.run?.includes('ci-shard-weights.ts update --lane stress'));
+    expect(stressWeightSteps).toHaveLength(3);
+    for (const step of stressWeightSteps) { expect(step.if).toContain('!cancelled()'); expect(step.if).not.toContain('success()'); }
+
     for (const [wf, jobName, outputKey] of [
       [testWf, 'save-shard-weights', 'unit_updated'],
       [testWf, 'save-shard-weights', 'serial_updated'],

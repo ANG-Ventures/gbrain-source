@@ -272,8 +272,11 @@ jobs:
       # Event parity (docs/TESTING.md#event-parity): master push and nightly
       # schedule only; updates the rolling stress iteration weight cache from
       # shard manifests, non-blocking.
+      # Also after a red report: a cold cache plans the race hunt from the slower
+      # lane weights, which can put it over budget, and a red night that saved no
+      # weights would leave the next one just as cold.
       - name: Restore prior stress iteration weights
-        if: success() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule')
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         continue-on-error: true
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
@@ -286,11 +289,11 @@ jobs:
             shard-weights-v1-stress-
       - name: Update rolling stress iteration weights
         id: update-weights
-        if: success() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule')
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         continue-on-error: true
         run: bun scripts/ci-shard-weights.ts update --lane stress --from-dir "$RUNNER_TEMP/manifests" --out-dir .context/shard-weights --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --github-output-key stress_updated
       - name: Save stress iteration weights
-        if: success() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.update-weights.outputs.stress_updated == 'true'
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.update-weights.outputs.stress_updated == 'true' }}
         continue-on-error: true
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
