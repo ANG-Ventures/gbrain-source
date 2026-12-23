@@ -6,6 +6,7 @@
 import { expect, test } from 'bun:test';
 import { countKeywordPages, searchKeywordPages } from '../src/core/engine-sql/keyword-pages.ts';
 import type { ScopedRead } from '../src/core/engine-sql/brands.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { SearchOpts } from '../src/core/types.ts';
 
 function recorder(titleHit: boolean) {
@@ -30,3 +31,13 @@ for (const [titleHit, probing, probes, armed] of [[false, true, 1, 0], [true, tr
     expect(reads.filter(s => s.includes('p.title ILIKE'))).toHaveLength(armed);
   });
 }
+
+test('a PGLite session caps the GIN pending list, which every title lookup reads whole', async () => {
+  const engine = new PGLiteEngine();
+  await engine.connect({});
+  try {
+    expect(await engine.executeRaw<{ v: string }>(`SELECT current_setting('gin_pending_list_limit') AS v`)).toEqual([{ v: '128kB' }]);
+  } finally {
+    await engine.disconnect();
+  }
+}, 60_000);
