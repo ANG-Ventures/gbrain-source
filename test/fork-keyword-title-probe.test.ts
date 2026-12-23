@@ -14,13 +14,14 @@ function recorder(titleHit: boolean) {
   return { sql, scoped: <T>(read: (e: ScopedRead) => Promise<T>) => read(exec) };
 }
 
-for (const [titleHit, probeTitleArm, probes, armed] of [[false, true, 1, 0], [true, true, 1, 2], [false, false, 0, 2]] as const) {
-  test(`title match ${titleHit}, probe ${probeTitleArm}: ${probes} probe(s), the arm in ${armed} of the 2 reads`, async () => {
+for (const [titleHit, probing, probes, armed] of [[false, true, 1, 0], [true, true, 1, 2], [false, false, 0, 2]] as const) {
+  test(`title match ${titleHit}, probing ${probing}: ${probes} probe(s), the arm in ${armed} of the 2 reads`, async () => {
     const { sql, scoped } = recorder(titleHit);
     const opts: SearchOpts = { sourceId: 'default', titlePrefix: true };
+    const dialect = probing ? { titleProbes: new WeakMap() } : {};
     await Promise.all([
-      searchKeywordPages(scoped, 'zebra crossing', opts, { limit: 5 }, { probeTitleArm }),
-      countKeywordPages(scoped, 'zebra crossing', opts, { probeTitleArm }),
+      searchKeywordPages(scoped, 'zebra crossing', opts, { limit: 5 }, dialect),
+      countKeywordPages(scoped, 'zebra crossing', opts, dialect),
     ]);
     const probed = sql.filter(s => s.startsWith('SELECT 1 FROM pages'));
     expect(probed).toHaveLength(probes);

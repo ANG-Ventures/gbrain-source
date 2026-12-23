@@ -11,7 +11,7 @@
 import type { SearchOpts, SearchResult } from '../types.ts';
 import { rowToSearchResult } from '../utils.ts';
 import { buildKeywordCountStatement, buildKeywordHandlePagesStatement, buildKeywordPagesStatement, type KeywordChunkFtsDialect, type KeywordPageWindow } from '../search/keyword-statement.ts';
-import { buildTitlePrefixMatchSql, titlePrefixes } from '../search/keyword-title-prefix.ts';
+import { titleProbeStatement } from '../search/keyword-title-prefix.ts';
 import type { ScopedRead } from './brands.ts';
 import type { ScopedReadRunner } from './cjk-search.ts';
 
@@ -28,8 +28,8 @@ export interface KeywordPagesDialect {
   preferIndex?: boolean;
   chunkFts?: (exec: ScopedRead) => Promise<KeywordChunkFtsDialect | undefined>;
   peekChunkFts?: KeywordChunkFtsDialect;
-  /** PGLite: look for a title match first and leave the title-prefix arm out when there is none (`dropIdleTitleArm`). */
-  probeTitleArm?: boolean;
+  /** PGLite: the engine's title probes in flight; set, a read leaves the title-prefix arm out when no title matches (`dropIdleTitleArm`). */
+  titleProbes?: TitleProbes;
 }
 
 function parseTimeoutMs(raw: string): number {
@@ -56,28 +56,26 @@ async function runWithSeqscanAdjustment<T>(
   }
 }
 
-/** Title probes in flight, by the opts object: `readKeywordPage` starts the count and the page read together with the same one. */
-const titleProbes = new WeakMap<SearchOpts, { query: string; hit: Promise<boolean> }>();
+/** By the opts object: `readKeywordPage` starts the count and the page read together with the same one, so they share a probe. */
+export type TitleProbes = WeakMap<SearchOpts, { query: string; hit: Promise<boolean> }>;
 
 /**
  * The title-prefix arm repeats the whole page filter, and PGLite plans every statement from scratch: on a 10,000-page
  * brain the arm took a keyword search from 13 to 52 ms, on the connection a sync shares. The probe is the arm's own title
  * predicate without its filters, so no row here means the arm has none.
  */
-async function dropIdleTitleArm(scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, dialect: KeywordPagesDialect): Promise<SearchOpts | undefined> {
-  const prefixes = dialect.probeTitleArm && opts?.titlePrefix ? titlePrefixes(query) : null;
-  if (!opts || !prefixes) return opts;
-  let probe = titleProbes.get(opts);
+async function dropIdleTitleArm(scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, probes: TitleProbes | undefined): Promise<SearchOpts | undefined> {
+  const statement = probes && opts?.titlePrefix ? titleProbeStatement(query) : null;
+  if (!probes || !opts || !statement) return opts;
+  let probe = probes.get(opts);
   if (probe?.query !== query) {
-    const params: unknown[] = [];
-    const { where } = buildTitlePrefixMatchSql('p', prefixes, params);
-    probe = { query, hit: scoped(async exec => (await exec.unsafe(`SELECT 1 FROM pages p WHERE ${where} LIMIT 1`, params)).rows.length > 0) };
-    titleProbes.set(opts, probe);
+    probe = { query, hit: scoped(async exec => (await exec.unsafe(statement.sql, statement.params)).rows.length > 0) };
+    probes.set(opts, probe);
   }
   try {
     return await probe!.hit ? opts : { ...opts, titlePrefix: false };
   } finally {
-    if (titleProbes.get(opts) === probe) titleProbes.delete(opts);
+    if (probes.get(opts) === probe) probes.delete(opts);
   }
 }
 
@@ -85,7 +83,7 @@ async function dropIdleTitleArm(scoped: ScopedReadRunner, query: string, opts: S
 export async function countKeywordPages(
   scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, dialect: KeywordPagesDialect & { timeoutMs?: number },
 ): Promise<number> {
-  opts = await dropIdleTitleArm(scoped, query, opts, dialect);
+  opts = await dropIdleTitleArm(scoped, query, opts, dialect.titleProbes);
   const initial = buildKeywordCountStatement(query, opts, dialect.peekChunkFts);
   if (!initial) return 0;
   // A caller's bound (the wait left for a count) only shortens the configured keyword statement timeout, never lengthens it.
@@ -114,7 +112,7 @@ export async function countKeywordPages(
 export async function searchKeywordPages(
   scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, page: KeywordPageWindow, dialect: KeywordPagesDialect,
 ): Promise<SearchResult[]> {
-  const armed = await dropIdleTitleArm(scoped, query, opts, dialect);
+  const armed = await dropIdleTitleArm(scoped, query, opts, dialect.titleProbes);
   return readPages(scoped, cf => buildKeywordPagesStatement(query, armed, page, cf), dialect);
 }
 
