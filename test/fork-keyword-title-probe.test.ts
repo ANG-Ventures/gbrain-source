@@ -1,0 +1,31 @@
+/**
+ * Fork (t_1c7b1dce): on PGLite a keyword search whose words start no page title runs without the title-prefix arm, whose
+ * planning cost took the nightly freshness gate's PGLite cell from 592 to 1330 ms. Result parity on real title matches is
+ * test/search/keyword-title-prefix-and-as-isolation.test.ts.
+ */
+import { expect, test } from 'bun:test';
+import { countKeywordPages, searchKeywordPages } from '../src/core/engine-sql/keyword-pages.ts';
+import type { ScopedRead } from '../src/core/engine-sql/brands.ts';
+import type { SearchOpts } from '../src/core/types.ts';
+
+function recorder(titleHit: boolean) {
+  const sql: string[] = [];
+  const exec = { unsafe: async (text: string) => { sql.push(text); return { rows: text.startsWith('SELECT 1 FROM pages') && titleHit ? [{ one: 1 }] : [] }; } } as unknown as ScopedRead;
+  return { sql, scoped: <T>(read: (e: ScopedRead) => Promise<T>) => read(exec) };
+}
+
+for (const [titleHit, probeTitleArm, probes, armed] of [[false, true, 1, 0], [true, true, 1, 2], [false, false, 0, 2]] as const) {
+  test(`title match ${titleHit}, probe ${probeTitleArm}: ${probes} probe(s), the arm in ${armed} of the 2 reads`, async () => {
+    const { sql, scoped } = recorder(titleHit);
+    const opts: SearchOpts = { sourceId: 'default', titlePrefix: true };
+    await Promise.all([
+      searchKeywordPages(scoped, 'zebra crossing', opts, { limit: 5 }, { probeTitleArm }),
+      countKeywordPages(scoped, 'zebra crossing', opts, { probeTitleArm }),
+    ]);
+    const probed = sql.filter(s => s.startsWith('SELECT 1 FROM pages'));
+    expect(probed).toHaveLength(probes);
+    const reads = sql.filter(s => !probed.includes(s));
+    expect(reads).toHaveLength(2);
+    expect(reads.filter(s => s.includes('p.title ILIKE'))).toHaveLength(armed);
+  });
+}
