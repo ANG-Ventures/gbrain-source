@@ -9,10 +9,14 @@ docker_host_gw  = "host.docker.internal"   # OrbStack name for the host loopback
 # the build every container of this host runs: ANG-Ventures/gbrain-source commit, built per arch by `gbrainctl build`
 # Pinned by card t_bb0e9194: master 7969d968 = 9bd1cfeb (what ~/gbrain/app serves, read 2026-11-23) + deploy/stack
 # (#10, #11); `git diff 9bd1cfeb 7969d968 -- . ':!deploy/stack'` is empty, so the app code is the launchd serve's.
-revision        = "22ef69ad10575be47a56fa0c8b50f9eaafd1d57a"
-server_image    = "gbrain-server:22ef69ad1057-arm64"
-rerank_image    = "gbrain-rerank:22ef69ad1057-arm64"
-cron_image      = "gbrain-cron:22ef69ad1057-arm64"
+revision        = "115418bdc710ae508b2a45992c698313e481900b"
+server_image    = "gbrain-server:115418bdc710-arm64"
+rerank_image    = "gbrain-rerank:115418bdc710-arm64"
+cron_image      = "gbrain-cron:115418bdc710-arm64"
+# Pin 115418bdc710 (2026-12-22, gbrain-source master after the upstream parity merge to stable-v0.60.879.0:
+# #86 the merge, #89 embeddings door, #90 hono 4.13.26, #91 a test-only fix; window card t_d1a61847). Schema moves
+# 344 to 358 at first boot and needs `gbrain repair chunk-fts --apply` once. Previous pin 22ef69ad1057 is the
+# rollback (gbrain-{server,rerank,cron}:22ef69ad1057-arm64 on the Studio, -amd64 on nas-fleet).
 # Pin 22ef69ad1057 (2026-12-18, gbrain-source master: #82 nightly readback counts slug-collision skips, #83 nightly
 # import with --no-embed then `maintain --embed-only` within upkeep's daily embed cap; cards t_4b334a10, t_d5143888,
 # pin PR card t_047f38eb). Not built yet: the image ids are recorded after the build.
