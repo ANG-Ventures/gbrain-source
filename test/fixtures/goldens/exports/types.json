@@ -11386,6 +11386,7 @@
           "private rawRead",
           "private searchRead",
           "private timelineRead",
+          "private titleProbes",
           "private untimedRead",
           "private vectorIterativeScan",
           "private vectorScope",

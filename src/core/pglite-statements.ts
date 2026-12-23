@@ -541,6 +541,9 @@ export async function configurePgliteCodecs(db: PGlite): Promise<void> {
   for (const { oid } of rows) delete db.parsers[oid];
   useBufferByteaCodec(db);
   useUtcBareDateTimestamptzCodec(db);
+  // Every GIN search reads the index's whole pending list, and PGLite has no autovacuum to empty it: at the 4 MB default a
+  // 10,000-page brain kept 454 pages pending and each title lookup took 6 ms instead of 0.1. In kB, as chunk_fts has on Postgres.
+  await db.query('SET gin_pending_list_limit = 128');
 }
 
 const BARE_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

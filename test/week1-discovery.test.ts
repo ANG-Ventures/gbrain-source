@@ -526,7 +526,9 @@ describe('WEEK1-282641 contextual discovery after a week', () => {
 
     const runCli = (args: string[]) => spawnSync('bun', ['run', 'src/cli.ts', ...args], {
       cwd: REPO_ROOT,
-      env: { ...process.env, GBRAIN_HOME: tmpHome, HOME: tmpHome, NODE_ENV: 'production' },
+      // Update check off: the first call's detached refresh reaches GitHub, and once it lands every later call prints
+      // UPGRADE_AVAILABLE on stderr whenever upstream has a newer release than this checkout.
+      env: { ...process.env, GBRAIN_HOME: tmpHome, HOME: tmpHome, NODE_ENV: 'production', GBRAIN_SELF_UPGRADE_MODE: 'off' },
       encoding: 'utf8',
     });
 

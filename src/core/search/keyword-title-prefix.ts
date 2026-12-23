@@ -98,3 +98,12 @@ export function buildTitlePrefixMatchSql(
     exactSql: exactArms.length === 1 ? exactArms[0]! : `(${exactArms.join(' OR ')})`,
   };
 }
+
+/** Whether any page title matches the query's title prefixes, before the arm's page filters; null when the query has none. */
+export function titleProbeStatement(query: string): { sql: string; params: unknown[] } | null {
+  const prefixes = titlePrefixes(query);
+  if (!prefixes) return null;
+  const params: unknown[] = [];
+  const { where } = buildTitlePrefixMatchSql('p', prefixes, params);
+  return { sql: `SELECT 1 FROM pages p WHERE ${where} LIMIT 1`, params };
+}
