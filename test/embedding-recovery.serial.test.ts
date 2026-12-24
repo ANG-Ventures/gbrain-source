@@ -7,6 +7,7 @@ import { testBackends } from './helpers/test-backends.ts';
 import { resetPgliteState, truncateCascade } from './helpers/reset-pglite.ts';
 import { configureGateway, getEmbeddingModel, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { applyEmbeddingMigration, planEmbeddingMigration, runSchemaTransition, verifyMigrationComplete, readMigrationState, reconcilePageSignatures, verifySearchRoundTrip } from '../src/core/embedding-migration.ts';
+import { buildDeferredAnnIndexes } from '../src/core/embedding-ann-build.ts';
 import { readContentChunksEmbeddingDim } from '../src/core/embedding-dim-check.ts';
 import { installPageProjection, readProjectionSnapshot, rebuildPendingPageProjections } from '../src/core/page-state/projections.ts';
 import { embedStaleForSource } from '../src/core/embed-stale.ts';
@@ -75,7 +76,9 @@ for (const kind of backends) {
     });
     afterAll(async () => {
       __setEmbedTransportForTests(null); resetGateway();
-      await runSchemaTransition(engine, originalDimensions);
+      // #5088: the transition drops the HNSW indexes and only returns them; the next file on a shared database needs them built.
+      let pending = await runSchemaTransition(engine, originalDimensions);
+      if (kind === 'postgres') await buildDeferredAnnIndexes(engine, { targetDims: originalDimensions, readPending: async () => pending, writePending: async next => { pending = next; }, log: () => {} });
       await engine.executeRaw("DELETE FROM config WHERE key IN ('embedding_model','embedding_dimensions')");
       for (const row of originalIdentity) await engine.setConfig(row.key, row.value);
       if (kind === 'postgres') {
@@ -786,8 +789,10 @@ for (const kind of backends) {
         }));
         if (scenario === 'pinned-fact-width') {
           await engine.executeRaw('DROP INDEX IF EXISTS idx_facts_embedding_hnsw');
-          await engine.executeRaw(`ALTER TABLE facts ALTER COLUMN embedding TYPE vector(${dimensions * 2}) USING
-            ('[' || array_to_string(array_fill(0.2::real, ARRAY[${dimensions * 2}]), ',') || ']')::vector`);
+          // Widen in the column's own type: the transition keeps the type it finds, so a halfvec column would stay vector for later files.
+          const [{ type }] = await engine.executeRaw<{ type: string }>("SELECT udt_name AS type FROM information_schema.columns WHERE table_schema='public' AND table_name='facts' AND column_name='embedding'");
+          await engine.executeRaw(`ALTER TABLE facts ALTER COLUMN embedding TYPE ${type}(${dimensions * 2}) USING
+            ('[' || array_to_string(array_fill(0.2::real, ARRAY[${dimensions * 2}]), ',') || ']')::${type}`);
         }
         const snapshot = () => Promise.all(['facts', 'takes'].map(table => engine.executeRaw(`SELECT to_jsonb(t) AS row FROM ${table} t ORDER BY to_jsonb(t)::text`)));
         const before = await snapshot();
