@@ -10,7 +10,7 @@
  */
 import type { SearchOpts, SearchResult } from '../types.ts';
 import { rowToSearchResult } from '../utils.ts';
-import { buildKeywordCountStatement, buildKeywordHandlePagesStatement, buildKeywordPagesStatement, type KeywordChunkFtsDialect, type KeywordPageWindow } from '../search/keyword-statement.ts';
+import { buildKeywordCountStatement, buildKeywordHandlePagesStatement, buildKeywordPagesStatement, type KeywordChunkFtsDialect, type KeywordPageWindow, type KeywordPlanOpts } from '../search/keyword-statement.ts';
 import type { ScopedRead } from './brands.ts';
 import type { ScopedReadRunner } from './cjk-search.ts';
 
@@ -21,7 +21,7 @@ import type { ScopedReadRunner } from './cjk-search.ts';
  * `chunkFts` probes Postgres `chunk_fts` readiness inside the bounded transaction (matching `titles.ts`
  * `chunkManifest` so no statement ever runs before `statement_timeout` is bound); PGLite leaves it unset.
  */
-export interface KeywordPagesDialect {
+export interface KeywordPagesDialect extends KeywordPlanOpts {
   statementTimeout?: string;
   statementSettings?: Readonly<Record<string, string>>;
   preferIndex?: boolean;
@@ -57,7 +57,7 @@ async function runWithSeqscanAdjustment<T>(
 export async function countKeywordPages(
   scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, dialect: KeywordPagesDialect & { timeoutMs?: number },
 ): Promise<number> {
-  const initial = buildKeywordCountStatement(query, opts, dialect.peekChunkFts);
+  const initial = buildKeywordCountStatement(query, opts, dialect.peekChunkFts, dialect);
   if (!initial) return 0;
   // A caller's bound (the wait left for a count) only shortens the configured keyword statement timeout, never lengthens it.
   const timeout = dialect.statementTimeout && dialect.timeoutMs
@@ -68,7 +68,7 @@ export async function countKeywordPages(
     : undefined;
   const rows = await scoped(async exec => {
     const cf = dialect.chunkFts ? await dialect.chunkFts(exec) : dialect.peekChunkFts;
-    const statement = cf?.indexMode === dialect.peekChunkFts?.indexMode ? initial : buildKeywordCountStatement(query, opts, cf);
+    const statement = cf?.indexMode === dialect.peekChunkFts?.indexMode ? initial : buildKeywordCountStatement(query, opts, cf, dialect);
     if (!statement) return [];
     const actualSeqscanOff = Boolean(dialect.preferIndex && (statement.chunkDriven || statement.preferIndex));
     return runWithSeqscanAdjustment(
@@ -85,7 +85,7 @@ export async function countKeywordPages(
 export async function searchKeywordPages(
   scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, page: KeywordPageWindow, dialect: KeywordPagesDialect,
 ): Promise<SearchResult[]> {
-  return readPages(scoped, cf => buildKeywordPagesStatement(query, opts, page, cf), dialect);
+  return readPages(scoped, cf => buildKeywordPagesStatement(query, opts, page, cf, dialect), dialect);
 }
 
 /** GBRA-108: the pages the query's slug handles name (search/keyword-handles.ts), best chunk each; the keyword arm's rows for them. */
