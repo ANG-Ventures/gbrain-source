@@ -55,7 +55,7 @@ describe('gbrain setup codex: consent and flags', () => {
     } finally {
       recorder.close();
     }
-  });
+  }, 130_000); // Three setups in a row: up to 64 s in green runs on GitHub's slowest standard runner (EPYC 7763).
 
   test('--capture adds the SessionEnd capture group and its trust; --no-hooks then removes every owned hook and trust entry', async () => {
     const b = box();
