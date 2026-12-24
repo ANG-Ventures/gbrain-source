@@ -915,6 +915,8 @@ jobs:
         with:
           name: shard-weights
           path: ${{ runner.temp }}/shard-weights
+      # Fork (t_2792ed5a): test/fork-differences.test.ts compares src/ with this upstream commit and skips without it.
+      - run: git fetch --no-tags --depth=1 origin "$(jq -r .upstream.commit docs/fork-differences.json)"
       - name: Run shard ${{ matrix.shard }} of 6
         timeout-minutes: 10
         env:
@@ -1385,6 +1387,8 @@ jobs:
         with:
           name: shard-weights
           path: ${{ runner.temp }}/shards/weights
+      # Fork (t_2792ed5a): test/fork-differences.test.ts compares src/ with this upstream commit and skips without it.
+      - run: git fetch --no-tags --depth=1 origin "$(jq -r .upstream.commit docs/fork-differences.json)"
       - name: Run test shards ${{ join(matrix.shards, ' and ') }} of 64
         shell: bash
         run: bash scripts/test-shard-pack.sh 64 ${{ join(matrix.shards, ' ') }}
