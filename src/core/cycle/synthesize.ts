@@ -1875,7 +1875,7 @@ export interface JudgeClient {
  */
 export function makeJudgeClient(verdictModel: string): JudgeClient | null {
   // Normalize: ensure provider:model shape (and slash→colon — #1698). resolveModel
-  // returns bare anthropic ids (e.g. `claude-haiku-5-5`); gateway.chat needs `anthropic:...`.
+  // returns bare anthropic ids (e.g. `claude-haiku-4-5`); gateway.chat needs `anthropic:...`.
   const modelStr = normalizeModelId(verdictModel);
 
   // #1698 (C1): id-validity via the shared `validateModelId` core (resolveRecipe +

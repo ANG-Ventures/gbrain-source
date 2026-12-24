@@ -1,0 +1,25 @@
+{
+  "upstream": { "tag": "stable-v0.60.879.0", "commit": "3ea8190929d1f83f6acae76b472099d510378aeb" },
+  "differences": [
+    {"path": "src/commands/enrich.ts", "reason": "The --model help line suggests Claude Haiku 5.5 for cheap bulk runs; upstream still suggests the older Haiku 4.5, although its own default is already 5.5.", "pr": "Kyzcreig/gbrain#17", "verdict": "upstream-pending"},
+    {"path": "src/commands/maintain.ts", "reason": "Adds `gbrain maintain --embed-only`, which embeds waiting chunks and stops at the daily spending cap.", "pr": "#83", "verdict": "upstream-pending"},
+    {"path": "src/core/ai/openai-latest.ts", "reason": "Lets gpt-6.1-terra be picked automatically as the routine model; upstream leaves it out of automatic picks.", "pr": "#86", "verdict": "keep"},
+    {"path": "src/core/cli-flag-registry.generated.ts", "reason": "Generated flag list, which gains the --embed-only flag of `gbrain maintain`.", "pr": "#83", "verdict": "upstream-pending"},
+    {"path": "src/core/engine-sql/keyword-pages.ts", "reason": "Passes the PGLite page-join-only setting to the keyword queries; the title check in the same file is upstream's own newer code (9fc2c28c5c) and stops differing at the next merge.", "pr": "#96", "verdict": "upstream-pending"},
+    {"path": "src/core/interop-notices.ts", "reason": "Per-caller search budget: adds the message shown when no time was left to rerank.", "pr": "#20", "verdict": "upstream-pending"},
+    {"path": "src/core/maintenance/run.ts", "reason": "Runs the capped embedding step on its own for `gbrain maintain --embed-only` and reports what is left.", "pr": "#83", "verdict": "upstream-pending"},
+    {"path": "src/core/ops/search.ts", "reason": "Per-caller search budget: the search and query operations look up the caller's time limit and pass it on.", "pr": "#6", "verdict": "upstream-pending"},
+    {"path": "src/core/pglite-engine.ts", "reason": "Turns on page-join-only keyword queries for PGLite; the title check turned on in the same lines is upstream's own newer code (9fc2c28c5c).", "pr": "#96", "verdict": "upstream-pending"},
+    {"path": "src/core/rust-engine/store-members/private-provenance.ts", "reason": "Per-caller search budget: adds the deadline to the list of known search options.", "pr": "#20", "verdict": "upstream-pending"},
+    {"path": "src/core/search/caller-budget.ts", "reason": "Per-caller search budget: the fork's own file, holding the time limit per caller and the 2,000-character limit on keyword search text.", "pr": "#6", "verdict": "upstream-pending"},
+    {"path": "src/core/search/hybrid.ts", "reason": "Per-caller search budget: adds the deadline option and keeps results that missed reranking out of the cache.", "pr": "#6", "verdict": "upstream-pending"},
+    {"path": "src/core/search/hybrid/arms.ts", "reason": "Per-caller search budget: cuts the keyword search text to 2,000 characters.", "pr": "#20", "verdict": "upstream-pending"},
+    {"path": "src/core/search/hybrid/rank.ts", "reason": "Per-caller search budget: shortens or skips reranking when the caller's time is running out.", "pr": "#20", "verdict": "upstream-pending"},
+    {"path": "src/core/search/keyword-statement.ts", "reason": "Adds the page-join-only setting, so PGLite skips planning a second form of the keyword query that saved no time there.", "pr": "#96", "verdict": "upstream-pending"},
+    {"path": "src/core/search/keyword-title-prefix.ts", "reason": "Upstream's own newer title check (9fc2c28c5c), taken before the release that contains it.", "pr": "#96", "verdict": "drop-at-next-merge"},
+    {"path": "src/core/search/projection-statistics.ts", "reason": "Upstream's own newer index clean-up after a full ANALYZE (9fc2c28c5c), taken before the release that contains it.", "pr": "#96", "verdict": "drop-at-next-merge"},
+    {"path": "src/core/search/rerank.ts", "reason": "Per-caller search budget: a rerank stopped by the caller's time limit is not recorded as a reranker failure.", "pr": "#6", "verdict": "upstream-pending"},
+    {"path": "src/core/types.ts", "reason": "Per-caller search budget: adds the names used to report that reranking ran out of time.", "pr": "#6", "verdict": "upstream-pending"},
+    {"path": "src/shadow/adapter-digests.generated.ts", "reason": "Generated checksum that changes because the fork edits private-provenance.ts.", "pr": "#86", "verdict": "upstream-pending"}
+  ]
+}
