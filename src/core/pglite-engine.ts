@@ -1734,12 +1734,11 @@ export class PGLiteEngine implements BrainEngine {
    * fallback stays keyword-arm-only.
    */
   /** Cat 40 Hard F2 strict keyword count and keyword-mode pages; SQL in engine-sql/keyword-pages.ts. */
-  private readonly titleProbes: keywordPagesImpl.TitleProbes = new WeakMap();
   async countKeywordPages(query: string, opts?: SearchOpts & { timeoutMs?: number }): Promise<number> {
-    return keywordPagesImpl.countKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, { titleProbes: this.titleProbes, pageJoinOnly: true });
+    return keywordPagesImpl.countKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, { titleProbe: true, pageJoinOnly: true });
   }
   async searchKeywordPages(query: string, opts: SearchOpts | undefined, page: KeywordPageWindow): Promise<SearchResult[]> {
-    return keywordPagesImpl.searchKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, page, { titleProbes: this.titleProbes, pageJoinOnly: true });
+    return keywordPagesImpl.searchKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, page, { titleProbe: true, pageJoinOnly: true });
   }
 
   async searchTitles(query: string, opts?: SearchOpts): Promise<SearchResult[]> {
