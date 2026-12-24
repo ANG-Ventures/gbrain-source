@@ -1216,6 +1216,9 @@ jobs:
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_RECEIPT_LANE: full-serial
           GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
+          # Fork: brainbench-trust-mutations takes 138-349 s in green runs on ubuntu-latest, depending on
+          # the runner's CPU, and was killed at the default 300 s (t_1c7b1dce).
+          GBRAIN_SERIAL_FILE_TIMEOUT: '700'
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

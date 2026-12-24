@@ -70,7 +70,7 @@ export function expectHealthy(report: DoctorReport, label: string): void {
 export function defineCliJourney(stdin: StdinMode): void {
   describe(`H1a keyless CLI journey, stdin ${stdin === 'devnull' ? '</dev/null' : 'an open silent pipe'}`, () => {
     let home = '';
-    const cli = (args: string[], timeoutMs = 120_000) => gb(home, args, { stdin, timeoutMs });
+    const cli = (args: string[], timeoutMs = 120_000) => gb(home, args, { stdin, timeoutMs, env: { GBRAIN_INIT_SKIP_FIRST_RUN: undefined } }); // This journey covers init's first-run step.
 
     beforeAll(() => { home = mkdtempSync(join(tmpdir(), `gbrain-journey-${stdin}-`)); });
     afterAll(() => { rmSync(home, { recursive: true, force: true }); });
