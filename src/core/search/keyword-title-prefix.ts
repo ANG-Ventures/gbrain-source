@@ -99,11 +99,9 @@ export function buildTitlePrefixMatchSql(
   };
 }
 
-/** Whether any page title matches the query's title prefixes, before the arm's page filters; null when the query has none. */
-export function titleProbeStatement(query: string): { sql: string; params: unknown[] } | null {
-  const prefixes = titlePrefixes(query);
-  if (!prefixes) return null;
+/** #7338: whether any page title starts with one of `prefixes`, by the arm's own predicate and no other page filter. */
+export function buildTitlePrefixProbe(prefixes: readonly string[]): { sql: string; params: unknown[] } {
   const params: unknown[] = [];
   const { where } = buildTitlePrefixMatchSql('p', prefixes, params);
-  return { sql: `SELECT 1 FROM pages p WHERE ${where} LIMIT 1`, params };
+  return { sql: `SELECT EXISTS (SELECT 1 FROM pages p WHERE ${where}) AS hit`, params };
 }

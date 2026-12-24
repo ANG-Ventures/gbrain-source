@@ -40,9 +40,6 @@ export { KEYWORD_COUNT_CAP };
 /** Postgres-only chunk_fts routing hint (undefined on PGLite and when kill-switched off). */
 export interface KeywordChunkFtsDialect { indexMode: ChunkFtsIndexMode }
 
-/** PGLite: leave out the broad-scope check and the second plan it picks. On its one connection they cost a count 18 ms (planning 9, the check's page probes 9) and saved nothing. */
-export interface KeywordPlanOpts { pageJoinOnly?: boolean }
-
 /** Where the keyword-mode page query resumes: after this (score, page_id). */
 export interface KeywordPageAfter { score: number; page_id: number }
 
@@ -360,7 +357,7 @@ function buildChunkDrivenCountExpr(m: KeywordMatch, extraUnionSql = ''): string 
 }
 
 /** Distinct matching pages, capped at KEYWORD_COUNT_CAP + 1. */
-export function buildKeywordCountStatement(query: string, opts: SearchOpts | undefined, chunkFts?: KeywordChunkFtsDialect, plan?: KeywordPlanOpts): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean } | null {
+export function buildKeywordCountStatement(query: string, opts: SearchOpts | undefined, chunkFts?: KeywordChunkFtsDialect): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean } | null {
   const m = buildKeywordMatch(query, opts, slugHandles(query, true), false, chunkFts);
   if (!m) return null;
   const params = m.params.slice(0, m.whereParamCount);
@@ -371,16 +368,15 @@ export function buildKeywordCountStatement(query: string, opts: SearchOpts | und
   const extraUnionSql = extraUnions.map(u => ` UNION ${u}`).join('');
   const pageJoinSql = `SELECT count(*)::int AS n FROM (SELECT DISTINCT cc.page_id FROM ${FROM} WHERE ${m.where}${extraUnionSql} LIMIT ${KEYWORD_COUNT_CAP + 1}) matched`;
   if (m.chunkDriven) return { sql: `SELECT ${buildChunkDrivenCountExpr(m, extraUnionSql)}::int AS n`, params, ...(extraUnions.length === 0 ? { chunkDriven: true } : {}), preferIndex: true };
-  if (m.broadScopeCheck && !plan?.pageJoinOnly) {
+  if (m.broadScopeCheck) {
     return { sql: `SELECT CASE WHEN (${m.broadScopeCheck}) THEN ${buildChunkDrivenCountExpr(m, extraUnionSql)} ELSE (${pageJoinSql}) END::int AS n`, params, preferIndex: true };
   }
   return { sql: pageJoinSql, params };
 }
 
 /** One page of matching pages, best chunk each, in keyset order. */
-export function buildKeywordPagesStatement(query: string, opts: SearchOpts | undefined, page: KeywordPageWindow, chunkFts?: KeywordChunkFtsDialect, plan?: KeywordPlanOpts): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean } | null {
-  const m = buildKeywordMatch(query, opts, slugHandles(query, true), false, chunkFts);
-  return pagesStatement(m && plan?.pageJoinOnly ? { ...m, broadScopeCheck: undefined } : m, page, false);
+export function buildKeywordPagesStatement(query: string, opts: SearchOpts | undefined, page: KeywordPageWindow, chunkFts?: KeywordChunkFtsDialect): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean } | null {
+  return pagesStatement(buildKeywordMatch(query, opts, slugHandles(query, true), false, chunkFts), page, false);
 }
 
 /**
