@@ -13,6 +13,7 @@ import { lookupEmbeddingPrice } from '../embedding-pricing.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { resolveRecipe } from '../ai/model-resolver.ts';
 import { getRecipe } from '../ai/recipes/index.ts';
+import { CLAUDE_CLI_ALIAS_REFERENCE_MODEL } from '../ai/recipes/claude-cli.ts';
 
 export { priceChatUsage, normalizeChatSdkUsage } from './chat-pricing.ts';
 
@@ -168,7 +169,8 @@ function lookupPricing(modelId: string, kind: BudgetKind): ModelPricing | null {
   const key = canonicalPricingKey(modelId);
   const { provider: providerId, model: modelTail } = splitProviderModelId(key);
   if (modelTail) {
-    const tailHit = ANTHROPIC_PRICING[modelTail];
+    const cliAlias = providerId === 'claude-cli' && Object.hasOwn(CLAUDE_CLI_ALIAS_REFERENCE_MODEL, modelTail);
+    const tailHit = ANTHROPIC_PRICING[cliAlias ? CLAUDE_CLI_ALIAS_REFERENCE_MODEL[modelTail]! : modelTail];
     if (tailHit) return tailHit;
   }
   if (kind === 'rerank' || kind === 'decide') {

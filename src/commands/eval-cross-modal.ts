@@ -26,6 +26,7 @@ import { configureGateway, discoverBeforeOpenAICall, getChatFallbackChain, getCh
 import { getGatewayModelSource } from '../core/ai/gateway-model-sources.ts';
 import { latestOpenAIFrontierAstra } from '../core/ai/openai-latest.ts';
 import { getRecipe } from '../core/ai/recipes/index.ts';
+import { CLAUDE_CLI_ALIAS_REFERENCE_MODEL } from '../core/ai/recipes/claude-cli.ts';
 import { PROVIDER_TIER_DEFAULTS } from '../core/model-config.ts';
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 import { runWithLimit } from '../core/worker-pool.ts';
@@ -341,7 +342,8 @@ export function substituteUnavailableDefaultSlots(
   };
   const canonicalModelKey = (modelId: string): string => {
     const { provider, model } = splitProviderModelId(modelId);
-    const resolvedModel = (provider ? getRecipe(provider)?.aliases?.[model] : undefined) ?? model;
+    const resolvedModel = (provider === 'claude-cli' ? CLAUDE_CLI_ALIAS_REFERENCE_MODEL[model] : undefined)
+      ?? (provider ? getRecipe(provider)?.aliases?.[model] : undefined) ?? model;
     const fam = providerFamily(modelId);
     return fam ? `${fam}:${resolvedModel}` : resolvedModel;
   };

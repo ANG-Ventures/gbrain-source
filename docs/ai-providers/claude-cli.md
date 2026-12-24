@@ -43,8 +43,9 @@ embeddings the same way the `anthropic` recipe's docs recommend.
 
    Any of the models the recipe declares work the same way:
    `claude-cli:claude-opus-5`, `claude-cli:claude-haiku-4-5-20251001`, etc.
-   Short aliases (`claude-cli:sonnet`, `claude-cli:haiku`, `claude-cli:opus`)
-   resolve the same way the `anthropic` recipe's aliases do.
+   Short aliases work too: `claude-cli:sonnet` and `claude-cli:opus` are passed
+   to the CLI as its own `sonnet` and `opus` aliases, so the CLI picks the
+   version; `claude-cli:haiku` resolves to `claude-haiku-5-5`.
 
 The recipe declares `auth_env: { required: [] }`, and neither the recipe
 nor the adapter code reads or passes any API-key-shaped config value to the
