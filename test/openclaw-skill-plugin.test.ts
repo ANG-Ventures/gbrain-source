@@ -3405,11 +3405,11 @@ process.exit(0);
     writeFileSync(join(gbrainHome(b), 'lib', nextSha + '.mjs'), nextBytes, { mode: 0o644 });
 
     const logDir = join(gbrainHome(b), 'skill-index', 'logs');
-    const before = existsSync(logDir) ? logLines(b).length : 0;
     const script = join(b.root, 'drive-real-bundle-reload.mjs');
     writeFileSync(script, String.raw`
 import { pathToFileURL } from 'node:url';
 import { createHook } from 'node:async_hooks';
+import { Worker } from 'node:worker_threads';
 import { readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 const aliveWorkers = new Set();
@@ -3418,7 +3418,15 @@ const hook = createHook({
   init(id, type) { if (type === 'WORKER') { aliveWorkers.add(id); createdWorkers += 1; } },
   destroy(id) { aliveWorkers.delete(id); },
 }).enable();
-const [dir, stPath, fixturePath, nextSha, logDirPath, targetLogCount] = process.argv.slice(2);
+// Count workers that finished warming, by their own 'warm' message, after the plugin has handled it.
+let warmedWorkers = 0;
+const emit = Worker.prototype.emit;
+Worker.prototype.emit = function (event, m) {
+  const handled = emit.apply(this, arguments);
+  if (event === 'message' && m && m.type === 'warm' && !m.code) warmedWorkers += 1;
+  return handled;
+};
+const [dir, stPath, fixturePath, nextSha, logDirPath] = process.argv.slice(2);
 const real = JSON.parse(readFileSync(fixturePath, 'utf8'));
 const m = (await import(pathToFileURL(join(dir, 'index.js')).href)).default;
 const h = {};
@@ -3436,18 +3444,9 @@ const turn = (text, id) => h.before_prompt_build(
   { prompt: text, messages: [] },
   { ...real.first_turn.ctx, runId: 'rb-' + id, sessionKey: 'agent:main:rb-' + id, trigger: 'user', inputProvenance: { kind: 'external_user' }, hookInvocation: { assertActive() {} } },
 );
-// Wait for initial real 1.4+ MB bundle load + catalog warm via a readiness probe before measuring steady-state reload turns.
-await waitUntil(() => createdWorkers >= 1);
-let probe = 0;
-let bootReady = false;
-const bootEnd = Date.now() + 8000;
-while (Date.now() < bootEnd) {
-  const res = await turn('triage the email inbox', 'boot-' + (++probe));
-  if (res && typeof res.appendContext === 'string' && res.appendContext.includes('email-triage')) { bootReady = true; break; }
-  await sleep(25);
-}
-if (!bootReady) throw new Error('initial real bundle worker failed to warm within 8s');
-await waitUntil(() => logLineCount() >= Number(targetLogCount) - 3 + probe);
+// Wait for the real 1.4+ MB bundle load + catalog warm without sending turns: three turns that miss the deadline during a
+// slow load make the plugin replace the worker as stuck, which would add a worker that the reload did not create.
+if (!(await waitUntil(() => warmedWorkers >= 1, 8000))) throw new Error('initial real bundle worker failed to warm within 8s');
 const steadyBefore = logLineCount();
 const r1 = await turn('triage the email inbox', '1');
 const st = JSON.parse(readFileSync(stPath, 'utf8'));
@@ -3458,7 +3457,7 @@ writeFileSync(tmp, JSON.stringify(st, null, 2) + '\n', { mode: 0o600 });
 renameSync(tmp, stPath);
 // Immediate hot turn right after atomic state rewrite (0 ms wait), then wait for replacement swap + old-worker exit.
 const r2 = await turn('sync the calendar events', '2');
-await waitUntil(() => createdWorkers >= 2 && aliveWorkers.size === 1);
+await waitUntil(() => warmedWorkers >= 2 && aliveWorkers.size === 1);
 const r3 = await turn('deploy the service to production', '3');
 await waitUntil(() => logLineCount() >= steadyBefore + 3);
 hook.disable();
@@ -3468,7 +3467,7 @@ process.exit(0);
     const run = Bun.spawnSync([
       NODE!, script, pluginDir(b), statePath(b),
       join(import.meta.dir, 'fixtures', 'openclaw-hook-events.json'),
-      nextSha, logDir, String(before + 3),
+      nextSha, logDir,
     ], {
       env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '100' },
       stdout: 'pipe', stderr: 'pipe', timeout: 30_000,
