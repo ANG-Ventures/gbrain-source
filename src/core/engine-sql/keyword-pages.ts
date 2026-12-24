@@ -11,6 +11,7 @@
 import type { SearchOpts, SearchResult } from '../types.ts';
 import { rowToSearchResult } from '../utils.ts';
 import { buildKeywordCountStatement, buildKeywordHandlePagesStatement, buildKeywordPagesStatement, type KeywordChunkFtsDialect, type KeywordPageWindow, type KeywordPlanOpts } from '../search/keyword-statement.ts';
+import { titleProbeStatement } from '../search/keyword-title-prefix.ts';
 import type { ScopedRead } from './brands.ts';
 import type { ScopedReadRunner } from './cjk-search.ts';
 
@@ -27,6 +28,8 @@ export interface KeywordPagesDialect extends KeywordPlanOpts {
   preferIndex?: boolean;
   chunkFts?: (exec: ScopedRead) => Promise<KeywordChunkFtsDialect | undefined>;
   peekChunkFts?: KeywordChunkFtsDialect;
+  /** PGLite: ask first whether any title matches, and leave the title-prefix arm out when none does (`dropIdleTitleArm`). */
+  titleProbe?: boolean;
 }
 
 function parseTimeoutMs(raw: string): number {
@@ -53,10 +56,24 @@ async function runWithSeqscanAdjustment<T>(
   }
 }
 
+/**
+ * The title-prefix arm repeats the whole page filter, and PGLite plans every statement from scratch on the connection a
+ * sync shares, so the arm costs more than the search even when it adds no row. The probe is the arm's own title predicate
+ * without the page filters, so no row here means the arm has none. It is deliberately not scoped to what the caller may
+ * read: repeating those filters is the cost it avoids, and its answer only picks the statement, whose arm still filters.
+ */
+async function dropIdleTitleArm(scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, dialect: KeywordPagesDialect): Promise<SearchOpts | undefined> {
+  const probe = dialect.titleProbe && opts?.titlePrefix ? titleProbeStatement(query) : null;
+  if (!probe) return opts;
+  const { rows } = await scoped(exec => exec.unsafe(probe.sql, probe.params));
+  return rows.length > 0 ? opts : { ...opts, titlePrefix: false };
+}
+
 /** Distinct pages matching the strict keyword query, at most KEYWORD_COUNT_CAP + 1. */
 export async function countKeywordPages(
   scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, dialect: KeywordPagesDialect & { timeoutMs?: number },
 ): Promise<number> {
+  opts = await dropIdleTitleArm(scoped, query, opts, dialect);
   const initial = buildKeywordCountStatement(query, opts, dialect.peekChunkFts, dialect);
   if (!initial) return 0;
   // A caller's bound (the wait left for a count) only shortens the configured keyword statement timeout, never lengthens it.
@@ -85,7 +102,8 @@ export async function countKeywordPages(
 export async function searchKeywordPages(
   scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, page: KeywordPageWindow, dialect: KeywordPagesDialect,
 ): Promise<SearchResult[]> {
-  return readPages(scoped, cf => buildKeywordPagesStatement(query, opts, page, cf, dialect), dialect);
+  const armed = await dropIdleTitleArm(scoped, query, opts, dialect);
+  return readPages(scoped, cf => buildKeywordPagesStatement(query, armed, page, cf, dialect), dialect);
 }
 
 /** GBRA-108: the pages the query's slug handles name (search/keyword-handles.ts), best chunk each; the keyword arm's rows for them. */
