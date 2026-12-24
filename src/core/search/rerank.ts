@@ -45,6 +45,8 @@ export interface RerankerOpts {
    * stamps it as the `rerank_failed` degraded stage. Best-effort.
    */
   onFailure?: (reason: RerankFailedReason) => void;
+  /** Set when `timeoutMs` was cut to a caller's remaining time: a timeout then fires this instead of `onFailure` and the failure audit. */
+  onBudgetTimeout?: () => void;
   /** System One reranker call facts (resolved model, rubric semantics). Best-effort. */
   onMeta?: (meta: RerankMeta) => void;
 }
@@ -178,6 +180,10 @@ export async function applyReranker(
     const reason = classifyRerankFailure(err);
     if (reason === 'no_key') {
       try { opts.onSkip?.(reason); } catch { /* caller hook must never break search */ }
+      return results;
+    }
+    if (reason === 'timeout' && opts.onBudgetTimeout) {
+      try { opts.onBudgetTimeout(); } catch { /* caller hook must never break search */ }
       return results;
     }
     const errorSummary = err instanceof Error ? err.message : String(err);

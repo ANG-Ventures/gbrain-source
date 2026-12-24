@@ -43,6 +43,7 @@ import { INCLUDE_META_PARAM, includeFullMeta, leanRetrievalMeta } from '../lean-
 import { buildScoreDetails } from '../search/explain-formatter.ts';
 import { computeTermEvidence } from '../search/term-evidence.ts';
 import { SearchTimings } from '../search/stage-timings.ts';
+import { callerDeadline } from '../search/caller-budget.ts';
 import { searchCostSnapshot, withSearchCost } from '../search/search-cost.ts';
 import { recordSearchOutcomeRetrievalMeta, recordSearchOutcomeScope, runIsolatedSearchOutcome, setSearchOutcomeQueryFamily, trackSearchArm, withoutSearchOutcomeTracking, withSearchOutcome } from '../search/outcome-telemetry.ts';
 import { withSearchConnectionBudget } from '../search/connection-budget.ts';
@@ -753,7 +754,7 @@ const search: Operation = {
   },
   handler: async (ctx, p) => {
     const startedAt = Date.now();
-    const timings = new SearchTimings();
+    const timings = new SearchTimings(), deadline = await callerDeadline(ctx.engine, ctx.auth?.clientName, startedAt);
     const setup = <T>(work: () => Promise<T>) => timings.stage('setup', work);
     const queryText = p.query as string;
     const limit = (p.limit as number) > 0 ? p.limit as number : 20;
@@ -862,7 +863,7 @@ const search: Operation = {
       recency: p.recency as 'off' | 'on' | 'strong' | undefined, ...dateBounds,
       decide: { remote: appliesRemoteReadPolicy(ctx.remote) },
       ...(plan?.rankCut ? { pageRankCut: plan.rankCut } : {}),
-      _timings: timings,
+      _timings: timings, ...deadline,
     };
     const found = await hybridSearchCached(ctx.engine, queryText, {
       ...searchOpts, anyWordFill: true, onMeta: (m) => { capturedMeta = m; }, explain: p.explain === true, explainTarget: explainPrep?.trace,
@@ -984,7 +985,7 @@ const query: Operation = {
   },
   handler: async (ctx, p) => {
     const startedAt = Date.now();
-    const timings = new SearchTimings();
+    const timings = new SearchTimings(), deadline = await callerDeadline(ctx.engine, ctx.auth?.clientName, startedAt);
     const setup = <T>(work: () => Promise<T>) => timings.stage('setup', work);
     const expandParam = typeof p.expand === 'boolean' ? p.expand : undefined;
     const detail = (p.detail as 'low' | 'medium' | 'high') || undefined;
@@ -1150,7 +1151,7 @@ const query: Operation = {
       autocut: typeof p.autocut === 'boolean' ? (p.autocut as boolean) : pagePlanHits(plan).autocut,
       // v0.43 — relational recall override. Omitted = smart default (mode bundle).
       relationalRetrieval: typeof p.relational === 'boolean' ? (p.relational as boolean) : undefined,
-      explain: p.explain === true, explainTarget: explainPrep?.trace, _timings: timings,
+      explain: p.explain === true, explainTarget: explainPrep?.trace, _timings: timings, ...deadline,
     }).finally(searchDone.resolve);
     const opStages = queryOpStages(ctx, p, ops.cleanQuery, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators: ops, dateBounds });
     const reference = await opStages(withoutFill(found), true);
@@ -1212,7 +1213,7 @@ const query: Operation = {
             ...dateBounds,
             crossModal: p.cross_modal as 'text' | 'image' | 'both' | 'auto' | undefined,
             embeddingColumn: embeddingColumnParam,
-            onMeta: (m) => { escalatedMeta = m; }, _timings: timings,
+            onMeta: (m) => { escalatedMeta = m; }, _timings: timings, ...deadline,
           }));
           const regraded = gradeRetrievalConfidence(escalated, { query: ops.cleanQuery });
           crag.escalated = true;

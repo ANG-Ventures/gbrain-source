@@ -53,6 +53,7 @@ export const DEGRADED_STAGE_GUIDANCE: Readonly<Record<RecallStage, StageGuidance
   cache_prestamp: { why: 'this answer came from a cache entry whose original degradation is unknown', fix: null },
   rerank_passthrough: { why: 'the reranker returned nothing usable, so results keep their fused order', fix: null },
   rerank_failed: { why: 'reranking failed, so results keep their fused order', fix: null },
+  rerank_budget: { why: 'the time budget set for this caller left too little time to rerank, so results keep their fused order', fix: null },
   keyword_relaxed_carried: { why: 'keyword matching was relaxed to find anything at all', fix: null },
   safe_index_pending: { why: 'some pages in scope are still being safety-indexed for agent readers and are withheld until that finishes', fix: 'doctor' },
   vector_candidates_incomplete: { why: 'vector search hit its candidate limit or deadline, so some semantic matches can be missing', fix: null },

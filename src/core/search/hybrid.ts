@@ -40,6 +40,7 @@ import { textArmsNonEmpty, type VectorArm, type FusionListEntry } from './fusion
 import { type MetadataBoostGate } from './metadata-boost-gate.ts';
 import { enforceTokenBudget } from './token-budget.ts';
 import { semanticResultCacheAvailable } from './query-cache.ts';
+import { cutByCallerBudget } from './caller-budget.ts';
 import { normalizePaging, resolveHybridRequest } from './hybrid/request.ts';
 import { prepareSemanticCache, resolveCacheSearchMode, semanticCacheSkipped, serveSemanticCacheHit } from './hybrid/cache-stages.ts';
 import { buildPostFusionOpts, joinVectorSide, resolveEarlyModality, resolveModalityAndQueries, runLexicalAndRelational, startVectorSide } from './hybrid/arms.ts';
@@ -973,6 +974,8 @@ export interface HybridSearchOpts extends SearchOpts {
   _embeddingOptedOut?: boolean;
   /** INTERNAL — the op's per-request stage-timing collector (search/stage-timings.ts); absent = untimed. */
   _timings?: StageTimer;
+  /** Date.now() ms by which reranking must end (`search.caller_budget_ms`, search/caller-budget.ts); absent = no budget. */
+  deadlineAt?: number;
 
   /**
    * Hermetic eval canaries/CI — non-semantic embeddings. When set, the query
@@ -1377,7 +1380,8 @@ export async function hybridSearchCached(
     cacheStatus === 'miss' &&
     queryEmbedding &&
     results.length > 0 &&
-    (innerMeta?.vector_enabled ?? false)
+    (innerMeta?.vector_enabled ?? false) &&
+    !cutByCallerBudget(finalMeta.degraded)
   ) {
     // v0.48.2: `reranker_skipped` is a CONFIG state (no provider key / dead
     // provider), not a transient provider limp — the result set is complete,

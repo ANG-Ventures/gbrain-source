@@ -7686,6 +7686,7 @@ var init_config = __esm(() => {
     "search.hnsw_iterative_scan",
     "search.vector_halfvec_index",
     "search.cjk_keyword_deadline_ms",
+    "search.caller_budget_ms",
     "search.keyword_statement_timeout_ms",
     "search.keyword_timeout_negative_cache_seconds",
     "search.vector_bounded_fallback",

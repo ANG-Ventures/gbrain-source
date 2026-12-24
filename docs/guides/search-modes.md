@@ -203,6 +203,14 @@ Several of the knobs deserve a sentence:
   stays under `keyword_statement_timeout_ms` and returns no rows when cut). Either
   cut reports `keyword_candidates_incomplete` instead of an error; another value is refused
   with exit 2.
+- **`caller_budget_ms`** (config key `search.caller_budget_ms`, a JSON object
+  of client name to milliseconds, unset by default; for example
+  `gbrain config set search.caller_budget_ms '{"acme-example":12000}'`) is for
+  a client that gives up after a fixed time. Its `search` and `query` calls
+  rerank only in the time left since the call started; when that runs out the
+  results keep their fused order and report `rerank_budget`. It bounds
+  reranking only: slow retrieval can still pass the budget. Other clients are
+  unaffected, and a value that is not a positive number is ignored.
 - **`keyword_statement_timeout_ms`** (Postgres only; config key
   `search.keyword_statement_timeout_ms`, integer milliseconds, default 8000,
   range 1000 to 60000; for example

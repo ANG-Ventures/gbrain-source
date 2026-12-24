@@ -2168,7 +2168,7 @@ export const DEGRADED_STAGES = [
   'cache_prestamp',
   'reranker_skipped',
   'rerank_passthrough',
-  'rerank_failed',
+  'rerank_failed', 'rerank_budget', // rerank_budget: search.caller_budget_ms left too little time to rerank
   'keyword_relaxed_carried',
   'safe_index_pending',
   'vector_candidates_incomplete',
@@ -2196,7 +2196,7 @@ export const DEGRADED_REASONS = [
   // #4648 — rerank_passthrough reasons (mirror RerankPassThroughReason).
   'empty_result_set',
   'malformed_shape',
-  'budget', 'rate_limited', 'unreachable', 'auth', // rerank_failed reasons (mirror RerankFailedReason)
+  'budget', 'rate_limited', 'unreachable', 'auth', 'budget_exhausted', // rerank_failed reasons (mirror RerankFailedReason); budget_exhausted: rerank_budget, no time left to start the call
   'candidate_budget',
   'bounds_exceeded',
   'iterative_scan_unavailable',

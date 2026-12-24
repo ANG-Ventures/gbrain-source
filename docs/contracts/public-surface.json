@@ -2799,6 +2799,7 @@
     "search.cache.enabled",
     "search.cache.similarity_threshold",
     "search.cache.ttl_seconds",
+    "search.caller_budget_ms",
     "search.chunk_fts_candidate_cap",
     "search.cjk_keyword_deadline_ms",
     "search.collapse",

@@ -25,6 +25,7 @@ import { searchSalvageEnabled } from '../token-budget.ts';
 import { isDatetimeInputError, warnOncePerProcess } from '../../utils.ts';
 import { withUrgentSearchConnections } from '../connection-budget.ts';
 import { hasCJK } from '../../cjk.ts';
+import { capLexicalQuery } from '../caller-budget.ts';
 import { compileVariantWebsearchQuery, filterExcludedRows } from '../query-operators.ts';
 import { recordSearchArmAttempt, recordSearchArmStatus, trackSearchArm } from '../outcome-telemetry.ts';
 
@@ -59,7 +60,7 @@ export async function runLexicalArms(
   expandedQueries?: readonly string[],
 ): Promise<LexicalArms> {
   const { engine, query, operators, opts, searchOpts, identityTierOpts, degraded } = req;
-  const lexicalQuery = req.lexicalQuery ?? query;
+  const lexicalQuery = capLexicalQuery(req.lexicalQuery ?? query);
   // Run keyword search (always available, no API key needed).
   //
   // v0.36 cross-modal (D9): skip keyword for 'image'-only modality. Image

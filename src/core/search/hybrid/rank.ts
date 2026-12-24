@@ -25,6 +25,7 @@ import { collapseResults, prefetchPageFacts } from '../collapse.ts';
 import { applyGeneratedDemotion, readGeneratedPages } from '../provenance-demotion.ts';
 import { applyPostCollapseStubPriors, applyRankPriors, postCollapseStubPriorForRow } from '../rank-priors.ts';
 import { type RerankFailedReason, type RerankPassThroughReason, type RerankSkipReason, type RerankerOpts, applyReranker } from '../rerank.ts';
+import { rerankWindow } from '../caller-budget.ts';
 import { getRerankerModel, requireConfig, type RerankMeta } from '../../ai/gateway.ts';
 import { rerankerReadiness } from '../../ai/reranker-readiness.ts';
 import { applyEvidenceGate, recordRerankReceipts, startRerankShadow } from '../decide-stage.ts';
@@ -884,7 +885,7 @@ export async function rerankAndPin(
     embeddingColumn?: string;
   },
 ) {
-  const { engine, query, resolvedMode, degraded } = req;
+  const { engine, query, opts, resolvedMode, degraded } = req;
   // v0.35.0.0+: cross-encoder reranker. Slots between dedup and slice so the
   // reranker sees the full candidate pool (its own topNIn caps how many
   // get sent upstream). Fail-open: any error returns deduped unchanged.
@@ -917,7 +918,9 @@ export async function rerankAndPin(
   identityPending.catch(() => undefined); // silent-read-ok: marks the rejection handled only; the same promise is awaited below and rethrows there
   gatePending.catch(() => undefined); // silent-read-ok: marks the rejection handled only; the same promise is awaited below and rethrows there
 
-  const rerankerReady = !egressDenied && canExecuteReranker(rerankerOpts, rerankModel);
+  const rerankerUsable = !egressDenied && deduped.length > 0 && canExecuteReranker(rerankerOpts, rerankModel);
+  // The pool reads below only feed the reranker, so a caller whose time is gone skips them too.
+  const rerankerReady = rerankerUsable && !rerankWindow(opts?.deadlineAt, rerankerOpts.timeoutMs).skip;
   let rerankInput = deduped;
   let effectiveTopNIn = rerankerOpts.topNIn;
   if (rerankerReady && effectiveModality !== 'image' && deduped.length > 0) {
@@ -969,15 +972,24 @@ export async function rerankAndPin(
     ? rerankerOpts.topNOut
     : null;
 
+  // Read again here: the pool reads above used some of the caller's time.
+  const window = rerankerUsable && !egressDenied ? rerankWindow(opts?.deadlineAt, rerankerOpts.timeoutMs) : null;
+  const outOfTime = rerankerUsable && !egressDenied && (!rerankerReady || window?.skip === true);
+  if (outOfTime) { s1Failure = 'caller_budget'; pushDegraded(degraded, 'rerank_budget', 'budget_exhausted'); }
+  const callerCapped = window?.skip === false && window.budgetCapped;
+  const callTimeoutMs = (window?.skip === false ? window.timeoutMs : rerankerOpts.timeoutMs) ?? resolvedMode.reranker_timeout_ms;
+  const decideLeftMs = s1?.effective === 'on' ? Math.max(1, req.decide!.budget.remaining()) : Infinity;
+
   // System One S1 (search/decide-stage.ts): Jev shadow scoring starts in
   // parallel; `on` mode writes receipts. Both are no-ops when the slot is off.
-  const s1Shadow = startRerankShadow(req.decide, query, rerankInput.slice(0, rerankerOpts.enabled ? effectiveTopNIn : resolvedMode.reranker_top_n_in), rerankerOpts.timeoutMs ?? resolvedMode.reranker_timeout_ms);
-  const reranked = rerankerOpts.enabled && !egressDenied && effectiveTopNIn > 0
+  const s1Shadow = outOfTime ? null : startRerankShadow(req.decide, query, rerankInput.slice(0, rerankerOpts.enabled ? effectiveTopNIn : resolvedMode.reranker_top_n_in), callTimeoutMs);
+  const reranked = rerankerOpts.enabled && !egressDenied && !outOfTime && effectiveTopNIn > 0
     ? await applyReranker(query, rerankInput, {
         ...(rerankerOpts as any),
         topNIn: effectiveTopNIn,
         ...(deferredTopNOut !== null ? { topNOut: null } : {}),
-        ...(s1?.effective === 'on' ? { timeoutMs: Math.max(1, Math.min(rerankerOpts.timeoutMs ?? resolvedMode.reranker_timeout_ms, req.decide!.budget.remaining())) } : {}),
+        ...(callerCapped || s1?.effective === 'on' ? { timeoutMs: Math.max(1, Math.min(callTimeoutMs, decideLeftMs)) } : {}),
+        ...(callerCapped && callTimeoutMs <= decideLeftMs ? { onBudgetTimeout: () => { s1Failure = 'caller_budget'; pushDegraded(degraded, 'rerank_budget', 'timeout'); } } : {}),
         onSkip: (reason: RerankSkipReason) => { s1Failure = reason; pushDegraded(degraded, 'reranker_skipped', reason); },
         onFailure: (reason: RerankFailedReason) => { s1Failure = reason; pushDegraded(degraded, 'rerank_failed', reason); },
         onPassThrough: (reason: RerankPassThroughReason) => {
@@ -994,7 +1006,7 @@ export async function rerankAndPin(
     ? egressDenied && gate.meta.eligible
       ? { mode: gate.meta.mode, candidates: gate.meta.candidates, would_skip: false, provider_called: false, eligible: false, ineligible_reason: 'egress_denied' }
       : gate.meta.eligible
-        ? { ...gate.meta, provider_called: s1Failure !== 'no_key' }
+        ? { ...gate.meta, provider_called: s1Failure !== 'no_key' && !outOfTime }
         : gate.meta
     : undefined;
   if (s1 && rerankerOpts.enabled) recordRerankReceipts(req.decide, query, reranked.slice(0, effectiveTopNIn).filter((r) => s1Failure !== undefined || r.rerank_score !== undefined), s1Meta, s1Failure);
