@@ -13,9 +13,9 @@ Four tiers:
 | Tier | Purpose | Default | Examples |
 |---|---|---|---|
 | `utility` | fast classification, expansion, verdict, dedup | `claude-haiku-5-5` | query expansion, facts contradiction classifier, dream triage judge (prefers `models.dream.triage`) |
-| `reasoning` | default chat, synthesis, generation | `claude-sonnet-5-5` | gateway chat, dream synthesize, patterns, facts extraction |
-| `deep` | slow, expensive reasoning | `claude-opus-5-5` | `gbrain think`, auto-think, cross-modal eval slot B |
-| `subagent` | multi-turn tool loop (capability-gated) | `claude-sonnet-5-5` | `gbrain agent run` |
+| `reasoning` | default chat, synthesis, generation | `claude-sonnet-5-6` | gateway chat, dream synthesize, patterns, facts extraction |
+| `deep` | slow, expensive reasoning | `claude-opus-5-6` | `gbrain think`, auto-think, cross-modal eval slot B |
+| `subagent` | multi-turn tool loop (capability-gated) | `claude-sonnet-5-6` | `gbrain agent run` |
 
 The Default column shows the Anthropic defaults — used when
 `ANTHROPIC_API_KEY` is present (Anthropic wins when both keys exist) and kept
@@ -61,7 +61,7 @@ gbrain config set models.tier.reasoning opus
 gbrain config set models.tier.deep opus
 
 # Custom alias, then use it everywhere
-gbrain config set models.aliases.frontier anthropic:claude-opus-5-5
+gbrain config set models.aliases.frontier anthropic:claude-opus-5-6
 gbrain config set models.default frontier
 ```
 

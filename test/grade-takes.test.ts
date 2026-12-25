@@ -319,8 +319,8 @@ describe('runPhaseGradeTakes — phase integration', () => {
 
   test('cache hit: (take, prompt, judge, evidence_sig) match → skip', async () => {
     const takes = [buildTake({ id: 1, sinceDate: '2023-01-01' })];
-    const sig = evidenceSignature('mock evidence body', 'claude-sonnet-5-5');
-    const cached = new Set([`1|${GRADE_TAKES_PROMPT_VERSION}|claude-sonnet-5-5|${sig}`]);
+    const sig = evidenceSignature('mock evidence body', 'claude-sonnet-5-6');
+    const cached = new Set([`1|${GRADE_TAKES_PROMPT_VERSION}|claude-sonnet-5-6|${sig}`]);
     const { engine } = buildMockEngine({ takes, cachedGrades: cached });
     let judgeCalls = 0;
     const judge: JudgeFn = async () => {
@@ -731,14 +731,14 @@ describe('grade_takes judge config, diagnostics, and budget alignment (#10938)',
     expect(JSON.parse(store.get('grade_takes.parse_backoff') ?? '{}')['903']).toBeUndefined();
   });
 
-  test('native anthropic claude-opus-5-5 and claude-fable-5* send adaptive thinking at effort low with a 4096 cap, never thinking:off, while sonnet keeps thinking:off', async () => {
+  test('native anthropic Opus 5.5/5.6, Sonnet 5.6 and claude-fable-5* send adaptive thinking at effort low with a 4096 cap, never thinking:off, while Sonnet 5.5 keeps thinking:off', async () => {
     const { resolveGradeJudgeCallOptions, gradeJudgeCallOptsSig, GRADE_TAKES_JUDGE_MAX_TOKENS } = await import('../src/core/cycle/grade-takes.ts');
     const adaptive = {
       maxTokens: 4096,
       providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort: 'low' } },
       budgetedOutputTokens: 4096,
     } as const;
-    const adaptiveOnly = ['anthropic:claude-opus-5-5', 'anthropic:claude-opus-5-5-20261015', 'anthropic:claude-fable-5', 'anthropic:claude-fable-5-1', 'anthropic:claude-fable-5-2'];
+    const adaptiveOnly = ['anthropic:claude-opus-5-6', 'anthropic:claude-sonnet-5-6', 'anthropic:claude-opus-5-5', 'anthropic:claude-opus-5-5-20261015', 'anthropic:claude-fable-5', 'anthropic:claude-fable-5-1', 'anthropic:claude-fable-5-2'];
     for (const model of adaptiveOnly) {
       const callOpts = resolveGradeJudgeCallOptions(model);
       expect(callOpts).toEqual(adaptive);
@@ -804,7 +804,7 @@ describe('grade_takes judge config, diagnostics, and budget alignment (#10938)',
     for (let i = 0; i < 502; i++) {
       backoffMap[String(2000 + i)] = {
         evidence_sig: 'old-sig',
-        judge_model_id: 'claude-sonnet-5-5',
+        judge_model_id: 'claude-sonnet-5-6',
         prompt_version: GRADE_TAKES_PROMPT_VERSION,
         claim_sig: takeClaimSig(allTakes[i]!),
         attempts: 1,
@@ -1067,7 +1067,7 @@ describe('grade_takes Pass-2 regressions (#10923, #10938)', () => {
     for (let i = 0; i < totalParked; i++) {
       backoffMap[String(50_000 + i)] = {
         evidence_sig: 'old-sig',
-        judge_model_id: 'claude-sonnet-5-5',
+        judge_model_id: 'claude-sonnet-5-6',
         prompt_version: GRADE_TAKES_PROMPT_VERSION,
         claim_sig: takeClaimSig(allTakes[i]!),
         attempts: 4,
