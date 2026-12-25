@@ -2,12 +2,13 @@ import type { Recipe } from '../types.ts';
 
 /**
  * The Claude model whose list price and judge identity stand in for a
- * family alias the CLI resolves itself. Never sent to the CLI: the CLI picks
- * the version, so this only needs a priced row of the same family.
+ * family alias the CLI resolves itself. Never sent to the CLI, which picks the
+ * version. Name the version the CLI resolves each alias to (Claude Code 2.1.354,
+ * checked 2026-12-24); each id needs a row in CANONICAL_PRICING.
  */
 export const CLAUDE_CLI_ALIAS_REFERENCE_MODEL: Readonly<Record<string, string>> = {
-  sonnet: 'claude-sonnet-5-5',
-  opus: 'claude-opus-5-5',
+  sonnet: 'claude-sonnet-5-6',
+  opus: 'claude-opus-5-6',
 };
 
 /**

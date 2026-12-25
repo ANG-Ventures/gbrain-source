@@ -123,7 +123,7 @@ describe('claude-cli recipe registration', () => {
   test('sonnet and opus reach the CLI as its own aliases and still price', async () => {
     const { resolveRecipe } = await import('../src/core/ai/model-resolver.ts');
     const { priceFor } = await import('../src/core/budget/reservation-cost.ts');
-    for (const [alias, reference] of [['sonnet', 'claude-sonnet-5-5'], ['opus', 'claude-opus-5-5']] as const) {
+    for (const [alias, reference] of [['sonnet', 'claude-sonnet-5-6'], ['opus', 'claude-opus-5-6']] as const) {
       expect(resolveRecipe(`claude-cli:${alias}`).parsed.modelId).toBe(alias);
       const priced = priceFor(`claude-cli:${alias}`, 'chat');
       expect(priced).not.toBeNull();

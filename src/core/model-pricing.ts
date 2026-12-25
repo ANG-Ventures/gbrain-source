@@ -162,13 +162,17 @@ export const ANTHROPIC_CACHE_READ_MULT_OVERRIDES: Record<string, number> = {
   // Sonnet 5.5 bills cache hits at 0.05x base input ($0.10/MTok on $2),
   // checked 2026-11-19 against the published Sonnet 5.5 price list (#9775).
   'anthropic:claude-sonnet-5-5': 0.05,
+  // Opus 5.6 ($0.20/MTok on $4) and Sonnet 5.6 ($0.10/MTok on $2) bill cache
+  // hits at 0.05x, checked 2026-12-24 against platform.claude.com's pricing page.
+  'anthropic:claude-opus-5-6': 0.05,
+  'anthropic:claude-sonnet-5-6': 0.05,
 };
 
 /**
  * Version stamp for CANONICAL_PRICING (shared across local usage ledgers and
  * pricing responses; bump whenever a rate or tier in CANONICAL_PRICING changes).
  */
-export const CANONICAL_PRICING_VERSION = '2026-12-11.v1' as const;
+export const CANONICAL_PRICING_VERSION = '2026-12-24.v1' as const;
 
 /**
  * Canonical price table. Keys are provider-prefixed (`provider:model`),
@@ -188,6 +192,11 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
   'anthropic:claude-fable-5-1':           anthro(10.00, 50.00, ANTHROPIC_CACHE_READ_MULT_OVERRIDES['anthropic:claude-fable-5-1']),
   // Fable 5.2: $8 in / $40 out, cache writes 1.25x ($10), checked 2026-11-22.
   'anthropic:claude-fable-5-2':           anthro( 8.00, 40.00, ANTHROPIC_CACHE_READ_MULT_OVERRIDES['anthropic:claude-fable-5-2']),
+  // Opus 5.6: $4 in / $20 out, cache writes 1.25x ($5); fast mode ($8/$40) is
+  // not modeled. Sonnet 5.6: $2 in / $10 out, cache writes 1.25x ($2.50).
+  // platform.claude.com/docs/en/about-claude/pricing, checked 2026-12-24.
+  'anthropic:claude-opus-5-6':            anthro( 4.00, 20.00, ANTHROPIC_CACHE_READ_MULT_OVERRIDES['anthropic:claude-opus-5-6']),
+  'anthropic:claude-sonnet-5-6':          anthro( 2.00, 10.00, ANTHROPIC_CACHE_READ_MULT_OVERRIDES['anthropic:claude-sonnet-5-6']),
   // Opus 4.x/5: $5 in / $25 out. Opus 5 (new generation) shares the same
   // per-token rate as 4.8 (released 2026-05-28) — closes gbrain#1819.
   // Opus 5.5 (released 2026-09-22): $4 in / $20 out, cache writes 1.25x
