@@ -1457,6 +1457,11 @@ describeE2E('E2E: RLS Verification', () => {
           status         TEXT        NOT NULL DEFAULT 'held'
         )
       `);
+      // The CASCADE drop took v12's index too, and initSchema does not re-run v12.
+      await conn.unsafe(`
+        CREATE INDEX IF NOT EXISTS idx_budget_reservations_expires
+          ON budget_reservations(expires_at) WHERE status = 'held'
+      `);
       // Enable RLS on the recreated tables so the "every public table has
       // RLS" assertion earlier in this block stays green if re-run.
       await conn.unsafe(`ALTER TABLE budget_ledger ENABLE ROW LEVEL SECURITY`);
