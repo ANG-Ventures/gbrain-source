@@ -212,7 +212,7 @@ const EV_LEGACY_PRE_CACHE = makeEvent({
   cacheStatus: 'unknown-legacy',
 });
 
-export const WAVE1B_FIXTURES_SHA256 = '7bed529ddcf12a37c29ec27bd365c8417f1729e2933114e2882325c3b2faf503';
+export const WAVE1B_FIXTURES_SHA256 = '868d3ff10dc3d36c18da0952a878eb5f9279fb87232dd83c66e3e4cd08339306';
 
 export const WAVE1B_FIXTURES = {
   contract_version: 'v1' as const,
