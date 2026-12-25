@@ -4,6 +4,8 @@
     {"path": "src/commands/enrich.ts", "reason": "The --model help line suggests Claude Haiku 5.5 for cheap bulk runs; upstream still suggests the older Haiku 4.5, although its own default is already 5.5.", "pr": "Kyzcreig/gbrain#17", "verdict": "upstream-pending"},
     {"path": "src/commands/eval-cross-modal.ts", "reason": "Judge de-duplication compares `claude-cli:sonnet` and `claude-cli:opus` by the model in the recipe's reference map, because those aliases no longer resolve to a full model id.", "pr": "#99", "verdict": "upstream-pending"},
     {"path": "src/commands/maintain.ts", "reason": "Adds `gbrain maintain --embed-only`, which embeds waiting chunks and stops at the daily spending cap.", "pr": "#83", "verdict": "upstream-pending"},
+    {"path": "src/commands/think.ts", "reason": "A think no model answered is an error: the CLI exits non-zero and names the HTTP status and provider code instead of printing a stub answer.", "pr": "#104", "verdict": "upstream-pending"},
+    {"path": "src/core/ai/chat-usage.ts", "reason": "A think no model answered is an error: adds the zero-token ledger row (phase `think:failed:<status>:<code>`) a failed think call leaves.", "pr": "#104", "verdict": "upstream-pending"},
     {"path": "src/core/ai/openai-latest.ts", "reason": "Lets gpt-6.1-terra be picked automatically as the routine model; upstream leaves it out of automatic picks.", "pr": "#86", "verdict": "keep"},
     {"path": "src/core/ai/recipes/claude-cli.ts", "reason": "The `sonnet` and `opus` aliases reach the Claude CLI unchanged, so the CLI picks the version; upstream rewrites them to the retired 5.5 ids. Adds the reference map that cost caps and judge de-duplication use instead.", "pr": "#99", "verdict": "upstream-pending"},
     {"path": "src/core/budget/reservation-cost.ts", "reason": "Cost caps price `claude-cli:sonnet` and `claude-cli:opus` at the list rate of the model in the recipe's reference map; without it the two aliases have no price and a capped run is refused.", "pr": "#99", "verdict": "upstream-pending"},
@@ -13,6 +15,8 @@
     {"path": "src/core/maintenance/run.ts", "reason": "Runs the capped embedding step on its own for `gbrain maintain --embed-only` and reports what is left.", "pr": "#83", "verdict": "upstream-pending"},
     {"path": "src/core/model-pricing.ts", "reason": "Adds the published list prices of Claude Opus 5.6 and Sonnet 5.6, the models the claude-cli reference map names.", "pr": "#99", "verdict": "upstream-pending"},
     {"path": "src/core/ops/search.ts", "reason": "Per-caller search budget: the search and query operations look up the caller's time limit and pass it on.", "pr": "#6", "verdict": "upstream-pending"},
+    {"path": "src/core/ops/takes.ts", "reason": "A think no model answered is an error: the MCP think operation returns the error, so the request log says `error`.", "pr": "#104", "verdict": "upstream-pending"},
+    {"path": "src/core/ops/usage.ts", "reason": "A think no model answered is an error: the coverage note says failed think calls are counted under a `:failed:` phase.", "pr": "#104", "verdict": "upstream-pending"},
     {"path": "src/core/pglite-engine.ts", "reason": "Turns on page-join-only keyword queries for PGLite; the title check turned on in the same lines is upstream's own newer code (9fc2c28c5c).", "pr": "#96", "verdict": "upstream-pending"},
     {"path": "src/core/rust-engine/store-members/private-provenance.ts", "reason": "Per-caller search budget: adds the deadline to the list of known search options.", "pr": "#20", "verdict": "upstream-pending"},
     {"path": "src/core/search/caller-budget.ts", "reason": "Per-caller search budget: the fork's own file, holding the time limit per caller and the 2,000-character limit on keyword search text.", "pr": "#6", "verdict": "upstream-pending"},
@@ -23,6 +27,8 @@
     {"path": "src/core/search/keyword-title-prefix.ts", "reason": "Upstream's own newer title check (9fc2c28c5c), taken before the release that contains it.", "pr": "#96", "verdict": "drop-at-next-merge"},
     {"path": "src/core/search/projection-statistics.ts", "reason": "Upstream's own newer index clean-up after a full ANALYZE (9fc2c28c5c), taken before the release that contains it.", "pr": "#96", "verdict": "drop-at-next-merge"},
     {"path": "src/core/search/rerank.ts", "reason": "Per-caller search budget: a rerank stopped by the caller's time limit is not recorded as a reranker failure.", "pr": "#6", "verdict": "upstream-pending"},
+    {"path": "src/core/think/index.ts", "reason": "A think no model answered is an error: a refused call is labelled as failed and counted; upstream turns it into a \"(no LLM available ...)\" answer.", "pr": "#104", "verdict": "upstream-pending"},
+    {"path": "src/core/think/no-answer.ts", "reason": "A think no model answered is an error: the fork's own file, holding the error and the status and code it names.", "pr": "#104", "verdict": "upstream-pending"},
     {"path": "src/core/types.ts", "reason": "Per-caller search budget: adds the names used to report that reranking ran out of time.", "pr": "#6", "verdict": "upstream-pending"},
     {"path": "src/shadow/adapter-digests.generated.ts", "reason": "Generated checksum that changes because the fork edits private-provenance.ts.", "pr": "#86", "verdict": "upstream-pending"}
   ]
