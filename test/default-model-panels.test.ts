@@ -40,10 +40,10 @@ describe('takes-quality DEFAULT_MODEL_PANEL ↔ recipe consistency', () => {
     }
   });
 
-  test('panel pins the 3-provider frontier defaults (Gemini 4 Neon, Opus 5.5, DeepSeek V4 Pro)', () => {
+  test('panel pins the 3-provider frontier defaults (Gemini 4 Neon, Opus 5.6, DeepSeek V4 Pro)', () => {
     expect([...DEFAULT_MODEL_PANEL]).toEqual([
       'google:gemini-4-neon',
-      'anthropic:claude-opus-5-5',
+      'anthropic:claude-opus-5-6',
       'deepseek:deepseek-v4-pro',
     ]);
   });

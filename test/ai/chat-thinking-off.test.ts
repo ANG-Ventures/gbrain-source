@@ -334,7 +334,7 @@ describe('judge preflight estimates price the cap chat() sends (W9F item 5)', ()
     expect(neonWireBody?.generationConfig?.thinkingConfig).toEqual({ thinkingLevel: 'low' });
     expect(sent).toEqual({
       'google:gemini-4-neon': THINKING_MODEL_MAX_OUTPUT_TOKENS,
-      'anthropic:claude-opus-5-5': tq.JUDGE_ADAPTIVE_MAX_TOKENS,
+      'anthropic:claude-opus-5-6': tq.JUDGE_ADAPTIVE_MAX_TOKENS,
       'deepseek:deepseek-v4-pro': 2000,
       'openai:gpt-5': THINKING_MODEL_MAX_OUTPUT_TOKENS,
     });
@@ -366,7 +366,7 @@ describe('judge preflight estimates price the cap chat() sends (W9F item 5)', ()
     expect(neonWireBody?.generationConfig?.thinkingConfig).toEqual({ thinkingLevel: 'low' });
     expect(sent).toEqual({
       'google:gemini-4-neon': THINKING_MODEL_MAX_OUTPUT_TOKENS,
-      'anthropic:claude-opus-5-5': cm.CROSS_MODAL_ADAPTIVE_MAX_TOKENS,
+      'anthropic:claude-opus-5-6': cm.CROSS_MODAL_ADAPTIVE_MAX_TOKENS,
       'deepseek:deepseek-v4-pro': 4000,
       'openai:gpt-5': THINKING_MODEL_MAX_OUTPUT_TOKENS,
     });
@@ -375,7 +375,7 @@ describe('judge preflight estimates price the cap chat() sends (W9F item 5)', ()
     expect(cm.estimateCost(cm.DEFAULT_SLOTS, 1, 4000).notes)
       .toEqual([
         `(google:gemini-4-neon): cannot turn thinking off; its calls send and are priced at a ${THINKING_MODEL_MAX_OUTPUT_TOKENS}-token output cap`,
-        `(anthropic:claude-opus-5-5): cannot turn thinking off; its calls send and are priced at a ${cm.CROSS_MODAL_ADAPTIVE_MAX_TOKENS}-token output cap`,
+        `(anthropic:claude-opus-5-6): cannot turn thinking off; its calls send and are priced at a ${cm.CROSS_MODAL_ADAPTIVE_MAX_TOKENS}-token output cap`,
       ]);
   });
 });

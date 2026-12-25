@@ -53,8 +53,8 @@ import { runPhaseSkillopt } from '../../src/core/skillopt/cycle-phase.ts';
 import { buildSkillOptJobData, runSkillOptJob } from '../../src/core/skillopt/job.ts';
 import { resolveSkillOptModels, type SkillOptModelFlags, type SkillOptModels } from '../../src/core/skillopt/models-plan.ts';
 
-const OPUS = 'anthropic:claude-opus-5-5';
-const SONNET = 'anthropic:claude-sonnet-5-5';
+const OPUS = 'anthropic:claude-opus-5-6';
+const SONNET = 'anthropic:claude-sonnet-5-6';
 const HAIKU = 'anthropic:claude-haiku-5-5';
 
 let engine: PGLiteEngine;

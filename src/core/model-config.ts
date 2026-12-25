@@ -65,8 +65,8 @@ export interface ResolveModelOpts {
  *  cause `resolveRecipe()` to throw "unknown provider" and the queue rejects
  *  the submit. */
 export const DEFAULT_ALIASES: Record<string, string> = {
-  opus:   'anthropic:claude-opus-5-5',
-  sonnet: 'anthropic:claude-sonnet-5-5',
+  opus:   'anthropic:claude-opus-5-6',
+  sonnet: 'anthropic:claude-sonnet-5-6',
   haiku:  'anthropic:claude-haiku-5-5',
   // `gemini` repointed (#2507): `gemini-3-pro` only ever existed as a preview
   // id (`gemini-3-pro-preview`) and was shut down — it was never chat-listed
@@ -94,9 +94,9 @@ export const DEFAULT_ALIASES: Record<string, string> = {
  */
 export const TIER_DEFAULTS: Record<ModelTier, string> = {
   utility:   'anthropic:claude-haiku-5-5',
-  reasoning: 'anthropic:claude-sonnet-5-5',
-  deep:      'anthropic:claude-opus-5-5',
-  subagent:  'anthropic:claude-sonnet-5-5',
+  reasoning: 'anthropic:claude-sonnet-5-6',
+  deep:      'anthropic:claude-opus-5-6',
+  subagent:  'anthropic:claude-sonnet-5-6',
 };
 
 /**

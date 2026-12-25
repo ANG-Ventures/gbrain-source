@@ -104,7 +104,7 @@ describe('standing-questions mode:full particle-1 default (unit)', () => {
         stubEngine({ 'models.standing_questions': 'anthropic:claude-sonnet-5-5' }),
         { model: 'opus' },
         { mode: 'full' },
-      )).toEqual({ model: 'anthropic:claude-opus-5-5', source: 'cli_flag' });
+      )).toEqual({ model: 'anthropic:claude-opus-5-6', source: 'cli_flag' });
 
       // Explicit models.standing_questions config
       expect(await resolveQuestionModelWithSource(
@@ -154,7 +154,7 @@ describe('standing-questions mode:full particle-1 default (unit)', () => {
         PARTICLE_API_KEY: particleVal,
       }, async () => {
         const r = await resolveQuestionModelWithSource(stubEngine(), { model: null }, { mode: 'full' });
-        expect(r).toEqual({ model: 'anthropic:claude-opus-5-5', source: 'tier_default' });
+        expect(r).toEqual({ model: 'anthropic:claude-opus-5-6', source: 'tier_default' });
       });
     }
 
@@ -192,7 +192,7 @@ describe('standing-questions mode:full particle-1 default (unit)', () => {
     // Keyless
     await withEnv({ ...CLEAN_ENV }, async () => {
       const r = await resolveQuestionModelWithSource(stubEngine(), { model: null }, { mode: 'full' });
-      expect(r).toEqual({ model: 'anthropic:claude-opus-5-5', source: 'tier_default' });
+      expect(r).toEqual({ model: 'anthropic:claude-opus-5-6', source: 'tier_default' });
       expect(chatKeyAvailable(r.model)).toBe(false);
     });
   });
@@ -204,11 +204,11 @@ describe('standing-questions mode:full particle-1 default (unit)', () => {
       PARTICLE_API_KEY: TEST_KEY,
     }, async () => {
       expect(await resolveQuestionModelWithSource(stubEngine(), { model: null }, { mode: 'incremental' }))
-        .toEqual({ model: 'anthropic:claude-opus-5-5', source: 'tier_default' });
+        .toEqual({ model: 'anthropic:claude-opus-5-6', source: 'tier_default' });
       expect(await resolveQuestionModelWithSource(stubEngine(), { model: null }))
-        .toEqual({ model: 'anthropic:claude-opus-5-5', source: 'tier_default' });
+        .toEqual({ model: 'anthropic:claude-opus-5-6', source: 'tier_default' });
       expect(await resolveQuestionModel(stubEngine(), { model: null }))
-        .toBe('anthropic:claude-opus-5-5');
+        .toBe('anthropic:claude-opus-5-6');
     });
   });
 
@@ -304,7 +304,7 @@ describe('standing-questions mode:full particle-1 default (integration)', () => 
       );
       expect(incReceipt.refresh).toMatchObject({ status: 'published', mode: 'incremental' });
       expect(incChat.requests).toHaveLength(1);
-      expect(incChat.requests[0]!.model).toBe('anthropic:claude-opus-5-5');
+      expect(incChat.requests[0]!.model).toBe('anthropic:claude-opus-5-6');
 
       // Explicit full:true refresh -> particle:particle-1
       const fullChat = recordingChat();
@@ -363,7 +363,7 @@ describe('standing-questions mode:full particle-1 default (integration)', () => 
       expect((await getPin(engine, s1.sourceId, slug))?.answer_model).toBe('particle:particle-1');
     });
 
-    // Without PARTICLE_API_KEY, cycle phase falls back cleanly to deep tier (Opus 5.5)
+    // Without PARTICLE_API_KEY, cycle phase falls back cleanly to deep tier (Opus 5.6)
     const p2 = await pinQuestion(localCtx(engine, s2.sourceId), { question: 'Who leads acme-example now?', scope: { entity: ENTITY }, defer: true });
     await engine.executeRaw("UPDATE pinned_questions SET state = 'archived' WHERE source_id <> $1", [s2.sourceId]);
 
@@ -374,9 +374,9 @@ describe('standing-questions mode:full particle-1 default (integration)', () => 
       const phase = await runPhaseStandingQuestions(engine, { dryRun: false, chat: chat.fn });
       expect(phase.details).toMatchObject({ refreshed: 1 });
       expect(chat.requests).toHaveLength(1);
-      expect(chat.requests[0]!.model).toBe('anthropic:claude-opus-5-5');
+      expect(chat.requests[0]!.model).toBe('anthropic:claude-opus-5-6');
       const { slug } = parseQuestionId(p2.receipt.id, s2.sourceId)!;
-      expect((await getPin(engine, s2.sourceId, slug))?.answer_model).toBe('anthropic:claude-opus-5-5');
+      expect((await getPin(engine, s2.sourceId, slug))?.answer_model).toBe('anthropic:claude-opus-5-6');
     });
   });
 
@@ -489,7 +489,7 @@ describe('standing-questions mode:full particle-1 default (integration)', () => 
     }), async () => {
       const report = await buildModelsReport(engine);
       const row = report.per_task.find(r => r.key === 'models.standing_questions')!;
-      expect(row).toMatchObject({ resolved: 'anthropic:claude-opus-5-5', source: 'tier.deep' });
+      expect(row).toMatchObject({ resolved: 'anthropic:claude-opus-5-6', source: 'tier.deep' });
     });
   });
 
@@ -543,7 +543,7 @@ describe('standing-questions mode:full particle-1 default (integration)', () => 
       });
       expect(out1.status).toBe('published');
       expect(chat1.requests).toHaveLength(1);
-      expect(chat1.requests[0]!.model).toBe('anthropic:claude-opus-5-5');
+      expect(chat1.requests[0]!.model).toBe('anthropic:claude-opus-5-6');
       expect(fullToIncMeter.totalSpent).toBeLessThanOrEqual(0.20);
 
       // 2) Incremental ($0 override) -> full (paid particle-1) under a $0.00 cap:
@@ -559,7 +559,7 @@ describe('standing-questions mode:full particle-1 default (integration)', () => 
       const incToFullMeter = new BudgetMeter({
         budgetUsd: 0,
         phase: 'standing_questions',
-        pricingOverrides: { 'anthropic:claude-opus-5-5': { input: 0, output: 0 } },
+        pricingOverrides: { 'anthropic:claude-opus-5-6': { input: 0, output: 0 } },
         auditPath: join(testHome, 'inc-to-full.jsonl'),
       });
       const chat2 = recordingChat();
@@ -733,7 +733,7 @@ describe('standing-questions mode:full particle-1 default (integration)', () => 
         const res = await withEngineScope(anthropicEngine, () =>
           resolveQuestionModelWithSource(anthropicEngine, { model: null }, { mode: 'full' }),
         );
-        expect(res.model).toBe('anthropic:claude-opus-5-5');
+        expect(res.model).toBe('anthropic:claude-opus-5-6');
         expect(res.source).toBe('tier_default');
       });
 

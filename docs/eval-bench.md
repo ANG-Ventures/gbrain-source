@@ -1356,7 +1356,7 @@ a key-aware default can differ from the daemon's.
 |---|---|---|
 | Reader | `models.eval.longmemeval` → `models.tier.reasoning` → `models.default` → `GBRAIN_MODEL` → key-aware reasoning default | `gbrain eval longmemeval --model` |
 | Trajectory extractor | `models.tier.utility` → `models.default` → `GBRAIN_MODEL` → key-aware utility default | the claim extractor; the rows' `methodology_note` names it |
-| Judge slot A / B / C | `models.eval.cross_modal.slot_a` / `slot_b` / `slot_c` (aliases expand), else the panel default `google:gemini-4-neon` / `anthropic:claude-opus-5-5` / `deepseek:deepseek-v4-pro` | `gbrain eval cross-modal --slot-<x>-model` |
+| Judge slot A / B / C | `models.eval.cross_modal.slot_a` / `slot_b` / `slot_c` (aliases expand), else the panel default `google:gemini-4-neon` / `anthropic:claude-opus-5-6` / `deepseek:deepseek-v4-pro` | `gbrain eval cross-modal --slot-<x>-model` |
 
 A slot key always wins, even when its provider has no key here (that slot
 then errors at call time). An unset slot whose default provider has no key on
@@ -1454,7 +1454,7 @@ Cost: two numbers that cover different calls, so neither bounds the other.
 - `est_cost_usd` is the batch's pre-flight estimate for its judge calls
   only (an assumed 5,000 input tokens plus each judge's thinking-off output
   cap per call: 32,000 for `google:gemini-4-neon`, 4,096 for
-  `anthropic:claude-opus-5-5`, and 4,000 for `deepseek:deepseek-v4-pro`). At
+  `anthropic:claude-opus-5-6`, and 4,000 for `deepseek:deepseek-v4-pro`). At
   the fixture's 10 questions it depends on the panel: about $6.20 on the
   default three-provider panel and $2.00 on a sonnet/opus/sonnet panel (the
   #4636 substitute on an Anthropic-only brain). Unpriced judges such as

@@ -10,7 +10,7 @@
 import { describe, expect, test } from 'bun:test';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { generateText } from 'ai';
-import { applyThinkingOff, thinkingOffControl, thinkingOffMaxOutputTokens } from '../../src/core/ai/thinking-off.ts';
+import { applyThinkingOff, isNativeAnthropicAdaptiveOnly, thinkingOffControl, thinkingOffMaxOutputTokens } from '../../src/core/ai/thinking-off.ts';
 
 const REQUESTED = 1500;
 const HEADROOM = 32000;
@@ -51,6 +51,23 @@ describe('Claude 5.5 thinking-off controls (#7567)', () => {
       expect(sent.thinking).toEqual({ type: row.thinking });
       expect(sent.output_config).toEqual({ effort: 'low' });
       expect(sent.max_tokens).toBe(cap);
+    });
+  }
+
+  // Both 5.6 ids answer 400 to `disabled` and to `between_tools`; the SDK does not know them and would send either verbatim.
+  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-6-20270115']) {
+    test(`${model}: adaptive at effort low with room to think, never a rejected thinking type`, async () => {
+      const route = `anthropic:${model}`;
+      expect(isNativeAnthropicAdaptiveOnly(route)).toBe(true);
+      expect(thinkingOffControl(route)?.disables).toBe(false);
+      const options = applyThinkingOff(configured(), route);
+      expect(thinkingOffMaxOutputTokens(route, 16, true, HEADROOM)).toBe(4096);
+      expect(thinkingOffMaxOutputTokens(route, 6000, true, HEADROOM)).toBe(6000);
+      const { sent, warnings } = await sentBody(model, options, 4096);
+      expect(warnings).toEqual([]);
+      expect(sent.thinking).toEqual({ type: 'adaptive' });
+      expect(sent.output_config).toEqual({ effort: 'low' });
+      expect(sent.max_tokens).toBe(4096);
     });
   }
 

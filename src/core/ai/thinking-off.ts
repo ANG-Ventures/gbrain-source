@@ -20,6 +20,10 @@
  *   - Claude Haiku 5.5: `thinking: { type: 'disabled' }` (accepted only at
  *     effort high or below), reasoning off
  *   - older Claude: `thinking: { type: 'disabled' }`, reasoning off
+ *   - Claude Opus 5.6 and Sonnet 5.6: always think; `disabled` and
+ *     `between_tools` are both a 400. They get `thinking: { type: 'adaptive' }`
+ *     at effort low, and a cap of at least CLAUDE_56_MIN_OUTPUT_TOKENS so
+ *     reasoning cannot use up a judge-sized one
  * Claude Opus 5.5 cannot turn thinking off and still gets `disabled` here:
  * pricing it with the thinking headroom puts the default fence-repair model
  * over its default per-page cap, so that row waits on its own fix.
@@ -89,13 +93,18 @@ export interface ThinkingOffControl {
   disables: boolean;
   /** True when a non-disabling route keeps the caller's requested cap instead of raising to headroom. */
   keepRequestedCap?: boolean;
+  /** Smallest cap for a non-disabling route that reasons little at its floor; replaces the full headroom. */
+  minCap?: number;
 }
 
 const THINKING_DISABLED: Record<string, unknown> = { thinking: { type: 'disabled' } };
 
 const CLAUDE_55_RE = /^claude-(sonnet|haiku)-5-5(?:-\d{8})?$/;
 const CLAUDE_55_THINKING: Readonly<Record<string, string>> = { sonnet: 'between_tools', haiku: 'disabled' };
-const NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE = /^claude-(?:opus-5-5|fable-5(?:-\d{1,2})?)(?:-\d{8})?$/;
+const NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE = /^claude-(?:opus-5-[56]|sonnet-5-6|fable-5(?:-\d{1,2})?)(?:-\d{8})?$/;
+const CLAUDE_56_RE = /^claude-(?:opus|sonnet)-5-6(?:-\d{8})?$/;
+/** The floor the always-thinking judge paths use (GRADE_TAKES_ADAPTIVE_MAX_TOKENS and its mirrors). */
+const CLAUDE_56_MIN_OUTPUT_TOKENS = 4096;
 
 /** True for native Anthropic ids that reject `thinking: { type: 'disabled' }` and require adaptive thinking steered by effort. */
 export function isNativeAnthropicAdaptiveOnly(modelStr: string): boolean {
@@ -104,6 +113,9 @@ export function isNativeAnthropicAdaptiveOnly(modelStr: string): boolean {
 }
 
 function anthropicControl(model: string): ThinkingOffControl {
+  if (CLAUDE_56_RE.test(model)) {
+    return { set: { namespace: 'anthropic', options: { thinking: { type: 'adaptive' }, effort: 'low' } }, disables: false, minCap: CLAUDE_56_MIN_OUTPUT_TOKENS };
+  }
   const family = CLAUDE_55_RE.exec(model)?.[1];
   if (!family) return { set: { namespace: 'anthropic', options: THINKING_DISABLED }, disables: true };
   return { set: { namespace: 'anthropic', options: { thinking: { type: CLAUDE_55_THINKING[family] }, effort: 'low' } }, disables: true };
@@ -206,6 +218,7 @@ export function thinkingOffMaxOutputTokens(
   headroom: number,
 ): number {
   const control = thinkingOffControl(modelStr);
+  if (control?.minCap !== undefined) return Math.max(requested, control.minCap);
   const keepsReasoning = control ? (!control.disables && !control.keepRequestedCap) : thinkingByDefault;
   return keepsReasoning ? Math.max(requested, headroom) : requested;
 }
