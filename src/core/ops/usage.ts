@@ -129,7 +129,7 @@ const get_usage: Operation = {
         /** Calls whose model had no CANONICAL_PRICING entry — tokens counted, dollars unknown. */
         unpriced_calls: unpricedCalls,
         not_covered: [
-          'failed chat calls (budget-tracker owns pessimistic in-flight spend)',
+          'failed chat calls other than think, which count under a `:failed:` phase (budget-tracker owns pessimistic in-flight spend)',
           'subagent raw-SDK calls',
           'embeddings (embedding-pricing.ts unit)',
           'calls made before migration v140 / sink registration',

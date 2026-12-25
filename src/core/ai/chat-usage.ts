@@ -27,7 +27,7 @@
  * gateway.chat() and gateway.expand() calls are logged. The subagent raw-SDK path, embeddings
  * (embedding-pricing.ts owns those), and calls made before the sink was
  * registered or before migration v140 are NOT covered. Failed chat calls are
- * not logged either — the budget tracker (budget-tracker.ts) remains the
+ * not logged either, except think's (`recordFailedChat`) — the budget tracker (budget-tracker.ts) remains the
  * pessimistic in-flight spend gate; this table is the after-the-fact ledger.
  *
  * No engine import here (the sink is injected) — this module stays a leaf so
@@ -232,6 +232,27 @@ export function recordChatUsage(input: {
     });
   } catch {
     /* fail-open */
+  }
+}
+
+/**
+ * One row for a chat call no model answered: zero tokens, phase `<phase>:failed:<status>:<code>` (`think:failed:400:model_retired`),
+ * so `get_usage` by_phase and `phase LIKE '%:failed:%'` count it. A refused request (4xx) costs 0; otherwise the cost is
+ * unknown (NULL). Awaitable, because a CLI caller exits right after; never throws.
+ */
+export async function recordFailedChat(model: string, failure: { status?: number; code: string }): Promise<void> {
+  const sink = sinkInScope();
+  if (!sink) return;
+  const { status, code } = failure;
+  try {
+    await sink({
+      model, provider: model.includes(':') ? model.slice(0, model.indexOf(':')) : null,
+      phase: [currentChatPhase() ?? 'direct', 'failed', ...(status === undefined ? [] : [status]), code].join(':'),
+      input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0,
+      ...(status !== undefined && status >= 400 && status < 500 ? { cost_usd: 0 } : { cost_usd: null, unknown_usage: true }),
+    });
+  } catch {
+    /* fail-open: accounting must never replace the call's own error */
   }
 }
 
