@@ -247,7 +247,7 @@ export async function recordFailedChat(model: string, failure: { status?: number
   try {
     await sink({
       model, provider: model.includes(':') ? model.slice(0, model.indexOf(':')) : null,
-      phase: [currentChatPhase() ?? 'direct', 'failed', ...(status === undefined ? [] : [status]), code].join(':'),
+      phase: [currentChatPhase(), 'failed', ...(status === undefined ? [] : [status]), code].join(':'),
       input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0,
       ...(status !== undefined && status >= 400 && status < 500 ? { cost_usd: 0 } : { cost_usd: null, unknown_usage: true }),
     });

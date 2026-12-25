@@ -290,7 +290,7 @@ describe('runner boundaries — pre-LLM (no API calls fire)', () => {
     });
     const res = checkJudgePanelQuorum(DEFAULT_MODEL_PANEL);
     expect(res.ok).toBe(true);
-    expect(res.usable).toEqual(['google:gemini-4-neon', 'anthropic:claude-opus-5-5']);
+    expect(res.usable).toEqual(['google:gemini-4-neon', 'anthropic:claude-opus-5-6']);
     expect(res.unavailable).toEqual(['deepseek:deepseek-v4-pro']);
   });
 });

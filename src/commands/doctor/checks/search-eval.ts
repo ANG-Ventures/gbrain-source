@@ -264,6 +264,8 @@ export async function checkEmbeddingMigrationState(engine: BrainEngine, opts: { 
 export async function checkSubagentCapability(engine: BrainEngine): Promise<Check> {
   try {
     const { classifyCapabilities } = await import('../../../core/ai/capabilities.ts');
+    const { TIER_DEFAULTS } = await import('../../../core/model-config.ts');
+    const defaultId = TIER_DEFAULTS.subagent.replace(/^anthropic:/, '');
 
     // Helper: explain a verdict in user-facing terms.
     const explain = (resolved: string, source: string): Check | null => {
@@ -278,8 +280,8 @@ export async function checkSubagentCapability(engine: BrainEngine): Promise<Chec
             // #5432: an explicit models.subagent is not swapped; dispatch refuses it.
             (source === 'models.subagent'
               ? `jobs are refused at dispatch. `
-              : `runtime will fall back to claude-sonnet-5-5. `) +
-            `Fix: \`gbrain config set ${source} <provider>:<model-with-tools>\` (e.g. anthropic:claude-sonnet-5-5 or openai:gpt-6.2-sol).`,
+              : `runtime will fall back to ${defaultId}. `) +
+            `Fix: \`gbrain config set ${source} <provider>:<model-with-tools>\` (e.g. ${TIER_DEFAULTS.subagent} or openai:gpt-6.2-sol).`,
         };
       }
       if (verdict === 'unknown') {
@@ -289,7 +291,7 @@ export async function checkSubagentCapability(engine: BrainEngine): Promise<Chec
           message:
             `${source} is "${resolved}" which references an unknown provider. ` +
             `Use a recipe-declared provider. ` +
-            `Fix: \`gbrain config set ${source} anthropic:claude-sonnet-5-5\` or pick another known provider.`,
+            `Fix: \`gbrain config set ${source} ${TIER_DEFAULTS.subagent}\` or pick another known provider.`,
         };
       }
       if (verdict === 'unusable:no_subagent_loop') {
@@ -302,9 +304,9 @@ export async function checkSubagentCapability(engine: BrainEngine): Promise<Chec
             `The subagent loop cannot run on this model — ` +
             (source === 'models.subagent'
               ? `jobs are refused at dispatch. `
-              : `runtime will fall back to claude-sonnet-5-5. `) +
+              : `runtime will fall back to ${defaultId}. `) +
             `Fix: \`gbrain config set ${source} <provider>:<model>\` with a provider whose recipe declares ` +
-            `supports_subagent_loop: true (e.g. anthropic:claude-sonnet-5-5).`,
+            `supports_subagent_loop: true (e.g. ${TIER_DEFAULTS.subagent}).`,
         };
       }
       if (verdict === 'degraded:no_caching') {
@@ -315,7 +317,7 @@ export async function checkSubagentCapability(engine: BrainEngine): Promise<Chec
             `${source} is "${resolved}" — provider does not support prompt caching. ` +
             `The subagent loop runs hot (cost scales linearly with conversation length). ` +
             `For lower cost on long loops, use an Anthropic model: ` +
-            `\`gbrain config set models.tier.subagent anthropic:claude-sonnet-5-5\`.`,
+            `\`gbrain config set models.tier.subagent ${TIER_DEFAULTS.subagent}\`.`,
         };
       }
       return null;
@@ -372,7 +374,7 @@ export async function checkSubagentCapability(engine: BrainEngine): Promise<Chec
       status: 'ok',
       message: resolvedModel && resolvedSource
         ? `Subagent model resolves via ${resolvedSource} to "${resolvedModel}" with full tool-loop capability`
-        : `Subagent tier resolves to default (claude-sonnet-5-5) — full tool-loop capability`,
+        : `Subagent tier resolves to default (${defaultId}) — full tool-loop capability`,
     };
   } catch (e) {
     return checkError('subagent_capability', 'check subagent capability', e);

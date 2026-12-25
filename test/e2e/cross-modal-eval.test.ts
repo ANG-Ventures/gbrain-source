@@ -46,7 +46,7 @@ afterEach(() => {
 
 function makeChatStub(scoresBySlot: Record<string, number[]>) {
   let callIdx = 0;
-  const order = ['google:gemini-4-neon', 'anthropic:claude-opus-5-5', 'deepseek:deepseek-v4-pro'];
+  const order = ['google:gemini-4-neon', 'anthropic:claude-opus-5-6', 'deepseek:deepseek-v4-pro'];
   return mock(async (opts: { model?: string }) => {
     const model = opts.model ?? '';
     callIdx++;
@@ -133,9 +133,9 @@ describe('gbrain eval cross-modal — judge call shape (#4338 data boundary)', (
       expect(call.messages![0]!.role).toBe('user');
       expect(call.messages![0]!.content).toContain('<task_to_grade>');
       expect(call.messages![0]!.content).toContain('<candidate_output>\nsample output content\n</candidate_output>');
-      // #5331: non-adaptive judges turn thinking off; adaptive-only Opus 5.5
+      // #5331: non-adaptive judges turn thinking off; adaptive-only Opus 5.6
       // sends low-effort adaptive thinking at the 4096-token judge cap.
-      if (call.model === 'anthropic:claude-opus-5-5') {
+      if (call.model === 'anthropic:claude-opus-5-6') {
         expect(call.thinking).toBeUndefined();
         expect(call.maxTokens).toBe(4096);
         expect(call.providerOptions).toEqual({
@@ -152,7 +152,7 @@ describe('gbrain eval cross-modal — runner verdict contract', () => {
   test('PASS: 3 happy responses, all dims >=7', async () => {
     const chatStub = makeChatStub({
       'google:gemini-4-neon': [9, 8],
-      'anthropic:claude-opus-5-5': [8, 7],
+      'anthropic:claude-opus-5-6': [8, 7],
       'deepseek:deepseek-v4-pro': [8, 8],
     });
     mock.module('../../src/core/ai/gateway.ts', () => ({
@@ -183,7 +183,7 @@ describe('gbrain eval cross-modal — runner verdict contract', () => {
   test('FAIL: one dim mean below 7', async () => {
     const chatStub = makeChatStub({
       'google:gemini-4-neon': [9, 6],
-      'anthropic:claude-opus-5-5': [8, 6],
+      'anthropic:claude-opus-5-6': [8, 6],
       'deepseek:deepseek-v4-pro': [8, 6],
     });
     mock.module('../../src/core/ai/gateway.ts', () => ({
@@ -208,7 +208,7 @@ describe('gbrain eval cross-modal — runner verdict contract', () => {
   test('FAIL: min-score floor caught when one model scores <5 (Q2)', async () => {
     const chatStub = makeChatStub({
       'google:gemini-4-neon': [9, 8],
-      'anthropic:claude-opus-5-5': [8, 8],
+      'anthropic:claude-opus-5-6': [8, 8],
       'deepseek:deepseek-v4-pro': [4, 8], // goal=4 trips the floor
     });
     mock.module('../../src/core/ai/gateway.ts', () => ({

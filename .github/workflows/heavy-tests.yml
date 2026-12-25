@@ -458,7 +458,7 @@ jobs:
           chmod 600 ~/.hermes/.env
           # `hermes model` is interactive-only; `config set` is the observed
           # non-interactive model pin.
-          hermes config set model.default anthropic/claude-haiku-4.5
+          hermes config set model.default anthropic/claude-haiku-5.5
           # Global health check — informational only, never a gate here.
           hermes doctor || true
 

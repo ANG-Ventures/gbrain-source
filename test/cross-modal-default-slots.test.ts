@@ -68,10 +68,10 @@ describe('cross-modal DEFAULT_SLOTS ↔ recipe consistency', () => {
     expect(canonicalLookup(CROSS_MODAL_OPENAI_FRONTIER_MODEL)).toBeDefined();
   });
 
-  test('slots pin the 3-provider frontier default panel (Gemini 4 Neon, Opus 5.5, DeepSeek V4 Pro)', () => {
+  test('slots pin the 3-provider frontier default panel (Gemini 4 Neon, Opus 5.6, DeepSeek V4 Pro)', () => {
     expect(DEFAULT_SLOTS).toEqual([
       { id: 'A', model: 'google:gemini-4-neon' },
-      { id: 'B', model: 'anthropic:claude-opus-5-5' },
+      { id: 'B', model: 'anthropic:claude-opus-5-6' },
       { id: 'C', model: 'deepseek:deepseek-v4-pro' },
     ]);
   });
@@ -134,7 +134,7 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
 
   test('OpenAI + Anthropic install with Sonnet chat model substitutes distinct models across slots A and C (no duplicate Sonnet)', () => {
     configureGateway({
-      chat_model: 'anthropic:claude-sonnet-5-5',
+      chat_model: 'anthropic:claude-sonnet-5-6',
       env: {
         OPENAI_API_KEY: 'sk-test',
         ANTHROPIC_API_KEY: 'sk-ant-test',
@@ -142,15 +142,15 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
     });
     const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
     expect(out.map(s => s.id)).toEqual(['A', 'B', 'C']);
-    expect(out[1]!.model).toBe('anthropic:claude-opus-5-5');
+    expect(out[1]!.model).toBe('anthropic:claude-opus-5-6');
     expect(splitProviderModelId(out[0]!.model).provider).toBe('openai');
-    expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-5');
+    expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-6');
     expect(new Set(out.map(s => s.model)).size).toBe(3);
   });
 
   test('Google + Anthropic install with Opus chat model uses Sonnet for slot C instead of duplicating Opus', () => {
     configureGateway({
-      chat_model: 'anthropic:claude-opus-5-5',
+      chat_model: 'anthropic:claude-opus-5-6',
       env: {
         GOOGLE_GENERATIVE_AI_API_KEY: 'sk-google-test',
         ANTHROPIC_API_KEY: 'sk-ant-test',
@@ -159,23 +159,23 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
     const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
     expect(out.map(s => s.model)).toEqual([
       'google:gemini-4-neon',
-      'anthropic:claude-opus-5-5',
-      'anthropic:claude-sonnet-5-5',
+      'anthropic:claude-opus-5-6',
+      'anthropic:claude-sonnet-5-6',
     ]);
   });
 
   test('OpenAI + Anthropic install with claude-cli Opus chat model does not double-vote Opus across native and CLI transports', () => {
     configureGateway({
-      chat_model: 'claude-cli:claude-opus-5-5',
+      chat_model: 'claude-cli:claude-opus-5-6',
       env: {
         OPENAI_API_KEY: 'sk-test',
         ANTHROPIC_API_KEY: 'sk-ant-test',
       },
     });
     const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
-    expect(out[1]!.model).toBe('anthropic:claude-opus-5-5');
+    expect(out[1]!.model).toBe('anthropic:claude-opus-5-6');
     expect(splitProviderModelId(out[0]!.model).provider).toBe('openai');
-    expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-5');
+    expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-6');
   });
 
   test('claude-cli:opus is judged as Opus 5.6: it does not double-vote with anthropic:claude-opus-5-6, and is distinct from Opus 5.5', () => {
@@ -186,13 +186,13 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
         ANTHROPIC_API_KEY: 'sk-ant-test',
       },
     });
-    const opus56 = DEFAULT_SLOTS.map(s => (s.id === 'B' ? { ...s, model: 'anthropic:claude-opus-5-6' } : s));
-    const deduped = substituteUnavailableDefaultSlots(opus56, NO_EXPLICIT);
+    const deduped = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
     expect(deduped[1]!.model).toBe('anthropic:claude-opus-5-6');
     expect(splitProviderModelId(deduped[0]!.model).provider).toBe('openai');
     expect(deduped.map(s => s.model)).not.toContain('claude-cli:opus');
 
-    const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
+    const opus55 = DEFAULT_SLOTS.map(s => (s.id === 'B' ? { ...s, model: 'anthropic:claude-opus-5-5' } : s));
+    const out = substituteUnavailableDefaultSlots(opus55, NO_EXPLICIT);
     expect(out[1]!.model).toBe('anthropic:claude-opus-5-5');
     expect(splitProviderModelId(out[0]!.model).provider).toBe('openai');
     expect(out[2]!.model).toBe('claude-cli:opus');
