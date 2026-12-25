@@ -165,7 +165,7 @@ parityTest('get_usage returns the established aggregate JSON contract from popul
       priced_calls: 1,
       unpriced_calls: 1,
       not_covered: [
-        'failed chat calls (budget-tracker owns pessimistic in-flight spend)',
+        'failed chat calls other than think, which count under a `:failed:` phase (budget-tracker owns pessimistic in-flight spend)',
         'subagent raw-SDK calls',
         'embeddings (embedding-pricing.ts unit)',
         'calls made before migration v140 / sink registration',

@@ -361,7 +361,7 @@ const think: Operation = {
     const thinkScope = thinkSourceScopeOpts(ctx);
     const requestedModel = p.model ? String(p.model) : undefined;
     const thinkModel = remote ? await remoteThinkModel(ctx.engine, requestedModel) : { model: requestedModel };
-    const { runThink, persistSynthesis } = await import('../think/index.ts');
+    const [{ runThink, persistSynthesis }, { thinkNoAnswerError }] = await Promise.all([import('../think/index.ts'), import('../think/no-answer.ts')]);
     const result = await runThink(ctx.engine, {
       question: String(p.question),
       // #3734: MCP think must populate the question vector for takes retrieval.
@@ -382,16 +382,16 @@ const think: Operation = {
       excludePrivate: (await readPolicyOpts(ctx)).excludePrivate,
       remote: remoteRead, // fail-closed: anything not strictly trusted local is untrusted (CLAUDE.md invariant)
     }).catch((e: unknown) => { throw thinkModelError(ctx, e); });
+    const noAnswer = thinkNoAnswerError(result);
+    if (noAnswer) throw noAnswer;
     result.answer = result.answer.replace(' or pass `client`', ' on the brain host');
     // A6: the fallback cause is a provider error line, host posture an HTTP caller is never told.
     if (ctx.transport === 'http') delete result.fallback_reason;
-    if (ctx.transport === 'http' && (result.synthesis_status === 'no_llm' || result.synthesis_status === 'model_unusable')) {
+    if (ctx.transport === 'http' && result.synthesis_status === 'no_llm') {
       // A6 HTTP view: a remote caller is never told the host's key names or provider posture. The stub
       // answer and gaps are prose for the operator; synthesis_status and the warning codes stay as data.
       const { redactForTransport } = await import('../agent-output.ts');
-      result.answer = result.synthesis_status === 'no_llm'
-        ? '(no LLM available on the brain host — the gathered evidence is returned without a synthesized answer)'
-        : redactForTransport(result.answer, 'http');
+      result.answer = '(no LLM available on the brain host — the gathered evidence is returned without a synthesized answer)';
       result.gaps = redactForTransport(result.gaps, 'http');
     }
 

@@ -137,7 +137,7 @@ describe('think gateway adapter — #1698 slash form + explicit-model fork', () 
     expect(client).toBeNull();
   });
 
-  test('create-callback fork: explicit rethrows AIConfigError; non-explicit returns the sentinel', async () => {
+  test('create() propagates AIConfigError for an explicit and a configured model alike (never a stub answer)', async () => {
     await withEnv({ ANTHROPIC_API_KEY: 'sk-test-fake' }, async () => {
       // Build valid clients (key present → probe ok) but leave the gateway UNCONFIGURED
       // so gateway.chat() throws AIConfigError (requireConfig) at create() time.
@@ -156,13 +156,11 @@ describe('think gateway adapter — #1698 slash form + explicit-model fork', () 
       // Specifically the config error: a network/auth error from a configured gateway must not satisfy this fork.
       await expect(explicitClient!.create(params)).rejects.toBeInstanceOf(AIConfigError);
 
-      const gracefulClient = await __thinkAdapter.tryBuildGatewayClient(
+      const configuredClient = await __thinkAdapter.tryBuildGatewayClient(
         'anthropic:claude-sonnet-4-6', { explicitModel: false },
       );
-      expect(gracefulClient).not.toBeNull();
-      const msg = await gracefulClient!.create(params);
-      const text = msg.content.find((b: any) => b.type === 'text');
-      expect(text && 'text' in text ? text.text : '').toContain('no LLM available');
+      expect(configuredClient).not.toBeNull();
+      await expect(configuredClient!.create(params)).rejects.toBeInstanceOf(AIConfigError);
     });
   });
 
@@ -211,33 +209,5 @@ describe('think gateway adapter — current-generation recipe models', () => {
         expect(client).not.toBeNull();
       }
     });
-  });
-});
-
-describe('think gateway adapter — graceful fallback shape', () => {
-  test('buildGracefulMessage produces a parseable Anthropic.Message-shaped object', () => {
-    const m = __thinkAdapter.buildGracefulMessage('anthropic:claude-opus-4-7');
-    expect(m.type).toBe('message');
-    expect(m.role).toBe('assistant');
-    expect(m.content[0].type).toBe('text');
-    expect(m.content[0].text).toContain('no LLM available');
-    expect(m.content[0].text).toContain('gbrain config');
-    expect(m.usage.input_tokens).toBe(0);
-    expect(m.usage.output_tokens).toBe(0);
-    expect(m.stop_reason).toBe('end_turn');
-  });
-
-  test('the sentinel surfaces the AIConfigError cause, not generic key advice', () => {
-    // With no runtime model allowlist, a nonexistent model id reaches the
-    // provider and comes back as a 4xx wrapped in AIConfigError. The sentinel
-    // must name that cause — the generic text key-blamed model problems.
-    const err = new AIConfigError(
-      '[chat(openai:gpt-bogus)] The model `gpt-bogus` does not exist',
-      'Check your model id + provider options match the provider API.',
-    );
-    const m = __thinkAdapter.buildGracefulMessage('openai:gpt-bogus', err);
-    expect(m.content[0].text).toContain('does not exist');
-    expect(m.content[0].text).toContain('Check your model id');
-    expect(m.content[0].text).not.toContain('ANTHROPIC_API_KEY');
   });
 });

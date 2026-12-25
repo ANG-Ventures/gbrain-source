@@ -759,7 +759,8 @@
         "",
         "Set ANTHROPIC_API_KEY (or run: gbrain config set anthropic_api_key ...) to run",
         "real synthesis. Without it AND without --save, the gather phase still runs and",
-        "prints what would have been the input (exit 0).",
+        "prints what would have been the input (exit 0). With a model configured, a call",
+        "that is refused, fails or comes back empty is an error (non-zero exit).",
         ""
       ]
     },

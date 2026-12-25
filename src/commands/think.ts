@@ -16,6 +16,7 @@ import { keylessThinkNotice, modelOverrideIgnoredNotice } from '../core/interop-
 import { applyCliOpNotices, captureOpNotice } from '../cli/op-notices.ts';
 import { exitCliError, writeCliError } from '../cli/cli-error.ts';
 import { OperationError } from '../core/ops/contract.ts';
+import { thinkNoAnswerError } from '../core/think/no-answer.ts';
 
 function flagValue(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -85,7 +86,8 @@ date; see docs/guides/time-aware-recall.md.
 
 Set ANTHROPIC_API_KEY (or run: gbrain config set anthropic_api_key ...) to run
 real synthesis. Without it AND without --save, the gather phase still runs and
-prints what would have been the input (exit 0).
+prints what would have been the input (exit 0). With a model configured, a call
+that is refused, fails or comes back empty is an error (non-zero exit).
 `);
     return;
   }
@@ -176,6 +178,7 @@ prints what would have been the input (exit 0).
     }, { timeoutMs: 180_000 });
     result = unpackToolResult<any>(raw);
   } else {
+    let noAnswer: OperationError | null = null;
     try {
       // #4508: validate --source before the gather runs — an unknown or
       // archived source is a hard exit 1 (SourceTargetError message names
@@ -226,6 +229,9 @@ prints what would have been the input (exit 0).
         // Local CLI: no MCP allow-list filter — operator owns the brain.
       });
 
+      noAnswer = thinkNoAnswerError(result);
+      if (noAnswer) throw noAnswer;
+
       // Persist if --save (the runThink path doesn't auto-persist; CLI does it explicitly)
       if (save) {
         const persisted = await persistSynthesis(engine, result, { sourceId, allowedSources }).catch(deferPending);
@@ -265,6 +271,7 @@ prints what would have been the input (exit 0).
         }
       }
     } catch (e) {
+      if (e === noAnswer) exitCliError(e, 'think', { json });
       // #1698: an unresolvable explicit --model throws here. Clean non-zero exit
       // with the actionable message, not a stack trace.
       console.error((e as Error).message);

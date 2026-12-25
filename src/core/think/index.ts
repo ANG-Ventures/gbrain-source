@@ -31,7 +31,7 @@ import { resolveCitations, type ParsedCitation } from './cite-render.ts';
 import { resolveOwnerHolders } from '../owner-holder.ts';
 import { resolveModel } from '../model-config.ts';
 import { chat as gatewayChat, probeChatModel, isThinkingModel, type ChatResult } from '../ai/gateway.ts';
-import { withDefaultChatPhase } from '../ai/chat-usage.ts';
+import { recordFailedChat, withDefaultChatPhase } from '../ai/chat-usage.ts';
 import { AIConfigError } from '../ai/errors.ts';
 import { normalizeModelId } from '../model-id.ts';
 import { hasAnthropicKey } from '../ai/anthropic-key.ts';
@@ -42,6 +42,7 @@ import { deliverEvidence, effectivePlan, resolveEvidencePlan, EVIDENCE_BLOCK_CHA
 import { evidenceTitlesEnabled } from '../search/evidence-date.ts';
 import { startThinkDecide, thinkAbstainResult, type ThinkAbstention } from './decide.ts';
 import { classifyIntent } from './intent.ts';
+import { describeLlmFailure, type ThinkNoAnswer } from './no-answer.ts';
 import { declareDerivation, deriveTrust, type TaintRef } from '../trust/taint.ts';
 import { withGuestAnswer, type GuestStamp } from '../guests/marker.ts';
 import { publishSinglePage, THINK_SYNTHESIS_KIND } from '../generations/adapters/single-page.ts';
@@ -218,6 +219,8 @@ export interface ThinkResult {
    * `think` op spreads this through verbatim.
    */
   synthesis_status?: ThinkSynthesisStatus;
+  /** Set when a model was configured and none answered; the think op and CLI turn it into an error (no-answer.ts). */
+  no_answer?: ThinkNoAnswer;
   /**
    * WP2/E2 — extractive-fallback material, present ONLY when synthesis failed
    * (`synthesis_status !== 'ok'`) AND gather returned pages. Composed
@@ -891,6 +894,7 @@ export async function runThink(
   // v0.28+, but summed so the round loop inherits it when gap-fill lands).
   let usage: { input_tokens: number; output_tokens: number } | null = null;
   let fallback: { answered_by: string; reason?: string } | undefined;
+  let noAnswer: ThinkNoAnswer | undefined;
   // Initialized to the llm_error shape; every non-throwing branch overwrites it.
   let response: ThinkResponse = { answer: '', citations: [], gaps: [] };
   if (opts.stubResponse) {
@@ -947,6 +951,7 @@ export async function runThink(
         warnings,
         synthesisOk: false,  // #1698: no LLM ran — never persist this
         synthesis_status: modelProblem ? 'model_unusable' : 'no_llm',
+        ...(modelProblem ? { no_answer: { reason: `model not usable (${(probe as { reason: string }).reason})`, ...(!probe.ok && probe.fix ? { fix: probe.fix } : {}) } } : {}),
         ...(stubExtractive ? { extractive: stubExtractive } : {}),
         // GBRA-498: the extractive digest quotes the gathered pages, so a room marks this answer from them too.
         taint_refs: [...gather.pages.map(pg => ({ table: 'pages' as const, sourceId: pg.source_id ?? 'default', slug: pg.slug })),
@@ -978,13 +983,18 @@ export async function runThink(
       // budget exhaustion (spend control must stop the enclosing loop), and
       // aborts (cancellation is control flow, not an LLM failure).
       const name = e instanceof Error ? e.name : '';
-      if ((opts.modelExplicit && e instanceof AIConfigError) || name === 'BudgetExhausted' || name === 'AbortError') {
-        throw e;
+      if (name === 'BudgetExhausted' || name === 'AbortError') throw e;
+      const failure = describeLlmFailure(e, classifyLlmCallFailure(e));
+      process.stderr.write(`[think] LLM call failed (${classifyLlmCallFailure(e)}): ${e instanceof Error ? e.message : String(e)}\n`);
+      // Awaited: the CLI exits on this failure, and the row is the only durable count of it.
+      await withDefaultChatPhase('think', () => recordFailedChat(normalizeModelId(modelUsed), failure));
+      if (opts.modelExplicit && e instanceof AIConfigError) {
+        throw failure.status === undefined ? e : new AIConfigError(`think: the model call to ${modelUsed} was refused: ${failure.reason}`, e.fix, e);
       }
+      noAnswer = { reason: failure.reason, ...(failure.fix ? { fix: failure.fix } : {}) };
       // D6 closed vocabulary: the wire carries the coarse class only; the raw
       // provider/transport message goes to stderr for the operator.
       warnings.push(`LLM_CALL_FAILED: ${classifyLlmCallFailure(e)}`);
-      process.stderr.write(`[think] LLM call failed (${classifyLlmCallFailure(e)}): ${e instanceof Error ? e.message : String(e)}\n`);
       synthesisStatus = 'llm_error';
       synthesisOk = false;
       // response keeps its empty llm_error initialization.
@@ -1064,6 +1074,8 @@ export async function runThink(
     synthesisStatus = 'empty_answer';
     warnings.push('SYNTHESIS_EMPTY_ANSWER');
   }
+  // Prose or a salvaged partial answer is still an answer (its warning says what is wrong with it); no text is not.
+  if (synthesisStatus !== 'ok' && response.answer.trim().length === 0) noAnswer ??= { reason: synthesisStatus };
   // [WP2/E2] compose failed + non-empty gather → attach extractive material
   // (callers decide whether to surface it; null on empty gather — ENG-19).
   const extractive = synthesisStatus !== 'ok'
@@ -1086,6 +1098,7 @@ export async function runThink(
     // ANDs the not-JSON/sentinel flag with a content check (catches valid-but-empty JSON).
     synthesisOk: synthesisOk && response.answer.trim().length > 0,
     synthesis_status: synthesisStatus,
+    ...(noAnswer ? { no_answer: noAnswer } : {}),
     evidence_truncated: evidenceTruncated,
     feedback_evidence: gather.pages.map(pg => ({ source_id: pg.source_id ?? 'default', slug: pg.slug, content_hash: pg.content_hash ?? null })),
     taint_refs: [...gather.pages.map(pg => ({ table: 'pages' as const, sourceId: pg.source_id ?? 'default', slug: pg.slug })),
@@ -1360,29 +1373,16 @@ async function tryBuildGatewayClient(
         ? params.system
         : (Array.isArray(params.system) ? params.system.map(b => 'text' in b ? b.text : '').join('') : undefined);
 
-      let result: ChatResult;
-      try {
-        // #7176: chat_usage_log rows for think say so, unless a job or cycle phase already does.
-        result = await withDefaultChatPhase('think', () => gatewayChat({
-          model: modelStr,
-          system,
-          messages,
-          maxTokens: params.max_tokens,
-          // An explicit --model is a hard requirement (#1698), never a hop.
-          ...(opts.explicitModel || opts.allowFallback === false ? { allowFallback: false } : {}),
-        }));
-      } catch (e) {
-        // AIConfigError at chat time = e.g. key revoked mid-run. For an EXPLICIT
-        // model the user typed, this is a hard error (rethrow) — the early gate
-        // normally catches it first; this is defense-in-depth. For the default
-        // path, surface a sentinel "no LLM available"-shaped Message so the
-        // existing JSON-parse path produces the graceful degradation answer.
-        if (e instanceof AIConfigError) {
-          if (opts.explicitModel) throw e;
-          return buildGracefulMessage(modelStr, e) as unknown as Anthropic.Message;
-        }
-        throw e;
-      }
+      // #7176: chat_usage_log rows for think say so, unless a job or cycle phase already does.
+      // A refusal (AIConfigError: retired model, revoked key) propagates like any other failure: runThink labels it.
+      const result: ChatResult = await withDefaultChatPhase('think', () => gatewayChat({
+        model: modelStr,
+        system,
+        messages,
+        maxTokens: params.max_tokens,
+        // An explicit --model is a hard requirement (#1698), never a hop.
+        ...(opts.explicitModel || opts.allowFallback === false ? { allowFallback: false } : {}),
+      }));
       return chatResultToMessage(result, modelStr) as unknown as Anthropic.Message;
     },
   };
@@ -1429,44 +1429,6 @@ function mapStopReason(s: ChatResult['stopReason']): 'end_turn' | 'max_tokens' |
   }
 }
 
-/**
- * Sentinel Message returned when gateway.chat throws AIConfigError (missing
- * API key, or the provider rejecting the model/config with a 4xx — with no
- * runtime model allowlist, a nonexistent model id surfaces here as the
- * provider's model_not_found). The caller's JSON parser will fail on this
- * text, fall through to `LLM_OUTPUT_NOT_JSON`, and surface the sentinel as
- * the answer — matches the legacy graceful-degradation shape.
- *
- * When the thrown error is in hand, its own message + fix are surfaced (they
- * name the actual cause: which key is missing, or what the provider rejected)
- * instead of the generic key advice — the generic text key-blamed provider
- * 4xxs like model_not_found.
- */
-function buildGracefulMessage(modelStr: string, err?: AIConfigError): {
-  id: string;
-  type: 'message';
-  role: 'assistant';
-  model: string;
-  content: Array<{ type: 'text'; text: string }>;
-  usage: { input_tokens: number; output_tokens: number };
-  stop_reason: 'end_turn';
-} {
-  return {
-    id: '',
-    type: 'message',
-    role: 'assistant',
-    model: modelStr,
-    content: [{
-      type: 'text',
-      text: err
-        ? `(no LLM available — ${err.message}${err.fix ? ` Fix: ${err.fix}` : ''})`
-        : '(no LLM available — set anthropic_api_key via gbrain config or ANTHROPIC_API_KEY env)',
-    }],
-    usage: { input_tokens: 0, output_tokens: 0 },
-    stop_reason: 'end_turn',
-  };
-}
-
 // Test-only exports for the adapter helpers. The functions live at module
 // scope (not inside runThink) so they can be unit-tested directly. Naming
 // follows the `__` prefix convention already established by
@@ -1475,6 +1437,5 @@ export const __thinkAdapter = {
   tryBuildGatewayClient,
   chatResultToMessage,
   mapStopReason,
-  buildGracefulMessage,
   hasAnthropicKey,
 };
