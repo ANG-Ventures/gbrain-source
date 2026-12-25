@@ -7,7 +7,7 @@
 name            = "nas-fleet"
 os              = "linux"
 arch            = "amd64"
-lan_ip          = "192.168.1.154"
+lan_ip          = "10.37.10.154"
 # The claude-apr relay (`think` only) is Studio loopback: nothing on this host answers it, so a promoted standby has
 # search, query and graph but no `think` (STANDBY.md "What a promoted NAS lacks").
 docker_host_gw  = "host.docker.internal"
@@ -44,7 +44,7 @@ gbrain_home      = "/srv/gbrain-standby/gbrain"
 brain_source     = "/srv/gbrain-standby/gbrain/brain"   # `gbrainctl standby init` makes it an empty git repo
 receipts_dir     = "~/.hermes/state/gbrain-stack"
 backup_stamp_dir = "~/.hermes/state/backup"
-restic           = { repo = "sftp:truenas_admin@192.168.1.159:/mnt/tank/backups/gbrain/pg-restic", host = "mac-studio-m3u", init_ok = 0 }
+restic           = { repo = "sftp:truenas_admin@10.37.10.159:/mnt/tank/backups/gbrain/pg-restic", host = "mac-studio-m3u", init_ok = 0 }
 
 # tools (the read-only Engineering SA token hermes-home `fleet-host onboard nas-fleet --fix op-token-readonly` placed)
 op_reader       = "~/.local/bin/op-cached-read"
@@ -71,7 +71,7 @@ mark             = "t_dd1e1edb"            # the tag on the Studio's role/hba/ke
 
 # `gbrainctl swap` runs this host's own steps here, over ssh, in its checkout at stack_dir.
 [swap]
-ssh             = "ace@192.168.1.154"
+ssh             = "ace@10.37.10.154"
 callers_host    = "studio"                 # every gbrain caller is on the Studio (127.0.0.1:8199); prove goes there
 
 # When this host is the PRIMARY, the Studio follows it through this host's sshd as _mem0link (the mem0 reverse link,

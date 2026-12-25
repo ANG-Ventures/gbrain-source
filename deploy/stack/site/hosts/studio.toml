@@ -82,7 +82,7 @@ keys_file       = "/etc/ssh/studiolink_authorized_keys"
 # mem0 reverse link login, already in place on nas-fleet).
 [standby]
 primary          = "nas-fleet"
-link_ssh         = "_mem0link@192.168.1.154"
+link_ssh         = "_mem0link@10.37.10.154"
 # nas-fleet's ed25519 host key (/etc/ssh/ssh_host_ed25519_key.pub, read 2026-11-24; = mem0's hosts/studio.toml)
 link_host_key    = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAATMGrV+UWW+UbzHtp+NRXwkhbE5C6mVAk5zlWnpLsy"
 primary_pg       = "127.0.0.1:5433"

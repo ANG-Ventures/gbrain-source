@@ -104,8 +104,8 @@ def test_ssh_config_forwards_pg_and_serve_only():
 
 def test_key_line_is_the_shape_primary_enable_accepts():
     sb = SB.standby_cfg(host("nas-fleet"))
-    line = SB.key_line(sb, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample gbrain-standby@nas-fleet\n", "192.168.1.154")
-    assert line.startswith('restrict,port-forwarding,from="192.168.1.154",permitopen="127.0.0.1:5433",'
+    line = SB.key_line(sb, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample gbrain-standby@nas-fleet\n", "10.37.10.154")
+    assert line.startswith('restrict,port-forwarding,from="10.37.10.154",permitopen="127.0.0.1:5433",'
                            'permitopen="127.0.0.1:8199" ssh-ed25519 ')
     pat = re.search(r'\[\[ \$STANDBY_KEY_LINE =~ (.+) \]\] \\\n', PE.read_text()).group(1)
     r = subprocess.run(["bash", "-c", f'STANDBY_KEY_LINE=$1; [[ $STANDBY_KEY_LINE =~ {pat} ]]', "_", line])

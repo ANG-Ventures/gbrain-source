@@ -4,17 +4,25 @@
 
 Renders studio and nas-fleet with a fake secret reader and compares every rendered file's digest, the .env
 (header line removed) and the ordered list of secret references with fixtures/render-golden/<host>.json.
+HostAddresses reads the same render plus the swap's own ssh values (they are not in the rendered .env).
 A red here means what our install renders changed. If the change is on purpose, re-record with
 `python3 deploy/stack/tests/render_golden.py record` and list each moved digest in the PR body.
 """
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import gbrain_standby as SB  # noqa: E402
+import gbrain_swap as SW  # noqa: E402
 import render_golden  # noqa: E402
 
 
@@ -29,6 +37,41 @@ class RenderGolden(unittest.TestCase):
     def test_render_is_deterministic(self):
         host = render_golden.HOSTS[0]
         self.assertEqual(render_golden.current(host), render_golden.current(host))
+
+
+class HostAddresses(unittest.TestCase):
+    """The NAS left 192.168.1.x in December 2026 and the profiles did not (card t_46fc8aac): the standby read FRESH
+    while a swap could not reach the NAS, and the Studio's link after promotion named a dead address."""
+
+    @staticmethod
+    def swap_config(name: str) -> dict[str, str]:
+        """What `render`, `standby init` and `swap` make of the profile, by the function that makes it."""
+        h = SB.load(name, None)
+        sb = SB.standby_cfg(h)
+        with mock.patch.dict(os.environ, {"GBRAIN_SWAP_FORCE_REMOTE": "1"}):   # this box may be the host itself
+            out = {"swap ssh": SW.Side(h).remote}
+        out["link ssh_config"] = SB.ssh_config_text(sb)
+        out["key line"] = SB.key_line(sb, "ssh-ed25519 AAAA x", sb.get("link_from") or h["lan_ip"])
+        with tempfile.TemporaryDirectory() as d:
+            render_golden.render(name, Path(d))
+            out[".env"] = (Path(d) / "stack" / ".env").read_text()
+        return out
+
+    def test_no_retired_subnet(self):
+        for name in render_golden.HOSTS:
+            for what, text in self.swap_config(name).items():
+                with self.subTest(host=name, value=what):
+                    self.assertEqual(re.findall(r"\S*192\.168\.1\.\d+\S*", text), [])
+
+    def test_profiles_agree_on_each_address(self):
+        """One host, one address: a move that edits one profile and not the other goes red."""
+        hosts = {n: SB.load(n, None) for n in render_golden.HOSTS}
+        for name, h in hosts.items():
+            with self.subTest(host=name):
+                primary = hosts[h["standby"]["primary"]]
+                self.assertEqual(h["swap"]["ssh"].split("@")[1], h["lan_ip"])
+                self.assertEqual(h["standby"]["link_ssh"].split("@")[1], primary["lan_ip"])
+                self.assertEqual(h["restic"]["repo"], primary["restic"]["repo"])
 
 
 if __name__ == "__main__":

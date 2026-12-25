@@ -44,7 +44,7 @@ keys_file       = "@RIG@/sshd/authorized_keys"
 [standby]
 primary          = "drill-a"
 primary_file     = "@RIG@/drill-a.toml"
-link_ssh         = "_studiolink@192.168.1.154"
+link_ssh         = "_studiolink@10.37.10.154"
 link_port        = 22091
 link_host_key    = "@HOSTKEY@"
 link_from        = "172.16.0.0/12"
