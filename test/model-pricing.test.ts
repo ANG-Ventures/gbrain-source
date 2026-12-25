@@ -55,6 +55,11 @@ describe('CANONICAL_PRICING — table integrity', () => {
     expect(CANONICAL_PRICING['anthropic:claude-sonnet-5-5']).toEqual({ input: 2.0, output: 10.0, cache_read: 0.1, cache_write: 2.5 });
   });
 
+  test('Opus 5.6 at $4/$20 and Sonnet 5.6 at $2/$10, cache reads at 0.05x', () => {
+    expect(CANONICAL_PRICING['anthropic:claude-opus-5-6']).toEqual({ input: 4.0, output: 20.0, cache_read: 0.2, cache_write: 5.0 });
+    expect(CANONICAL_PRICING['anthropic:claude-sonnet-5-6']).toEqual({ input: 2.0, output: 10.0, cache_read: 0.1, cache_write: 2.5 });
+  });
+
   test('gpt-6.1-sol present at its $2/$10 list rate (the fence repair default meters exactly, #6188)', () => {
     expect(CANONICAL_PRICING['openai:gpt-6.1-sol']).toMatchObject({ input: 2.0, output: 10.0 });
   });

@@ -178,7 +178,7 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
     expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-5');
   });
 
-  test('OpenAI + Anthropic install with claude-cli:opus alias resolves alias before deduplicating Opus', () => {
+  test('claude-cli:opus is judged as Opus 5.6: it does not double-vote with anthropic:claude-opus-5-6, and is distinct from Opus 5.5', () => {
     configureGateway({
       chat_model: 'claude-cli:opus',
       env: {
@@ -186,10 +186,16 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
         ANTHROPIC_API_KEY: 'sk-ant-test',
       },
     });
+    const opus56 = DEFAULT_SLOTS.map(s => (s.id === 'B' ? { ...s, model: 'anthropic:claude-opus-5-6' } : s));
+    const deduped = substituteUnavailableDefaultSlots(opus56, NO_EXPLICIT);
+    expect(deduped[1]!.model).toBe('anthropic:claude-opus-5-6');
+    expect(splitProviderModelId(deduped[0]!.model).provider).toBe('openai');
+    expect(deduped.map(s => s.model)).not.toContain('claude-cli:opus');
+
     const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
     expect(out[1]!.model).toBe('anthropic:claude-opus-5-5');
     expect(splitProviderModelId(out[0]!.model).provider).toBe('openai');
-    expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-5');
+    expect(out[2]!.model).toBe('claude-cli:opus');
   });
 
   test('all three default providers keyed: slots are untouched', () => {

@@ -117,8 +117,18 @@ describe('claude-cli recipe registration', () => {
   test('recipe aliases map short names to canonical model ids', async () => {
     const { getRecipe } = await import('../src/core/ai/recipes/index.ts');
     const recipe = getRecipe('claude-cli');
-    expect(recipe!.aliases!['sonnet']).toBe('claude-sonnet-5-5');
     expect(recipe!.aliases!['haiku']).toBe('claude-haiku-5-5');
+  });
+
+  test('sonnet and opus reach the CLI as its own aliases and still price', async () => {
+    const { resolveRecipe } = await import('../src/core/ai/model-resolver.ts');
+    const { priceFor } = await import('../src/core/budget/reservation-cost.ts');
+    for (const [alias, reference] of [['sonnet', 'claude-sonnet-5-6'], ['opus', 'claude-opus-5-6']] as const) {
+      expect(resolveRecipe(`claude-cli:${alias}`).parsed.modelId).toBe(alias);
+      const priced = priceFor(`claude-cli:${alias}`, 'chat');
+      expect(priced).not.toBeNull();
+      expect(priced).toEqual(priceFor(`anthropic:${reference}`, 'chat'));
+    }
   });
 });
 

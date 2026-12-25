@@ -1,6 +1,17 @@
 import type { Recipe } from '../types.ts';
 
 /**
+ * The Claude model whose list price and judge identity stand in for a
+ * family alias the CLI resolves itself. Never sent to the CLI, which picks the
+ * version. Name the version the CLI resolves each alias to (Claude Code 2.1.354,
+ * checked 2026-12-24); each id needs a row in CANONICAL_PRICING.
+ */
+export const CLAUDE_CLI_ALIAS_REFERENCE_MODEL: Readonly<Record<string, string>> = {
+  sonnet: 'claude-sonnet-5-6',
+  opus: 'claude-opus-5-6',
+};
+
+/**
  * Claude via the local `claude` CLI binary, using its built-in OAuth session
  * (Claude Code / Claude Max subscription). No ANTHROPIC_API_KEY needed — the
  * CLI manages its own auth state and the gateway dispatches via subprocess.
@@ -134,9 +145,11 @@ export const claudeCli: Recipe = {
   aliases: {
     'claude-haiku-4-5': 'claude-haiku-4-5-20251001',
     'claude-sonnet-4-6-20250929': 'claude-sonnet-4-6',
-    'sonnet': 'claude-sonnet-5-5',
+    // Sent as is: `claude --model sonnet|opus` is the CLI's own alias for its
+    // current model, so a retired version is never pinned here.
+    'sonnet': 'sonnet',
     'haiku': 'claude-haiku-5-5',
-    'opus': 'claude-opus-5-5',
+    'opus': 'opus',
   },
   setup_hint:
     'Install Claude Code (`claude` CLI) and run `claude` once to log in. ' +
