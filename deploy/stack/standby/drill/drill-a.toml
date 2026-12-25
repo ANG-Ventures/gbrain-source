@@ -47,7 +47,7 @@ keys_file       = "@RIG@/sshd/authorized_keys"   # the rig sshd reads it; primar
 [standby]
 primary          = "drill-b"
 primary_file     = "@RIG@/drill-b.toml"
-link_ssh         = "_studiolink@192.168.1.154"   # the rig sshd: host network, port 22091
+link_ssh         = "_studiolink@10.37.10.154"   # the rig sshd: host network, port 22091
 link_port        = 22091
 link_host_key    = "@HOSTKEY@"
 link_from        = "172.16.0.0/12"               # the source is this half's own link container (a docker bridge)

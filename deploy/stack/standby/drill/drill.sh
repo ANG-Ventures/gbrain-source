@@ -2,7 +2,7 @@
 # standby/drill/drill.sh: the gbrain standby + swap drill (card t_dd1e1edb, STANDBY.md). Run ON nas-fleet as ace.
 # Never production: two compose projects of their own (gbrain-swapdrill-a / -b, ports 1543x / 1829x / 1828x, data
 # under /srv/gbrain-standby/drill-t_dd1e1edb), a rig sshd shaped like the Studio's _studiolink (host network,
-# 192.168.1.154:22091, ForceCommand false, forwarding only), the reviewed bytes of this checkout (git archive HEAD).
+# 10.37.10.154:22091, ForceCommand false, forwarding only), the reviewed bytes of this checkout (git archive HEAD).
 # Half A starts from a pg_basebackup COPY of the live gbrain-pg (put in a/pg beforehand: STANDBY.md "Drill"),
 # rendered with this host's read-only 1P token (the copy's own gbrain password), never armed.
 #
@@ -22,7 +22,7 @@ REPO=$(cd "$SRC/../.." && pwd)
 RIG=${GBRAIN_DRILL_RIG:-$HOME/gbrain-swapdrill/run}
 DATA=/srv/gbrain-standby/drill-t_dd1e1edb
 SSHD_IMAGE=${GBRAIN_DRILL_SSHD_IMAGE:-t-a107-rh-sshd:latest}
-RIG_ADDR=192.168.1.154
+RIG_ADDR=10.37.10.154
 RIG_PORT=22091
 export GBRAIN_SWAP_STATE=$RIG/state
 A=$RIG/drill-a.toml B=$RIG/drill-b.toml

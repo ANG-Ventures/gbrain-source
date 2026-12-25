@@ -42,7 +42,7 @@ and `gbrainctl swap ...`. The doctor's last line has mem0's exact shape, so one 
 - **No DNS name: the flip is the old primary's link.** Every gbrain caller lives on the Studio and calls
   `127.0.0.1:8199` (the mem0 prefetch's rail-prod client, `rail.sh`, the MCP shim). After `swap --to nas-fleet`, the
   Studio (ROLE=standby) runs only its `primary-link`, which publishes 127.0.0.1:8199 and forwards it through the
-  reverse link (`_mem0link@192.168.1.154`, the mem0 reverse login, its own tagged key line) to nas-fleet's server. No
+  reverse link (`_mem0link@10.37.10.154`, the mem0 reverse login, its own tagged key line) to nas-fleet's server. No
   caller config changes. Swap back: the Studio's own server publishes the port again. The cold CLI fallback of
   `rail.sh` (127.0.0.1:5433) reaches the Studio's REPLICA while nas-fleet is the primary: reads work, writes do not.
 - **No outage swap.** `--old-primary-is-down` is refused. The callers live on the old primary, so promoting the NAS
@@ -65,10 +65,10 @@ All of these run with the Studio serving; nothing on the primary is recreated or
    ```sh
    # on the Studio, from the deploy checkout (M = this PR's merge commit, already fetched there)
    git -C ~/gbrain-stack-live bundle create /tmp/gbs.bundle origin/master
-   scp /tmp/gbs.bundle ace@192.168.1.154:/tmp/ && shasum -a 256 /tmp/gbs.bundle
-   ssh ace@192.168.1.154 'sha256sum /tmp/gbs.bundle; cd ~/gbrain-standby && git fetch -q /tmp/gbs.bundle refs/remotes/origin/master \
+   scp /tmp/gbs.bundle ace@10.37.10.154:/tmp/ && shasum -a 256 /tmp/gbs.bundle
+   ssh ace@10.37.10.154 'sha256sum /tmp/gbs.bundle; cd ~/gbrain-standby && git fetch -q /tmp/gbs.bundle refs/remotes/origin/master \
      && git checkout -q --no-overwrite-ignore --detach <M> && git log --oneline -1'
-   ssh ace@192.168.1.154 'cd ~/gbrain-standby/deploy/stack && python3 ./gbrainctl build --host nas-fleet'
+   ssh ace@10.37.10.154 'cd ~/gbrain-standby/deploy/stack && python3 ./gbrainctl build --host nas-fleet'
    #   BUILD=ok revision=7969d968... arch=amd64 (the three images are already there from the drill: id check below)
    ```
    (`~/gbrain-standby` exists on nas-fleet since 11-24, a clone of the bundle; move it with `git checkout --detach`
@@ -81,10 +81,10 @@ All of these run with the Studio serving; nothing on the primary is recreated or
 2. **Render + init on nas-fleet** (render reads 1P with nas-fleet's read-only Engineering token; init prints the two
    NON-secret inputs of the primary step):
    ```sh
-   ssh ace@192.168.1.154 'cd ~/gbrain-standby/deploy/stack && python3 ./gbrainctl render --host nas-fleet \
+   ssh ace@10.37.10.154 'cd ~/gbrain-standby/deploy/stack && python3 ./gbrainctl render --host nas-fleet \
      && python3 ./gbrainctl standby init --host nas-fleet'
    #   RENDER=ok host=nas-fleet keys=26 files=10 ...
-   #   STANDBY_KEY_LINE='restrict,port-forwarding,from="192.168.1.154",permitopen="127.0.0.1:5433",permitopen="127.0.0.1:8199" ssh-ed25519 ...'
+   #   STANDBY_KEY_LINE='restrict,port-forwarding,from="10.37.10.154",permitopen="127.0.0.1:5433",permitopen="127.0.0.1:8199" ssh-ed25519 ...'
    #   STANDBY_REPL_VERIFIER='SCRAM-SHA-256$4096:...'
    #   STANDBY_REPL_ROLE=gbrain_repl STANDBY_SLOT=gbrain_standby_nas_fleet STANDBY_MARK='# gbrain-standby t_dd1e1edb'
    #   INIT=ok host=nas-fleet secrets=/home/ace/gbrain-standby/deploy/stack/secrets/standby
@@ -103,7 +103,7 @@ All of these run with the Studio serving; nothing on the primary is recreated or
    the cap, removes the hba and key lines; their tag is `# gbrain-standby t_dd1e1edb`).
 4. **Seed, on nas-fleet** (~5-6 min at 100M; the Studio sees a 100 MB/s read):
    ```sh
-   ssh ace@192.168.1.154 'cd ~/gbrain-standby/deploy/stack && python3 ./gbrainctl standby seed --host nas-fleet \
+   ssh ace@10.37.10.154 'cd ~/gbrain-standby/deploy/stack && python3 ./gbrainctl standby seed --host nas-fleet \
      && python3 ./gbrainctl standby status --host nas-fleet'
    #   basebackup rc=0 seconds=~310 slot=gbrain_standby_nas_fleet created ... SEED=ok
    #   last line: STANDBY=FRESH lag_s=0.0 ELIGIBLE=yes
@@ -115,11 +115,14 @@ All of these run with the Studio serving; nothing on the primary is recreated or
 
 Before the window, from the Studio's deploy checkout:
 1. Both checkouts at the same commit (`git -C ~/gbrain-stack-live rev-parse HEAD` = nas-fleet's).
+   After a commit that changed an address or `link_host_key` in site/hosts, also re-render on BOTH hosts: `render` and
+   `standby init` with `--host nas-fleet` there, `standby init --host studio` on the Studio. The swap does not re-run
+   init when the link key exists, so the Studio's old `secrets/standby/ssh_config` would be used after the promotion.
 2. `python3.14 ./gbrainctl swap --to nas-fleet --dry-run` -> `SWAP=dry-run id=... {"doctor": "STANDBY=FRESH lag_s=0.0
    ELIGIBLE=yes", "old_pages": <n>, "old_health": {"engine": "postgres", ...}, "callers_host": "studio"}`.
 3. The reverse link for step 6/8: nas-fleet already has `_mem0link` (mem0 docs/SWAP.md 3.3); the swap appends the
    Studio's gbrain key line to `/etc/ssh/mem0link_authorized_keys` itself (step 6, `primary-enable.sh apply` on
-   nas-fleet with sudo -n). Check: `ssh ace@192.168.1.154 'sudo -n true && id _mem0link'`.
+   nas-fleet with sudo -n). Check: `ssh ace@10.37.10.154 'sudo -n true && id _mem0link'`.
 4. Pause the gbrain monitors for the window: hermes-home `gbrain-stack-watch` (70c54de14efe: it would page the
    stopped Studio services) and `gbrain-standby-watch` (dd1e1edb0001).
 5. Run it as a detached job with a wake (`~/.hermes/scripts/detached-run.py`), never in a gateway turn:
@@ -159,13 +162,13 @@ time per stack dir. `gbrain-rollback` refuses a host that holds `ROLE` or `FENCE
 The Studio is fenced (server, cron and postgres stopped, `ROLE=standby`, `FENCE`), nas-fleet is a primary, and
 127.0.0.1:8199 on the Studio does not answer (step start or flip failed: nas-fleet health never answers, no `sudo -n`
 on nas-fleet for primary-enable, the link does not come up). Callers are down until one of these ends. NAS =
-`ssh ace@192.168.1.154 'cd ~/gbrain-standby/deploy/stack && ...'`; Studio = `cd ~/gbrain-stack-live/deploy/stack`.
+`ssh ace@10.37.10.154 'cd ~/gbrain-standby/deploy/stack && ...'`; Studio = `cd ~/gbrain-stack-live/deploy/stack`.
 
 A. Forward (first choice: nothing is lost).
 1. Read why: `gbrainctl swap status <id>` and the last `step_failed` line of the journal.
 2. start failed: NAS `python3 ./gbrainctl compose --host nas-fleet -- ps` and `-- logs --tail 100 server`; fix the
    cause. Proof: NAS `curl -s 127.0.0.1:8199/health` reads `"engine":"postgres"`.
-3. flip failed on sudo: make `ssh ace@192.168.1.154 'sudo -n true'` exit 0 (STANDBY.md 2.3). Proof: that rc.
+3. flip failed on sudo: make `ssh ace@10.37.10.154 'sudo -n true'` exit 0 (STANDBY.md 2.3). Proof: that rc.
 4. `gbrainctl swap resume <id>` on the Studio. Proof: `step_done step=start|flip|prove`, last `SWAP=ok`.
 
 B. Back to the Studio by hand (owner decision: whatever nas-fleet took after promote is discarded; it took writes only
