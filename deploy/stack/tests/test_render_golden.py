@@ -2,7 +2,7 @@
 
   python3 deploy/stack/tests/test_render_golden.py -v      (stdlib only; CI runs this; pytest collects it too)
 
-Renders studio and nas-fleet with a fake secret reader and compares every rendered file's digest, the .env
+Renders studio, nas-fleet and nas-stores with a fake secret reader and compares every rendered file's digest, the .env
 (header line removed) and the ordered list of secret references with fixtures/render-golden/<host>.json.
 HostAddresses reads the same render plus the swap's own ssh values (they are not in the rendered .env).
 A red here means what our install renders changed. If the change is on purpose, re-record with
@@ -72,6 +72,19 @@ class HostAddresses(unittest.TestCase):
                 self.assertEqual(h["swap"]["ssh"].split("@")[1], h["lan_ip"])
                 self.assertEqual(h["standby"]["link_ssh"].split("@")[1], primary["lan_ip"])
                 self.assertEqual(h["restic"]["repo"], primary["restic"]["repo"])
+
+    def test_two_standbys_of_one_primary_share_no_name(self):
+        """nas-fleet and nas-stores both follow the Studio (card t_dc83fbd5). A shared role, slot, key-line mark or
+        stack dir would make the second one's setup overwrite the first one's live replication."""
+        hosts = {n: SB.load(n, None) for n in render_golden.HOSTS}
+        a, b = hosts["nas-fleet"], hosts["nas-stores"]
+        for k in ("repl_role", "slot", "application_name", "mark"):
+            self.assertNotEqual(a["standby"][k], b["standby"][k], k)
+        for k in ("lan_ip", "stack_dir", "pg_volume"):
+            self.assertNotEqual(a[k], b[k], k)
+        for k in ("revision", "server_image", "rerank_image", "cron_image"):   # one pin, one set of amd64 images
+            self.assertEqual(a[k], b[k], k)
+        self.assertEqual(b["revision"], hosts["studio"]["revision"])
 
 
 if __name__ == "__main__":

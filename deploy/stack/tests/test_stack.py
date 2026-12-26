@@ -203,7 +203,7 @@ DOOR_URL = "http://host.docker.internal:18829/c/gbrain/v1"
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
-@pytest.mark.parametrize("host", ["studio", "studio-proof", "nas-fleet"])
+@pytest.mark.parametrize("host", ["studio", "studio-proof", "nas-fleet", "nas-stores"])
 def test_embeddings_door_url_and_key_move_together(tmp_path, fake_op, capsys, host):
     # t_d1a377fd, t_075a5528: every profile gets the door's URL and the door's key, both from its host overlay
     stack = tmp_path / "stack"
@@ -216,9 +216,9 @@ def test_embeddings_door_url_and_key_move_together(tmp_path, fake_op, capsys, ho
         pytest.skip("docker compose plugin missing")
     assert r.returncode == 0, r.stderr[-400:]
     cfg = json.loads(r.stdout)
-    # the door is on the host's loopback: on nas-fleet (Linux) a relay on docker's bridge address leads there
+    # the door is on the host's loopback: on the NAS guests (Linux) a relay on docker's bridge address leads there
     relay = cfg["services"].get("door-relay")
-    assert (relay is not None) == (host == "nas-fleet")
+    assert (relay is not None) == (host in ("nas-fleet", "nas-stores"))
     if relay:
         assert relay["network_mode"] == "host" and not relay.get("ports")
         script, = relay["command"]
