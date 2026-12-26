@@ -52,7 +52,7 @@ services:
         condition: service_started
 
   # Listens on docker0's address only, which is what `host-gateway` (host.docker.internal) is on this box: its daemon.json sets
-  # no other. The door takes nobody without its caller key. The mem0 stack's pool-relay image, by digest (alpine/socat 1.8.0.3).
+  # no other. The door takes nobody without its caller key. The mem0 stack's pool-relay image, by digest.
   door-relay:
     image: alpine/socat@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
     platform: linux/amd64
