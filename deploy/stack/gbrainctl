@@ -486,8 +486,8 @@ def cmd_status(a) -> int:
                             '{{index .Config.Labels "org.opencontainers.image.revision"}}'],
                            capture_output=True, text=True)
         lab = i.stdout.strip() if i.returncode == 0 else ""
-        # postgres is the upstream pgvector image (no revision label); every stack-built service must carry the pin
-        ok = i.returncode == 0 and (svc == "postgres" or lab == h["revision"])
+        # postgres and door-relay are upstream images (no revision label); every stack-built service must carry the pin
+        ok = i.returncode == 0 and (svc in ("postgres", "door-relay") or lab == h["revision"])
         bad += 0 if ok else 1
         print(f"{name} {svc} {rest}  revision={lab or '-'}{'' if ok else '  != pin ' + h['revision'][:12]}")
     print(f"STATUS={'ok' if bad == 0 else 'drift'} project={h['compose_project']}")

@@ -5,8 +5,10 @@
 #             the base backup (shared_buffers 6GB, the Studio's tuning); 2 more cores than the Studio's cap because
 #             this box has them and the cap throttled gbrain-pg 1,313 s in 48 h on the Studio (t_0ac711cc).
 #   server    4.0 / 4g, rerank-* 0.5 / 256m and 0.25 / 64m, cron 2.0 / 4g: the Studio's values.
+#   door-relay 0.25 / 64m: one socat.
 #   primary-link: its 0.25 / 64m cap is in the standby overlay itself (the same on every host).
-# Nothing here is host-network or published on the LAN: every port stays on 127.0.0.1 (the base file).
+# Nothing here is published on the LAN: every port stays on 127.0.0.1 (the base file), and door-relay, the one service on the
+# host's network, listens on docker's own bridge address.
 services:
   postgres:
     platform: linux/amd64
@@ -24,6 +26,13 @@ services:
     platform: linux/amd64
     cpus: 4.0
     mem_limit: 4g
+    environment:
+      # t_075a5528: embeddings go through this box's openai-elr door, with the door's own key (`secrets:` below), as in
+      # docker-compose.studio.yaml. The door listens on the host's 127.0.0.1 only: door-relay leads there.
+      OPENAI_BASE_URL: "http://host.docker.internal:18829/c/gbrain/v1"
+    depends_on:
+      door-relay:
+        condition: service_started
   rerank-proxy:
     platform: linux/amd64
     cpus: 0.5
@@ -36,3 +45,31 @@ services:
     platform: linux/amd64
     cpus: 2.0
     mem_limit: 4g
+    environment:
+      OPENAI_BASE_URL: "http://host.docker.internal:18829/c/gbrain/v1"   # as in server above
+    depends_on:
+      door-relay:
+        condition: service_started
+
+  # Listens on docker0's address only, which is what `host-gateway` (host.docker.internal) is on this box: its daemon.json sets
+  # no other. reuseport: the swap drill's two halves (standby/drill/) run this relay on the same box, beside the stack's own;
+  # all lead to the one door. The door takes nobody without its caller key. The mem0 stack's pool-relay image, by digest.
+  door-relay:
+    image: alpine/socat@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
+    platform: linux/amd64
+    network_mode: host
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        a=$$(ip -4 addr show docker0 | sed -n 's/^ *inet \([0-9.]*\).*/\1/p' | head -n1);
+        [ -n "$$a" ] || { echo "door-relay: docker0 has no address" >&2; exit 78; };
+        exec socat TCP-LISTEN:18829,bind=$$a,reuseaddr,reuseport,fork TCP4:localhost:18829
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    cpus: 0.25
+    mem_limit: 64m
+
+secrets:
+  openai-key:   # what server and cron read as /run/secrets/openai-key: here the door's key, never the direct one
+    file: ./secrets/openai-door-key

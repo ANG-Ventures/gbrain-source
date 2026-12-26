@@ -67,9 +67,10 @@ def test_compose_secrets_equal_schema_files():
     top = compose.split("\nsecrets:\n", 1)[1].split("\nvolumes:\n", 1)[0]
     declared = set(re.findall(r"^  ([a-z0-9.-]+):$", top, re.M))
     paths = set(re.findall(r"file: \./secrets/([a-z0-9.-]+)", top))
-    # t_d1a377fd: the door key is the one file only the Studio overlay mounts, in openai-key's place
-    overlay = (STACK / "docker-compose.studio.yaml").read_text().split("\nsecrets:\n", 1)[1]
-    assert re.findall(r"file: \./secrets/([a-z0-9.-]+)", overlay) == ["openai-door-key"]
+    # t_d1a377fd: the door key is the one file only the host overlays mount, in openai-key's place
+    for host in ("studio", "nas-fleet"):
+        overlay = (STACK / f"docker-compose.{host}.yaml").read_text().split("\nsecrets:\n", 1)[1]
+        assert re.findall(r"file: \./secrets/([a-z0-9.-]+)", overlay) == ["openai-door-key"]
     assert declared == paths == files - {"openai-door-key"}
 
 
@@ -204,8 +205,7 @@ DOOR_URL = "http://host.docker.internal:18829/c/gbrain/v1"
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
 @pytest.mark.parametrize("host", ["studio", "studio-proof", "nas-fleet"])
 def test_embeddings_door_url_and_key_move_together(tmp_path, fake_op, capsys, host):
-    # t_d1a377fd: a profile that loads the Studio overlay gets the door's URL and the door's key; every other one gets
-    # neither, and its render has no trace of the door key
+    # t_d1a377fd, t_075a5528: every profile gets the door's URL and the door's key, both from its host overlay
     stack = tmp_path / "stack"
     shutil.copytree(STACK, stack, ignore=shutil.ignore_patterns("tests", "__pycache__"))
     assert render(host, stack, capsys)[0] == 0
@@ -216,19 +216,25 @@ def test_embeddings_door_url_and_key_move_together(tmp_path, fake_op, capsys, ho
         pytest.skip("docker compose plugin missing")
     assert r.returncode == 0, r.stderr[-400:]
     cfg = json.loads(r.stdout)
-    door = "docker-compose.studio.yaml" in h["compose_files"]
-    assert door == host.startswith("studio")
+    # the door is on the host's loopback: on nas-fleet (Linux) a relay on docker's bridge address leads there
+    relay = cfg["services"].get("door-relay")
+    assert (relay is not None) == (host == "nas-fleet")
+    if relay:
+        assert relay["network_mode"] == "host" and not relay.get("ports")
+        script, = relay["command"]
+        assert "ip -4 addr show docker0" in script and '[ -n "$$a" ] ||' in script   # an empty bind= is every address
+        assert script.endswith("exec socat TCP-LISTEN:18829,bind=$$a,reuseaddr,reuseport,fork TCP4:localhost:18829")
     for name in ("server", "cron"):
         env = cfg["services"][name]["environment"]
-        assert env.get("OPENAI_BASE_URL") == (DOOR_URL if door else None)
+        assert env.get("OPENAI_BASE_URL") == DOOR_URL
         assert "ANTHROPIC_BASE_URL" in env   # the overlay merges, it does not replace
         assert "openai-key" in {s["source"] for s in cfg["services"][name]["secrets"]}
+        assert ("door-relay" in cfg["services"][name]["depends_on"]) == bool(relay)
+        assert "postgres" in cfg["services"][name]["depends_on"]
     mounted = Path(cfg["secrets"]["openai-key"]["file"])
-    assert mounted.name == ("openai-door-key" if door else "openai-key")
+    assert mounted.name == "openai-door-key"
     refs = tomllib.loads((STACK / "site" / "secrets.toml").read_text())["refs"]
-    ref = refs["openai-door-key" if door else "openai-key"]
-    assert mounted.read_text() == subprocess.run([str(fake_op), ref], capture_output=True, text=True).stdout
-    assert (stack / "secrets" / "openai-door-key").exists() == door
+    assert mounted.read_text() == subprocess.run([str(fake_op), refs["openai-door-key"]], capture_output=True, text=True).stdout
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
@@ -309,6 +315,28 @@ def test_swap_config_refuses_old_primary_missing_the_standby_overlay(tmp_path, f
     assert SW.v_config(L, None) == {"roles": ["none"]}       # the role it has now still loads
 
 
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
+def test_swap_config_refuses_a_render_without_a_mounted_secret(tmp_path, fake_op, capsys):
+    # Prism 3354a28a5571: `compose config` never opens a secret file, so a nas-fleet render from before the door key
+    # passed the preflight and the promoted server then failed on its mount, with the Studio already fenced
+    sys.path.insert(0, str(STACK))
+    import gbrain_swap as SW
+    stack = tmp_path / "stack"
+    shutil.copytree(STACK, stack, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    assert render("nas-fleet", stack, capsys)[0] == 0
+    h = gbrainctl.load_host(None, str(STACK / "site" / "hosts" / "nas-fleet.toml"))
+    L = SW.Local({**h, "stack_dir": str(stack)})
+    r = subprocess.run(gbrainctl.compose_argv(L.host, stack) + ["version"], capture_output=True, text=True,
+                       env=gbrainctl.clean_env())
+    if _no_compose(r.stderr):
+        pytest.skip("docker compose plugin missing")
+    a = argparse.Namespace(become="primary")
+    assert SW.v_config(L, a) == {"roles": ["none", "primary"]}
+    (stack / "secrets" / "openai-door-key").unlink()
+    with pytest.raises(SW.StepFail, match=r"not rendered: \S*secrets/openai-door-key .*gbrainctl render"):
+        SW.v_config(L, a)
+
+
 @pytest.mark.parametrize("now,become", [(None, "standby"), ("primary", "standby"), ("standby", "primary"),
                                         (None, "primary")])
 def test_swap_config_validates_the_actuators_file_sets(tmp_path, monkeypatch, now, become):
@@ -322,7 +350,7 @@ def test_swap_config_validates_the_actuators_file_sets(tmp_path, monkeypatch, no
     L = SW.Local({**h, "stack_dir": str(tmp_path)})
     seen = []
     monkeypatch.setattr(L, "compose", lambda *a, files=None, **k: seen.append(files) or
-                        subprocess.CompletedProcess(a, 0, "", ""))
+                        subprocess.CompletedProcess(a, 0, "{}", ""))
     SW.v_config(L, argparse.Namespace(become=become))
     assert seen == [gbrainctl.files_for_role(h, now), gbrainctl.files_for_role(h, become)]
     assert seen[0] == gbrainctl.compose_files(h, tmp_path)
@@ -416,6 +444,8 @@ def test_status_ok_only_when_every_built_service_carries_the_pin(prod_stack, mon
     assert rc == 0 and "STATUS=ok" in out
     rc, out = _status(prod_stack, monkeypatch, capsys, rows, "")          # unlabelled server image
     assert rc == 1 and "STATUS=drift" in out
+    rc, out = _status(prod_stack, monkeypatch, capsys, "gbrain-door-relay-1 door-relay alpine/socat Up\n", "")   # upstream image
+    assert rc == 0 and "STATUS=ok" in out
     rc, out = _status(prod_stack, monkeypatch, capsys, "", pin)           # no containers at all
     assert rc == 1 and "STATUS=drift" in out
     rc, out = _status(prod_stack, monkeypatch, capsys, "", pin, ps_rc=1)  # compose ps failed, no rows

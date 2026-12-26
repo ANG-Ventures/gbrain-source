@@ -22,7 +22,8 @@ from any box that reaches both; each host's own steps run ON that host as `gbrai
 its `[swap] ssh` in its stack_dir). Steps, each journaled:
   1 preflight   target doctor ELIGIBLE; the old primary answers and is not in recovery; the old host's [standby]
                 follows the target (else --no-reseed); the target's [link] keys_file is set; on both hosts
-                `compose config` loads with the rendered .env (a stale render is refused before anything stops)
+                `compose config` loads with the rendered .env and its secret files exist (a stale render is refused
+                before anything stops)
   2 fence       old: FENCE records this swap's id (another swap's live fence is refused), ROLE=standby, server + cron
                 stopped, ARMED cleared (was_armed recorded), postgres stopped; proven: pg_controldata "shut down"
   3 catchup     target: replay LSN >= that checkpoint (zero loss)
@@ -258,17 +259,22 @@ def v_status(L: Local, _a) -> dict:
 def v_config(L: Local, a) -> dict:
     """Read-only: the compose files this host will use load with its rendered .env, for its role now (what an undo
     restores) AND the role the swap gives it (--become: standby for the old primary, primary for the target), so
-    fence, promote, start and undo can run. The file sets come from G.files_for_role, the one the actuators use."""
+    fence, promote, start and undo can run. The file sets come from G.files_for_role, the one the actuators use.
+    `compose config` does not open the secret files, so a file an older render never wrote is looked for here."""
     roles = [L.role()]
     become = getattr(a, "become", None)
     if become and become != roles[0]:
         roles.append(become)
     for role in roles:
         files = G.files_for_role(L.host, role)
-        r = L.compose("config", "-q", timeout=120, check=False, files=files)
+        r = L.compose("config", "--format", "json", timeout=120, check=False, files=files)
         if r.returncode:
             raise StepFail(f"compose config as ROLE={role or 'none'} ({', '.join(files)}): "
-                           f"{scrub((r.stderr or r.stdout).strip())[-300:]} (re-render: gbrainctl render)")
+                           f"{scrub(r.stderr.strip())[-300:]} (re-render: gbrainctl render)")
+        miss = [s["file"] for s in json.loads(r.stdout).get("secrets", {}).values() if not Path(s["file"]).is_file()]
+        if miss:   # present is enough: render writes an empty file for a feature that is off
+            raise StepFail(f"compose config as ROLE={role or 'none'}: not rendered: {', '.join(miss)} "
+                           f"(re-render: gbrainctl render)")
     return {"roles": [r or "none" for r in roles]}
 
 
