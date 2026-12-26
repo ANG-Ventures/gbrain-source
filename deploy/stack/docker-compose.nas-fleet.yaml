@@ -51,13 +51,18 @@ services:
       door-relay:
         condition: service_started
 
-  # 172.17.0.1 = docker0, what `host-gateway` (host.docker.internal) is on this box: its daemon.json sets no other. The door
-  # takes nobody without its caller key. The image is the mem0 stack's pool-relay's, by digest (alpine/socat 1.8.0.3).
+  # Listens on docker0's address only, which is what `host-gateway` (host.docker.internal) is on this box: its daemon.json sets
+  # no other. The door takes nobody without its caller key. The mem0 stack's pool-relay image, by digest (alpine/socat 1.8.0.3).
   door-relay:
     image: alpine/socat@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
     platform: linux/amd64
     network_mode: host
-    command: ["TCP-LISTEN:18829,bind=172.17.0.1,reuseaddr,fork", "TCP:127.0.0.1:18829"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        a=$$(ip -4 addr show docker0 | sed -n 's/^ *inet \([0-9.]*\).*/\1/p' | head -n1);
+        [ -n "$$a" ] || { echo "door-relay: docker0 has no address" >&2; exit 78; };
+        exec socat TCP-LISTEN:18829,bind=$$a,reuseaddr,fork TCP4:127.0.0.1:18829
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
