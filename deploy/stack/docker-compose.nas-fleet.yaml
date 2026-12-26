@@ -62,7 +62,7 @@ services:
       - >-
         a=$$(ip -4 addr show docker0 | sed -n 's/^ *inet \([0-9.]*\).*/\1/p' | head -n1);
         [ -n "$$a" ] || { echo "door-relay: docker0 has no address" >&2; exit 78; };
-        exec socat TCP-LISTEN:18829,bind=$$a,reuseaddr,fork TCP4:127.0.0.1:18829
+        exec socat TCP-LISTEN:18829,bind=$$a,reuseaddr,fork TCP4:localhost:18829
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped

@@ -223,7 +223,7 @@ def test_embeddings_door_url_and_key_move_together(tmp_path, fake_op, capsys, ho
         assert relay["network_mode"] == "host" and not relay.get("ports")
         script, = relay["command"]
         assert "ip -4 addr show docker0" in script and '[ -n "$$a" ] ||' in script   # an empty bind= is every address
-        assert script.endswith("exec socat TCP-LISTEN:18829,bind=$$a,reuseaddr,fork TCP4:127.0.0.1:18829")
+        assert script.endswith("exec socat TCP-LISTEN:18829,bind=$$a,reuseaddr,fork TCP4:localhost:18829")
     for name in ("server", "cron"):
         env = cfg["services"][name]["environment"]
         assert env.get("OPENAI_BASE_URL") == DOOR_URL
