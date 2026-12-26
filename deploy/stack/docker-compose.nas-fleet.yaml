@@ -52,7 +52,8 @@ services:
         condition: service_started
 
   # Listens on docker0's address only, which is what `host-gateway` (host.docker.internal) is on this box: its daemon.json sets
-  # no other. The door takes nobody without its caller key. The mem0 stack's pool-relay image, by digest.
+  # no other. reuseport: the swap drill's two halves (standby/drill/) run this relay on the same box, beside the stack's own;
+  # all lead to the one door. The door takes nobody without its caller key. The mem0 stack's pool-relay image, by digest.
   door-relay:
     image: alpine/socat@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
     platform: linux/amd64
@@ -62,7 +63,7 @@ services:
       - >-
         a=$$(ip -4 addr show docker0 | sed -n 's/^ *inet \([0-9.]*\).*/\1/p' | head -n1);
         [ -n "$$a" ] || { echo "door-relay: docker0 has no address" >&2; exit 78; };
-        exec socat TCP-LISTEN:18829,bind=$$a,reuseaddr,fork TCP4:localhost:18829
+        exec socat TCP-LISTEN:18829,bind=$$a,reuseaddr,reuseport,fork TCP4:localhost:18829
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped

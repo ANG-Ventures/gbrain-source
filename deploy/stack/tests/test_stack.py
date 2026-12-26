@@ -223,7 +223,7 @@ def test_embeddings_door_url_and_key_move_together(tmp_path, fake_op, capsys, ho
         assert relay["network_mode"] == "host" and not relay.get("ports")
         script, = relay["command"]
         assert "ip -4 addr show docker0" in script and '[ -n "$$a" ] ||' in script   # an empty bind= is every address
-        assert script.endswith("exec socat TCP-LISTEN:18829,bind=$$a,reuseaddr,fork TCP4:localhost:18829")
+        assert script.endswith("exec socat TCP-LISTEN:18829,bind=$$a,reuseaddr,reuseport,fork TCP4:localhost:18829")
     for name in ("server", "cron"):
         env = cfg["services"][name]["environment"]
         assert env.get("OPENAI_BASE_URL") == DOOR_URL
@@ -315,6 +315,28 @@ def test_swap_config_refuses_old_primary_missing_the_standby_overlay(tmp_path, f
     assert SW.v_config(L, None) == {"roles": ["none"]}       # the role it has now still loads
 
 
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
+def test_swap_config_refuses_a_render_without_a_mounted_secret(tmp_path, fake_op, capsys):
+    # Prism 3354a28a5571: `compose config` never opens a secret file, so a nas-fleet render from before the door key
+    # passed the preflight and the promoted server then failed on its mount, with the Studio already fenced
+    sys.path.insert(0, str(STACK))
+    import gbrain_swap as SW
+    stack = tmp_path / "stack"
+    shutil.copytree(STACK, stack, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    assert render("nas-fleet", stack, capsys)[0] == 0
+    h = gbrainctl.load_host(None, str(STACK / "site" / "hosts" / "nas-fleet.toml"))
+    L = SW.Local({**h, "stack_dir": str(stack)})
+    r = subprocess.run(gbrainctl.compose_argv(L.host, stack) + ["version"], capture_output=True, text=True,
+                       env=gbrainctl.clean_env())
+    if _no_compose(r.stderr):
+        pytest.skip("docker compose plugin missing")
+    a = argparse.Namespace(become="primary")
+    assert SW.v_config(L, a) == {"roles": ["none", "primary"]}
+    (stack / "secrets" / "openai-door-key").unlink()
+    with pytest.raises(SW.StepFail, match=r"not rendered: \S*secrets/openai-door-key .*gbrainctl render"):
+        SW.v_config(L, a)
+
+
 @pytest.mark.parametrize("now,become", [(None, "standby"), ("primary", "standby"), ("standby", "primary"),
                                         (None, "primary")])
 def test_swap_config_validates_the_actuators_file_sets(tmp_path, monkeypatch, now, become):
@@ -328,7 +350,7 @@ def test_swap_config_validates_the_actuators_file_sets(tmp_path, monkeypatch, no
     L = SW.Local({**h, "stack_dir": str(tmp_path)})
     seen = []
     monkeypatch.setattr(L, "compose", lambda *a, files=None, **k: seen.append(files) or
-                        subprocess.CompletedProcess(a, 0, "", ""))
+                        subprocess.CompletedProcess(a, 0, "{}", ""))
     SW.v_config(L, argparse.Namespace(become=become))
     assert seen == [gbrainctl.files_for_role(h, now), gbrainctl.files_for_role(h, become)]
     assert seen[0] == gbrainctl.compose_files(h, tmp_path)
@@ -422,6 +444,8 @@ def test_status_ok_only_when_every_built_service_carries_the_pin(prod_stack, mon
     assert rc == 0 and "STATUS=ok" in out
     rc, out = _status(prod_stack, monkeypatch, capsys, rows, "")          # unlabelled server image
     assert rc == 1 and "STATUS=drift" in out
+    rc, out = _status(prod_stack, monkeypatch, capsys, "gbrain-door-relay-1 door-relay alpine/socat Up\n", "")   # upstream image
+    assert rc == 0 and "STATUS=ok" in out
     rc, out = _status(prod_stack, monkeypatch, capsys, "", pin)           # no containers at all
     assert rc == 1 and "STATUS=drift" in out
     rc, out = _status(prod_stack, monkeypatch, capsys, "", pin, ps_rc=1)  # compose ps failed, no rows

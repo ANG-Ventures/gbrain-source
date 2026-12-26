@@ -14,6 +14,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -90,6 +91,13 @@ def test_drill_profiles_never_name_production(tmp_path):
             assert h["pg_container"] != pr["pg_container"]
             assert not set(h["ports"].values()) & set(pr["ports"].values())
         assert sb["data_root"].startswith("/srv/gbrain-standby/drill-")
+        # every secret file its compose files mount is one its render writes (Prism 9f107d1517e6)
+        mounts = set()
+        for f in h["compose_files"]:
+            mounts |= set(re.findall(r"file: \./secrets/([a-z0-9.-]+)", (STACK / f).read_text()))
+        files = tomllib.loads((STACK / "env.schema.toml").read_text())["file"]
+        assert "openai-door-key" in mounts
+        assert mounts <= {f["path"] for f in files if h["name"] in f.get("hosts", [h["name"]])}
 
 
 # ---------------------------------------------------------------- the link
