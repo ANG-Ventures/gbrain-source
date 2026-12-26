@@ -54,17 +54,25 @@ ssh nas-fleet "cd ~/gbrain-standby && git fetch -q /tmp/gbs.bundle refs/remotes/
   && git worktree add -q --detach ~/gbrain-render-stores $M && cd ~/gbrain-render-stores/deploy/stack \
   && python3 ./gbrainctl render --host nas-stores --stack-dir ~/gbrain-render-stores/out; rm /tmp/gbs.bundle"
 ssh nas-fleet 'cd ~/gbrain-render-stores/out && tar -cf - .env secrets' \
-  | ssh nas-stores 'cd ~/gbrain-stores/deploy/stack && tar -xpf -'
-ssh nas-fleet 'cd ~/gbrain-render-stores/out && find .env secrets -type f | sort | xargs sha256sum | sha256sum'
-ssh nas-stores 'cd ~/gbrain-stores/deploy/stack && find .env secrets -type f | sort | xargs sha256sum | sha256sum
-  head -1 .env; stat -c "%a %n" .env secrets secrets/pg-password'
+  | ssh nas-stores 'cd ~/gbrain-stores/deploy/stack && umask 077 && B=~/gbs-render.prev.tar || exit 1
+    if [ -d secrets/standby ] && [ ! -e $B ]; then tar --exclude=secrets/standby -cpf $B.new .env secrets && mv $B.new $B || exit 1; fi
+    tar -xpf -'
+ssh nas-fleet 'cd ~/gbrain-render-stores/out && find .env secrets -type f | xargs sha256sum' \
+  | ssh nas-stores 'cd ~/gbrain-stores/deploy/stack && sha256sum -c --quiet - && echo SUMS=ok
+    head -1 .env; stat -c "%a %n" .env secrets secrets/pg-password'
 ssh nas-fleet 'cd ~/gbrain-standby && git worktree remove --force ~/gbrain-render-stores && ls -d ~/gbrain-render-stores'
 ```
-Proof: `RENDER=ok host=nas-stores keys=29 files=11 ... skipped=-`; the two sums are equal; the header says
+Proof: `RENDER=ok host=nas-stores keys=29 files=11 ... skipped=-`; `SUMS=ok` (it compares the files sent, not `secrets/standby`); the header says
 `from hosts/nas-stores.toml`; modes 600, 700, 600; the last command says `No such file or directory`.
-Rollback: `ssh nas-stores 'cd ~/gbrain-stores/deploy/stack && rm -rf .env secrets'`.
+Rollback, which never touches `secrets/standby` (the link key and replication password `init` makes; they exist only here):
+```sh
+ssh nas-stores 'cd ~/gbrain-stores/deploy/stack && B=~/gbs-render.prev.tar && rm -f .env && [ -d secrets ] \
+  && find secrets -mindepth 1 -maxdepth 1 ! -name standby -exec rm -rf {} + && if [ -e $B ]; then tar -xpf $B && rm $B; fi; ls -A .env secrets'
+```
 
-A later pin change repeats steps 1 to 3 and then runs `gbrainctl standby repin --host nas-stores --no-render` on the guest.
+A later pin change notes the guest's commit (`git rev-parse HEAD`), repeats steps 1 to 3 (step 3 then keeps the old render
+in `~/gbs-render.prev.tar`, mode 600) and runs `gbrainctl standby repin --host nas-stores --no-render` on the guest. After
+`REPIN=ok`, delete that file. To go back: check out the noted commit, run step 3's rollback, repin again.
 `gbrainctl up` and a plain `repin` render first, so they fail there until the guest has a token of its own.
 
 ## 4. The directories and `standby init`
@@ -73,18 +81,26 @@ Compose would create missing bind directories as root, so they are made first. `
 its volume; it does not make the brain directory, which is on its own dataset.
 
 ```sh
-ssh nas-stores 'for d in gbrain-pg gbrain-brain; do
+P=$(mktemp -d)     # private (0700), on the Studio; step 5 removes it
+ssh nas-stores 'sudo -n true || exit 1
+  for d in gbrain-pg gbrain-brain; do
     s=$(findmnt -no SOURCE -M /srv/stores/$d); echo "$d on ${s:-NOTHING}"; [ "$s" = "apps-ssd/stores/$d" ] || exit 1
+    [ -z "$(sudo -n ls -A /srv/stores/$d)" ] || { echo "/srv/stores/$d IS NOT EMPTY"; exit 1; }
   done
-  mkdir -p ~/.hermes/state/gbrain-stack ~/.hermes/state/backup
+  mkdir -p ~/.hermes/state/gbrain-stack ~/.hermes/state/backup && touch ~/.hermes/state/gbrain-stack/step4-made
   sudo -n install -d -o 1000 -g 1000 -m 755 /srv/stores/gbrain-brain/brain && git init -q /srv/stores/gbrain-brain/brain
-  cd ~/gbrain-stores/deploy/stack && python3 ./gbrainctl standby init --host nas-stores' | tee /tmp/gbs-init.out
+  cd ~/gbrain-stores/deploy/stack && python3 ./gbrainctl standby init --host nas-stores' | tee "$P/init.out"
 ssh nas-stores 'docker volume inspect -f "{{.Options.device}}" gbrainstores_pg; sudo -n stat -c "%u %a %n" /srv/stores/gbrain-pg/pg'
 ```
 Proof: the first two lines are `gbrain-pg on apps-ssd/stores/gbrain-pg` and `gbrain-brain on apps-ssd/stores/gbrain-brain`
-(with anything else the command ends there, before it writes: the data would land on the guest's own disk); then `INIT=ok host=nas-stores`; then `/srv/stores/gbrain-pg/pg` and `999 700`.
-Rollback: `ssh nas-stores 'docker volume rm gbrainstores_pg; sudo -n rm -rf /srv/stores/gbrain-pg/pg /srv/stores/gbrain-brain/brain'`
-and `secrets/standby` in the checkout.
+(with anything else, or `IS NOT EMPTY`, the command ends there, before it writes: find out whose data it is); then `INIT=ok host=nas-stores`; then `/srv/stores/gbrain-pg/pg` and `999 700`.
+Rollback, only while this guest has never been the primary. It runs only if this step got past the empty check, so all it
+deletes was made here:
+```sh
+ssh nas-stores 'm=~/.hermes/state/gbrain-stack/step4-made; [ -e $m ] || { echo "step 4 made nothing"; exit 1; }
+  docker volume rm gbrainstores_pg; sudo -n rm -rf /srv/stores/gbrain-pg/pg /srv/stores/gbrain-brain/brain \
+    ~/gbrain-stores/deploy/stack/secrets/standby && rm $m'
+```
 
 ## 5. Link key line 1: the Studio lets the guest in
 
@@ -93,13 +109,14 @@ and `STANDBY_SLOT` replaces nas-fleet's live key line, and `undo` without them r
 
 ```sh
 cd ~/gbrain-stack-live/deploy/stack
-grep -E '^STANDBY_(KEY_LINE|REPL_VERIFIER)=' /tmp/gbs-init.out > /tmp/gbs-init.env
-set -a; . /tmp/gbs-init.env
+grep -E '^STANDBY_(KEY_LINE|REPL_VERIFIER)=' "$P/init.out" > "$P/init.env"
+set -a; . "$P/init.env"
 STANDBY_REPL_ROLE=gbrain_repl_nas_stores STANDBY_SLOT=gbrain_standby_nas_stores STANDBY_MARK='# gbrain-standby t_dc83fbd5'
 set +a
 standby/primary-enable.sh check     # role ABSENT, hba_loaded 0, slot ABSENT, key_line ABSENT
 standby/primary-enable.sh apply     # role gbrain_repl_nas_stores, hba_loaded 1, hba_errors 0, key_line present, APPLY=ok
 sudo -n grep -c 'gbrain-standby' /etc/ssh/studiolink_authorized_keys      # one more than before
+rm -rf "$P"                         # the values stay in this shell; `standby init` prints them again if it is gone
 ```
 Rollback, in this order (`undo` also resets the log cap that nas-fleet's slot needs, so it is set again):
 ```sh
@@ -135,9 +152,12 @@ store uses the same login, so a guest that already has it is left as it is.
 
 ```sh
 ssh nas-stores 'sudo -n bash -euo pipefail' <<'E'
-id _mem0link 2>/dev/null || useradd -r -M -s /usr/sbin/nologin _mem0link
-[ -e /etc/ssh/mem0link_authorized_keys ] || install -m 644 -o root -g root /dev/null /etc/ssh/mem0link_authorized_keys
-cat > /etc/ssh/sshd_config.d/60-mem0link.conf <<'EOF'
+made=/etc/ssh/.gbrain-step7-made k=/etc/ssh/mem0link_authorized_keys c=/etc/ssh/sshd_config.d/60-mem0link.conf
+touch $made
+id _mem0link >/dev/null 2>&1 || { useradd -r -M -s /usr/sbin/nologin _mem0link; echo login >> $made; }
+[ -e $k ] || { install -m 644 -o root -g root /dev/null $k; echo keys >> $made; }
+if [ -e $c ]; then echo "$c was there, not changed:"; cat $c; else
+cat > $c <<'EOF'
 Match User _mem0link
   AuthorizedKeysFile /etc/ssh/mem0link_authorized_keys
   AllowTcpForwarding local
@@ -147,12 +167,26 @@ Match User _mem0link
   ForceCommand /usr/bin/false
 Match all
 EOF
-sshd -t && systemctl reload ssh
+sshd -t || { rm $c; exit 1; }
+echo conf >> $made; systemctl reload ssh
+fi
+echo "made here: $(xargs < $made)"
 E
-ssh nas-stores 'id _mem0link; sudo -n sshd -T -C user=_mem0link,host=x,addr=10.37.10.18 | grep -E "^(authorizedkeysfile|forcecommand|allowtcpforwarding|permittty)"'
+ssh nas-stores 'id _mem0link; sudo -n sshd -T -C user=_mem0link,host=x,addr=10.37.10.18 | grep -E "^(authorizedkeysfile|forcecommand|allowtcpforwarding|permittty|permitopen)"'
 ```
-Proof: the four values above, and a new `ssh nas-stores true` still works.
-Rollback (only while the memory store does not use the login): remove the two files, `userdel _mem0link`, reload ssh.
+Proof: the four values above and `permitopen any`, and a new `ssh nas-stores true` still works. If a file that was there gives
+other values, stop: it is the memory store's, and changing it is a decision for that side.
+Rollback, only while the memory store does not use the login. It removes what this step made, and nothing once a key line is in:
+```sh
+ssh nas-stores 'sudo -n bash -euo pipefail' <<'E'
+made=/etc/ssh/.gbrain-step7-made k=/etc/ssh/mem0link_authorized_keys c=/etc/ssh/sshd_config.d/60-mem0link.conf
+[ ! -s $k ] || { echo "$k holds a key line: the login is in use, nothing removed"; exit 1; }
+if grep -qx conf $made; then rm -f $c; sshd -t; systemctl reload ssh; fi
+if grep -qx keys $made; then rm -f $k; fi
+if grep -qx login $made; then userdel _mem0link; fi
+rm $made
+E
+```
 
 ## 8. The doors
 
@@ -217,6 +251,10 @@ Postgres and server images, an empty brain) and one as this guest, at the real a
 profile was the committed one except `link_host_key`; the secrets were fake. Steps 1 to 6, 7's login file, 8's ssh command
 and step 5's rollback beside nas-fleet's names ran with the results given as proof above. With the change of the section
 before, `swap --to nas-stores --dry-run` printed `SWAP=dry-run`.
+
+The same day, in one Ubuntu container with a real sshd and stand-ins for docker, findmnt, systemctl and gbrainctl: the
+blocks of steps 3, 4 and 7 as they are here with their rollbacks, on a fresh guest, on a second pass (pin change), with a
+file already in the brain directory, and with a drop-in and a key line of the memory store in place.
 
 Not rehearsed: `primary_ok=True` (the rig had no way to ACE-AI), the render with the real 1Password items, the systemd unit
 around the ssh command, `systemctl reload`, a promotion of this host, and anything on the real guest.
