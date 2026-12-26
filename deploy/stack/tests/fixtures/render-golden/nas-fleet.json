@@ -86,7 +86,7 @@
       "path": "nas-ssh-key"
     },
     {
-      "sha256": "afa252c7d667c8313d55346d00671f2cc1e6f90ce7d0565349ad50edc2f65d8a",
+      "sha256": "d65aba3ac8530dec385d6a235f624785d286aaea376ad4ad04d20275655e59b8",
       "path": "openai-door-key"
     },
     {
@@ -112,7 +112,7 @@
   ],
   "reader_refs": [
     "op://p5fyqekdzsdp7rmdk3n4kjecse/zizaufjihwcwxk6am5rga5xpgm/credential",
-    "op://p5fyqekdzsdp7rmdk3n4kjecse/3gj7dzbx4kihlsiehcdhch37zu/credential",
+    "op://p5fyqekdzsdp7rmdk3n4kjecse/gnac5zdoiqchj7spumvzlvosgi/credential",
     "op://p5fyqekdzsdp7rmdk3n4kjecse/jekclvorabox2wk3blakwj23lu/credential",
     "op://p5fyqekdzsdp7rmdk3n4kjecse/7kixwucy2yik5ec5o4ipoupbhi/password",
     "op://p5fyqekdzsdp7rmdk3n4kjecse/DeepInfra/credential",
