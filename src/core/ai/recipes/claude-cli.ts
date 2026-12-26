@@ -120,6 +120,9 @@ export const claudeCli: Recipe = {
       // used to trigger. Declaring `false` because the gateway cannot drive
       // the cache answered the other question.
       supports_prompt_cache: true,
+      // The family aliases name no version, so the gateway's Claude 5 name rule
+      // misses them; the models they reach always think and need its headroom.
+      thinking_by_default: (modelId) => Object.hasOwn(CLAUDE_CLI_ALIAS_REFERENCE_MODEL, modelId),
       max_context_tokens: 200000,
       // Cost figures match the underlying Claude API tier, but the actual
       // bill is borne by the subscription. We report them for the budget

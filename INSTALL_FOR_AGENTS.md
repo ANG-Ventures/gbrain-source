@@ -94,7 +94,7 @@ Multi-user bots pass `--members <id,...>` (relay key paths, never keys); `--stdi
 ```
 Estimated downstream input cost of the retrieved payload @ 10K queries/mo:
 
-                  Haiku 5.5     Sonnet 5.5    Opus 5.5
+                  Haiku 5.5     Sonnet 5.6    Opus 5.6
                   ($0.10/M in)  ($2/M in)     ($4/M in)
   conservative    $4/mo         $80/mo        $160/mo
   balanced        $10/mo        $200/mo       $400/mo
