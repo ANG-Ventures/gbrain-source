@@ -1,0 +1,222 @@
+# NAS-STORES.md: gbrain's stack in the stores guest (card t_dc83fbd5)
+
+Operator runbook. It brings gbrain up on `nas-stores` (10.37.10.61, the data-services guest on the TrueNAS box) as a
+second warm standby of the Studio, from `site/hosts/nas-stores.toml`. nas-fleet's standby is not touched and stays
+swappable the whole time. Nothing here promotes, and no caller notices any step.
+
+All commands run on the Studio as the operator, in one `bash` shell (zsh reads the trailing comments as arguments). Do not run `render`, `standby` or `compose` with `--host nas-stores` on
+the Studio itself: they belong on the guest. STANDBY.md explains the shape and the swap; this file has only what differs.
+
+| Step | Changes | Down |
+|---|---|---|
+| 1 checkout, 2 images, 3 secrets, 4 init | the guest only | nothing |
+| 5 link key line 1 | the Studio's Postgres (a role, one pg_hba line) and link keys file, online | nothing |
+| 6 seed | reads the primary at 100 MB/s, about 6 min for 36 GB [estimate from STANDBY.md] | nothing |
+| 7 link key line 2 (login), 8 doors | the guest; one key line on nas-fleet | nothing |
+
+Stop when a proof line does not match. Before step 1, nas-fleet must read `STANDBY=FRESH ... ELIGIBLE=yes`:
+`ssh nas-fleet 'cd ~/gbrain-standby/deploy/stack && python3 ./gbrainctl standby status --host nas-fleet | tail -1'`.
+
+## 1. The checkout (the guest has no GitHub login)
+
+```sh
+M=<the merge commit of this PR, or a later master>
+git -C ~/gbrain-stack-live fetch -q origin && git -C ~/gbrain-stack-live bundle create /tmp/gbs.bundle origin/master
+scp -q /tmp/gbs.bundle nas-stores:/tmp/ && scp -q /tmp/gbs.bundle nas-fleet:/tmp/
+ssh nas-stores "git init -q ~/gbrain-stores && cd ~/gbrain-stores && git fetch -q /tmp/gbs.bundle refs/remotes/origin/master \
+  && git checkout -q --detach $M && git log --oneline -1; rm /tmp/gbs.bundle"
+```
+Proof: the last line names M.
+Rollback: `ssh nas-stores 'rm -rf ~/gbrain-stores'` (after step 4 only together with step 4's rollback).
+
+## 2. The images
+
+nas-fleet built them for amd64 and uid 1000, which is `ace` on both guests, so they are copied, not built again.
+
+```sh
+T=14862948fb94-amd64     # the tag in site/hosts/nas-stores.toml
+I="gbrain-server:$T gbrain-rerank:$T gbrain-cron:$T"
+ssh nas-fleet "docker save $I | gzip -1" | ssh nas-stores 'gunzip | docker load'
+ssh nas-stores 'docker pull -q pgvector/pgvector:pg16@sha256:1d533553fefe4f12e5d80c7b80622ba0c382abb5758856f52983d8789179f0fb
+  docker pull -q alpine/socat@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e'
+for h in nas-fleet nas-stores; do echo "$h"; ssh $h "docker image inspect -f '{{.Id}} {{index .Config.Labels \"org.opencontainers.image.revision\"}}' $I"; done
+```
+Proof: the three lines are the same on both hosts, each with the full `revision` of the profile.
+Rollback: `ssh nas-stores "docker image rm $I"`.
+
+## 3. The secrets
+
+The guest has no 1Password CLI and no token (read 2026-12-26). nas-fleet has both, the same user and the same home path,
+so it renders into a directory of its own and the files go to the guest through a pipe. They never touch the Studio's disk.
+
+```sh
+ssh nas-fleet "cd ~/gbrain-standby && git fetch -q /tmp/gbs.bundle refs/remotes/origin/master \
+  && git worktree add -q --detach ~/gbrain-render-stores $M && cd ~/gbrain-render-stores/deploy/stack \
+  && python3 ./gbrainctl render --host nas-stores --stack-dir ~/gbrain-render-stores/out; rm /tmp/gbs.bundle"
+ssh nas-fleet 'cd ~/gbrain-render-stores/out && tar -cf - .env secrets' \
+  | ssh nas-stores 'cd ~/gbrain-stores/deploy/stack && tar -xpf -'
+ssh nas-fleet 'cd ~/gbrain-render-stores/out && find .env secrets -type f | sort | xargs sha256sum | sha256sum'
+ssh nas-stores 'cd ~/gbrain-stores/deploy/stack && find .env secrets -type f | sort | xargs sha256sum | sha256sum
+  head -1 .env; stat -c "%a %n" .env secrets secrets/pg-password'
+ssh nas-fleet 'cd ~/gbrain-standby && git worktree remove --force ~/gbrain-render-stores && ls -d ~/gbrain-render-stores'
+```
+Proof: `RENDER=ok host=nas-stores keys=29 files=11 ... skipped=-`; the two sums are equal; the header says
+`from hosts/nas-stores.toml`; modes 600, 700, 600; the last command says `No such file or directory`.
+Rollback: `ssh nas-stores 'cd ~/gbrain-stores/deploy/stack && rm -rf .env secrets'`.
+
+A later pin change repeats steps 1 to 3 and then runs `gbrainctl standby repin --host nas-stores --no-render` on the guest.
+`gbrainctl up` and a plain `repin` render first, so they fail there until the guest has a token of its own.
+
+## 4. The directories and `standby init`
+
+Compose would create missing bind directories as root, so they are made first. `init` makes the Postgres directory and
+its volume; it does not make the brain directory, which is on its own dataset.
+
+```sh
+ssh nas-stores 'for d in gbrain-pg gbrain-brain; do
+    s=$(findmnt -no SOURCE -M /srv/stores/$d); echo "$d on ${s:-NOTHING}"; [ "$s" = "apps-ssd/stores/$d" ] || exit 1
+  done
+  mkdir -p ~/.hermes/state/gbrain-stack ~/.hermes/state/backup
+  sudo -n install -d -o 1000 -g 1000 -m 755 /srv/stores/gbrain-brain/brain && git init -q /srv/stores/gbrain-brain/brain
+  cd ~/gbrain-stores/deploy/stack && python3 ./gbrainctl standby init --host nas-stores' | tee /tmp/gbs-init.out
+ssh nas-stores 'docker volume inspect -f "{{.Options.device}}" gbrainstores_pg; sudo -n stat -c "%u %a %n" /srv/stores/gbrain-pg/pg'
+```
+Proof: the first two lines are `gbrain-pg on apps-ssd/stores/gbrain-pg` and `gbrain-brain on apps-ssd/stores/gbrain-brain`
+(with anything else the command ends there, before it writes: the data would land on the guest's own disk); then `INIT=ok host=nas-stores`; then `/srv/stores/gbrain-pg/pg` and `999 700`.
+Rollback: `ssh nas-stores 'docker volume rm gbrainstores_pg; sudo -n rm -rf /srv/stores/gbrain-pg/pg /srv/stores/gbrain-brain/brain'`
+and `secrets/standby` in the checkout.
+
+## 5. Link key line 1: the Studio lets the guest in
+
+Export all five values. The script's defaults are nas-fleet's names: a run without `STANDBY_MARK`, `STANDBY_REPL_ROLE`
+and `STANDBY_SLOT` replaces nas-fleet's live key line, and `undo` without them removes nas-fleet's standby.
+
+```sh
+cd ~/gbrain-stack-live/deploy/stack
+grep -E '^STANDBY_(KEY_LINE|REPL_VERIFIER)=' /tmp/gbs-init.out > /tmp/gbs-init.env
+set -a; . /tmp/gbs-init.env
+STANDBY_REPL_ROLE=gbrain_repl_nas_stores STANDBY_SLOT=gbrain_standby_nas_stores STANDBY_MARK='# gbrain-standby t_dc83fbd5'
+set +a
+standby/primary-enable.sh check     # role ABSENT, hba_loaded 0, slot ABSENT, key_line ABSENT
+standby/primary-enable.sh apply     # role gbrain_repl_nas_stores, hba_loaded 1, hba_errors 0, key_line present, APPLY=ok
+sudo -n grep -c 'gbrain-standby' /etc/ssh/studiolink_authorized_keys      # one more than before
+```
+Rollback, in this order (`undo` also resets the log cap that nas-fleet's slot needs, so it is set again):
+```sh
+ssh nas-stores 'cd ~/gbrain-stores/deploy/stack && python3 ./gbrainctl compose --host nas-stores --allow-prod -- stop postgres primary-link'
+standby/primary-enable.sh undo      # in the shell with the five values; UNDO=ok
+docker exec gbrain-pg psql -XAtq -U gbrain -d postgres -c "alter system set max_slot_wal_keep_size = '8GB'" -c "select pg_reload_conf()"
+unset STANDBY_KEY_LINE STANDBY_REPL_VERIFIER STANDBY_REPL_ROLE STANDBY_SLOT STANDBY_MARK
+standby/primary-enable.sh check     # nas-fleet's: role gbrain_repl, 8GB, slot active=true, key_line present
+```
+
+## 6. The seed and the doctor
+
+```sh
+ssh nas-stores 'cd ~/gbrain-stores/deploy/stack && python3 ./gbrainctl standby seed --host nas-stores
+  python3 ./gbrainctl standby status --host nas-stores'
+Q='select (select count(*) from pages), (select count(*) from content_chunks)'
+docker exec gbrain-pg psql -XAtq -U gbrain -d gbrain -c "$Q"; ssh nas-stores "docker exec gbrain-pg psql -XAtq -U gbrain -d gbrain -c '$Q'"
+ssh nas-fleet 'cd ~/gbrain-standby/deploy/stack && python3 ./gbrainctl standby status --host nas-fleet | tail -1'
+```
+Proof: `SEED=ok`; `link up`; `rerank primary_ok=True`; server and cron `stopped (created)`; last line
+`STANDBY=FRESH lag_s=0.0 ELIGIBLE=yes`; both counts equal; nas-fleet still FRESH.
+Rollback: step 5's, then `ssh nas-stores 'docker ps -aq --filter label=com.docker.compose.project=gbrain | xargs -r docker rm -f'`
+and step 4's. The Studio keeps at most 8 GB of log for a standby that is down.
+
+**Card FAB-GB2 (moving the data).** This seed already puts the replica on `apps-ssd/stores/gbrain-pg`, so the
+`zfs send` of `tank/gbrain-standby` is not needed. If it is used anyway: the copied cluster carries nas-fleet's role,
+slot, name and password in `postgresql.auto.conf`, and would stream as nas-fleet. Prefer the seed.
+
+## 7. Link key line 2: the login the Studio uses once this guest is the primary
+
+The Studio's key line itself is added by the swap (step `flip`). It needs the login and an existing keys file. The memory
+store uses the same login, so a guest that already has it is left as it is.
+
+```sh
+ssh nas-stores 'sudo -n bash -euo pipefail' <<'E'
+id _mem0link 2>/dev/null || useradd -r -M -s /usr/sbin/nologin _mem0link
+[ -e /etc/ssh/mem0link_authorized_keys ] || install -m 644 -o root -g root /dev/null /etc/ssh/mem0link_authorized_keys
+cat > /etc/ssh/sshd_config.d/60-mem0link.conf <<'EOF'
+Match User _mem0link
+  AuthorizedKeysFile /etc/ssh/mem0link_authorized_keys
+  AllowTcpForwarding local
+  AllowAgentForwarding no
+  X11Forwarding no
+  PermitTTY no
+  ForceCommand /usr/bin/false
+Match all
+EOF
+sshd -t && systemctl reload ssh
+E
+ssh nas-stores 'id _mem0link; sudo -n sshd -T -C user=_mem0link,host=x,addr=10.37.10.18 | grep -E "^(authorizedkeysfile|forcecommand|allowtcpforwarding|permittty)"'
+```
+Proof: the four values above, and a new `ssh nas-stores true` still works.
+Rollback (only while the memory store does not use the login): remove the two files, `userdel _mem0link`, reload ssh.
+
+## 8. The doors
+
+A promoted gbrain needs two listeners on the guest's loopback: 18829 (embeddings) and 18810 (the Claude relay, for
+`think`). A standby needs neither, so this step can wait. On 2026-12-26 nothing listens there.
+
+Card FAB-HS5 (t_bdd6323f) routes the memory store through the same 18829. Read first:
+`ssh nas-stores 'ss -ltnH | grep -E "127.0.0.1:(18829|18810) "'`. If 18829 is there, leave out its `-L` below: with a
+port already taken, ssh exits and neither door comes up.
+
+Otherwise the doors come from nas-fleet, on the same box, over its `_mem0link` login:
+```sh
+ssh nas-stores 'ssh-keygen -q -t ed25519 -N "" -C stores-doors@nas-stores -f ~/.ssh/stores_doors
+  echo "10.37.10.154 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAATMGrV+UWW+UbzHtp+NRXwkhbE5C6mVAk5zlWnpLsy" > ~/.ssh/stores_doors_known_hosts'
+K=$(ssh nas-stores 'cat ~/.ssh/stores_doors.pub')
+echo "restrict,port-forwarding,from=\"10.37.10.61\",permitopen=\"127.0.0.1:18810\",permitopen=\"127.0.0.1:18829\" $K # stores-doors t_dc83fbd5" \
+  | ssh nas-fleet 'sudo -n tee -a /etc/ssh/mem0link_authorized_keys >/dev/null'
+ssh nas-stores 'sudo -n tee /etc/systemd/system/stores-doors.service >/dev/null && sudo -n systemctl daemon-reload && sudo -n systemctl enable --now stores-doors' <<'E'
+[Unit]
+Description=embeddings door 18829 and Claude relay 18810 from nas-fleet (gbrain-source deploy/stack/NAS-STORES.md)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+[Service]
+User=ace
+ExecStart=/usr/bin/ssh -F /dev/null -NT -i /home/ace/.ssh/stores_doors -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=/home/ace/.ssh/stores_doors_known_hosts -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:18810:127.0.0.1:18810 -L 127.0.0.1:18829:127.0.0.1:18829 _mem0link@10.37.10.154
+Restart=always
+RestartSec=15
+[Install]
+WantedBy=multi-user.target
+E
+```
+Proof, on the guest and then from inside a container (`door-relay` carries 18829 to the containers):
+```sh
+ssh nas-stores 'curl -s -o /dev/null -w "18829 %{http_code}\n" http://127.0.0.1:18829/c/gbrain/v1/models     # 401
+  curl -s -o /dev/null -w "18810 %{http_code}\n" http://127.0.0.1:18810/health                                # 200
+  cd ~/gbrain-stores/deploy/stack && python3 ./gbrainctl compose --host nas-stores --allow-prod -- up -d --no-deps door-relay
+  docker run --rm --add-host host.docker.internal:host-gateway --entrypoint bun gbrain-server:14862948fb94-amd64 \
+    -e "fetch(\"http://host.docker.internal:18829/c/gbrain/v1/models\").then(r=>console.log(\"container\",r.status))" # 401
+  ss -ltnH | awk "{print \$4}" | grep -E ":(5433|8199|18085|18810|18829)$"'
+for p in 5433 8199 18085 18810 18829; do nc -z -w 2 10.37.10.61 $p && echo "$p OPEN ON THE LAN"; done; true
+```
+The listeners are all on 127.0.0.1, plus 172.17.0.1:18829; the last loop prints nothing. 18810 is not reachable from
+containers yet: that is card FAB-GB3.
+Rollback: `ssh nas-stores 'sudo -n systemctl disable --now stores-doors && sudo -n rm /etc/systemd/system/stores-doors.service'`,
+stop `door-relay`, and remove the line tagged `stores-doors t_dc83fbd5` on nas-fleet.
+
+## Before a swap to this host (not part of this card)
+
+`gbrainctl swap --to nas-stores` refuses today: `studio.toml [standby] primary = 'nas-fleet', not 'nas-stores'`. Do not
+answer it with `--no-reseed`: that skips the check, and after the promotion the Studio's callers would be linked to
+nas-fleet. The change is one PR on `hosts/studio.toml` `[standby]`: `primary = "nas-stores"`,
+`link_ssh = "_mem0link@10.37.10.61"`, and `link_host_key` = the guest's
+`ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIuVWFXpECvQbAynd6BslAsa1UrG7FFlYJNanX0YNXq5` (read on the guest 2026-12-26). From
+that merge on, nas-fleet can no longer be swapped to. Then both checkouts to that commit and `standby init --host studio`
+on the Studio (STANDBY.md section 2, item 1).
+
+## Rehearsed
+
+2026-12-26, on a pool host: two throwaway machines with Ubuntu 24.04 and docker 29.1.3, one as the Studio (real
+Postgres and server images, an empty brain) and one as this guest, at the real addresses on a private network. The
+profile was the committed one except `link_host_key`; the secrets were fake. Steps 1 to 6, 7's login file, 8's ssh command
+and step 5's rollback beside nas-fleet's names ran with the results given as proof above. With the change of the section
+before, `swap --to nas-stores --dry-run` printed `SWAP=dry-run`.
+
+Not rehearsed: `primary_ok=True` (the rig had no way to ACE-AI), the render with the real 1Password items, the systemd unit
+around the ssh command, `systemctl reload`, a promotion of this host, and anything on the real guest.

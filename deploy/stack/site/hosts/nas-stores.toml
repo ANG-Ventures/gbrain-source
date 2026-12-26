@@ -1,8 +1,8 @@
 # hosts/nas-stores.toml: gbrain in the stores guest (card t_dc83fbd5, runbook NAS-STORES.md). Reviewed in git; NO secrets.
 # nas-stores = an Ubuntu 24.04 LXC on the TrueNAS box for the data services (40 GiB, docker 29.1.3), the same box as
 # nas-fleet. This profile makes it a SECOND warm standby of the Studio, beside nas-fleet's and under its own replication
-# names, so the first one keeps running until this one reads FRESH. It cannot be promoted yet: hosts/studio.toml
-# [standby] still follows nas-fleet, and `gbrainctl swap --to nas-stores` refuses at preflight until that names this host.
+# names, so the first one keeps running. `gbrainctl swap --to nas-stores` refuses at preflight while hosts/studio.toml
+# [standby] follows nas-fleet; never pass it --no-reseed for that (NAS-STORES.md "Before a swap to this host").
 name            = "nas-stores"
 os              = "linux"
 arch            = "amd64"
