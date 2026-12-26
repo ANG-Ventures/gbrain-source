@@ -190,8 +190,8 @@ describe('cost matrix: newest models, priced from model-pricing', () => {
 
   test('names the newest Anthropic models, not retired ones', () => {
     const text = costMatrixLines().join('\n');
-    for (const label of ['Haiku 5.5', 'Sonnet 5.5', 'Opus 5.5']) expect(text).toContain(label);
-    for (const old of ['Haiku 4.5', 'Sonnet 4.6', 'Opus 4.7', '25x']) expect(text).not.toContain(old);
+    for (const label of ['Haiku 5.5', 'Sonnet 5.6', 'Opus 5.6']) expect(text).toContain(label);
+    for (const old of ['Haiku 4.5', 'Sonnet 5.5', 'Opus 5.5', '25x']) expect(text).not.toContain(old);
     expect(text).toContain('10K queries/mo');
     expect(text).toContain('Scales linearly');
   });
@@ -209,7 +209,7 @@ describe('cost matrix: newest models, priced from model-pricing', () => {
 
   test('the first-run sentence carries the same cells', () => {
     const sentence = costMatrixSentence();
-    expect(sentence).toContain('Haiku 5.5 / Sonnet 5.5 / Opus 5.5');
+    expect(sentence).toContain('Haiku 5.5 / Sonnet 5.6 / Opus 5.6');
     expect(sentence).toContain(`balanced $10 / $200 / $400`);
   });
 
@@ -250,7 +250,7 @@ describe('runModePicker: non-TTY and --json', () => {
       expect(out).not.toContain('ask_user');
       expect(out).toContain('INSTALL_FOR_AGENTS.md');
       expect(out).toContain('gbrain config set search.mode <conservative|balanced|tokenmax>');
-      expect(out).toContain('Opus 5.5');
+      expect(out).toContain('Opus 5.6');
     });
   });
 

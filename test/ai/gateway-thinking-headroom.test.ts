@@ -37,6 +37,13 @@ describe('defaultMaxOutputTokens: recipe-declared thinking headroom (#4172)', ()
     expect(defaultMaxOutputTokens('anthropic:claude-sonnet-5')).toBe(THINKING_MODEL_MAX_OUTPUT_TOKENS);
   });
 
+  it('grants headroom to the claude-cli opus and sonnet aliases, like the exact ids (t_db5c2076)', () => {
+    for (const model of ['claude-cli:opus', 'claude-cli:sonnet', 'claude-cli:claude-opus-5-6', 'claude-cli:claude-sonnet-5-6']) {
+      expect(defaultMaxOutputTokens(model)).toBe(THINKING_MODEL_MAX_OUTPUT_TOKENS);
+    }
+    expect(defaultMaxOutputTokens('claude-cli:claude-sonnet-4-6')).toBe(DEFAULT_MAX_OUTPUT_TOKENS);
+  });
+
   it('keeps the conservative default for non-thinking models', () => {
     expect(getProviderCapabilities('groq:qwen/qwen3.8-27b').supportsThinking).toBe(false);
     expect(isThinkingModel('groq:qwen/qwen3.8-27b')).toBe(false);

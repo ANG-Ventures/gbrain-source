@@ -253,7 +253,7 @@ corner-to-corner spread is about 200x once you pair mode with downstream model.
 The install picker and the upgrade banner print the same matrix from
 `src/core/search/mode-advice.ts`.
 
-| Mode \ Downstream | Haiku 5.5 (\$0.10/M in) | Sonnet 5.5 (\$2/M in) | Opus 5.5 (\$4/M in) |
+| Mode \ Downstream | Haiku 5.5 (\$0.10/M in) | Sonnet 5.6 (\$2/M in) | Opus 5.6 (\$4/M in) |
 |---|---|---|---|
 | conservative (~4K tok) | **\$4/mo** | \$80/mo | \$160/mo |
 | balanced (~10K tok) | \$10/mo | \$200/mo | \$400/mo |
