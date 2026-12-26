@@ -27,8 +27,8 @@ const MODES: readonly SearchMode[] = ['conservative', 'balanced', 'tokenmax'];
 /** The newest model of each Anthropic family the matrix prices, cheapest first. */
 export const COST_MATRIX_MODELS: ReadonlyArray<{ label: string; id: string }> = [
   { label: 'Haiku 5.5', id: 'anthropic:claude-haiku-5-5' },
-  { label: 'Sonnet 5.5', id: 'anthropic:claude-sonnet-5-5' },
-  { label: 'Opus 5.5', id: 'anthropic:claude-opus-5-5' },
+  { label: 'Sonnet 5.6', id: 'anthropic:claude-sonnet-5-6' },
+  { label: 'Opus 5.6', id: 'anthropic:claude-opus-5-6' },
 ];
 
 /** The same three tiers in OpenAI's newest fully priced family, for a Codex setup. */
