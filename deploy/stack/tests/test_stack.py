@@ -67,9 +67,10 @@ def test_compose_secrets_equal_schema_files():
     top = compose.split("\nsecrets:\n", 1)[1].split("\nvolumes:\n", 1)[0]
     declared = set(re.findall(r"^  ([a-z0-9.-]+):$", top, re.M))
     paths = set(re.findall(r"file: \./secrets/([a-z0-9.-]+)", top))
-    # t_d1a377fd: the door key is the one file only the Studio overlay mounts, in openai-key's place
-    overlay = (STACK / "docker-compose.studio.yaml").read_text().split("\nsecrets:\n", 1)[1]
-    assert re.findall(r"file: \./secrets/([a-z0-9.-]+)", overlay) == ["openai-door-key"]
+    # t_d1a377fd: the door key is the one file only the host overlays mount, in openai-key's place
+    for host in ("studio", "nas-fleet"):
+        overlay = (STACK / f"docker-compose.{host}.yaml").read_text().split("\nsecrets:\n", 1)[1]
+        assert re.findall(r"file: \./secrets/([a-z0-9.-]+)", overlay) == ["openai-door-key"]
     assert declared == paths == files - {"openai-door-key"}
 
 
@@ -204,8 +205,7 @@ DOOR_URL = "http://host.docker.internal:18829/c/gbrain/v1"
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
 @pytest.mark.parametrize("host", ["studio", "studio-proof", "nas-fleet"])
 def test_embeddings_door_url_and_key_move_together(tmp_path, fake_op, capsys, host):
-    # t_d1a377fd: a profile that loads the Studio overlay gets the door's URL and the door's key; every other one gets
-    # neither, and its render has no trace of the door key
+    # t_d1a377fd, t_075a5528: every profile gets the door's URL and the door's key, both from its host overlay
     stack = tmp_path / "stack"
     shutil.copytree(STACK, stack, ignore=shutil.ignore_patterns("tests", "__pycache__"))
     assert render(host, stack, capsys)[0] == 0
@@ -216,19 +216,23 @@ def test_embeddings_door_url_and_key_move_together(tmp_path, fake_op, capsys, ho
         pytest.skip("docker compose plugin missing")
     assert r.returncode == 0, r.stderr[-400:]
     cfg = json.loads(r.stdout)
-    door = "docker-compose.studio.yaml" in h["compose_files"]
-    assert door == host.startswith("studio")
+    # the door is on the host's loopback: on nas-fleet (Linux) a relay on docker's bridge address leads there
+    relay = cfg["services"].get("door-relay")
+    assert (relay is not None) == (host == "nas-fleet")
+    if relay:
+        assert relay["network_mode"] == "host" and not relay.get("ports")
+        assert relay["command"] == ["TCP-LISTEN:18829,bind=172.17.0.1,reuseaddr,fork", "TCP:127.0.0.1:18829"]
     for name in ("server", "cron"):
         env = cfg["services"][name]["environment"]
-        assert env.get("OPENAI_BASE_URL") == (DOOR_URL if door else None)
+        assert env.get("OPENAI_BASE_URL") == DOOR_URL
         assert "ANTHROPIC_BASE_URL" in env   # the overlay merges, it does not replace
         assert "openai-key" in {s["source"] for s in cfg["services"][name]["secrets"]}
+        assert ("door-relay" in cfg["services"][name]["depends_on"]) == bool(relay)
+        assert "postgres" in cfg["services"][name]["depends_on"]
     mounted = Path(cfg["secrets"]["openai-key"]["file"])
-    assert mounted.name == ("openai-door-key" if door else "openai-key")
+    assert mounted.name == "openai-door-key"
     refs = tomllib.loads((STACK / "site" / "secrets.toml").read_text())["refs"]
-    ref = refs["openai-door-key" if door else "openai-key"]
-    assert mounted.read_text() == subprocess.run([str(fake_op), ref], capture_output=True, text=True).stdout
-    assert (stack / "secrets" / "openai-door-key").exists() == door
+    assert mounted.read_text() == subprocess.run([str(fake_op), refs["openai-door-key"]], capture_output=True, text=True).stdout
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
