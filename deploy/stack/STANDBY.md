@@ -7,7 +7,8 @@ promotion only, one cron ever, fence before promote, a real query as the proof, 
 production drill. The code is a port of mem0ctl's (`gbrain_standby.py` = lib/mem0ctl/standby.py, `gbrain_swap.py` =
 lib/mem0ctl/swap.py, `standby/primary-enable.sh` = ops/standby/primary-enable.sh), reached as `gbrainctl standby ...`
 and `gbrainctl swap ...`. The doctor's last line has mem0's exact shape, so one readout serves both stores
-(hermes-home `scripts/standby-status.py`).
+(hermes-home `scripts/standby-status.py`). A second standby, on the guest `nas-stores`, has its own runbook:
+NAS-STORES.md.
 
 | piece | where | how it stays current |
 |---|---|---|

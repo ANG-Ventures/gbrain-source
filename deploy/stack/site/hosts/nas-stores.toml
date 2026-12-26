@@ -1,0 +1,70 @@
+# hosts/nas-stores.toml: gbrain in the stores guest (card t_dc83fbd5, runbook NAS-STORES.md). Reviewed in git; NO secrets.
+# nas-stores = an Ubuntu 24.04 LXC on the TrueNAS box for the data services (40 GiB, docker 29.1.3), the same box as
+# nas-fleet. This profile makes it a SECOND warm standby of the Studio, beside nas-fleet's and under its own replication
+# names, so the first one keeps running. `gbrainctl swap --to nas-stores` refuses at preflight while hosts/studio.toml
+# [standby] follows nas-fleet; never pass it --no-reseed for that (NAS-STORES.md "Before a swap to this host").
+name            = "nas-stores"
+os              = "linux"
+arch            = "amd64"
+lan_ip          = "10.37.10.61"
+docker_host_gw  = "host.docker.internal"
+
+# The SAME commit as hosts/studio.toml: re-pin in the same PR whenever that one moves. The images are nas-fleet's (amd64,
+# uid 1000 = ace on both guests), carried over, not built here.
+revision        = "14862948fb945b0140f0108f6348789d7e61a556"
+server_image    = "gbrain-server:14862948fb94-amd64"
+rerank_image    = "gbrain-rerank:14862948fb94-amd64"
+cron_image      = "gbrain-cron:14862948fb94-amd64"
+
+compose_project = "gbrain"
+compose_files   = ["docker-compose.yaml", "docker-compose.nas-fleet.yaml",   # the NAS box's limits and door-relay fit here too
+                   "docker-compose.standby.yaml"]   # `gbrainctl swap` drops the last one when it promotes this host
+stack_dir       = "~/gbrain-stores/deploy/stack"    # no other host has this path, so a render elsewhere overwrites nothing
+pg_container    = "gbrain-pg"
+pg_volume       = "gbrainstores_pg"      # a docker local volume bound to <[standby] data_root>/pg (standby init)
+ports           = { pg = 5433, serve = 8199, rerank = 18085 }   # all 127.0.0.1 on this host (free, read 2026-12-26)
+relay_ports     = { anthropic = 18810 }
+
+rerank_tunnel        = true
+rerank_tunnel_target = "ace@10.37.10.216"
+rerank_primary       = "http://rerank-tunnel:18084"
+
+# cron (runs only after a promotion). The brain repo here is EMPTY until card FAB-GB4 brings the files; a nightly-sync
+# before that fails with "none of the import roots". FAB-GB4 also sets gbrain_home to the Studio's path (the import
+# compares absolute roots) and proves it on a copy.
+nas_backup       = true
+stack_uid        = 1000
+stack_gid        = 1000
+gbrain_home      = "/srv/stores/gbrain-brain"
+brain_source     = "/srv/stores/gbrain-brain/brain"   # outside data_root, so NAS-STORES.md makes it, not `standby init`
+receipts_dir     = "~/.hermes/state/gbrain-stack"
+backup_stamp_dir = "~/.hermes/state/backup"
+restic           = { repo = "sftp:truenas_admin@10.37.10.159:/mnt/tank/backups/gbrain/pg-restic", host = "mac-studio-m3u", init_ok = 0 }
+
+# tools: not on this guest yet (no 1Password CLI, no token; read 2026-12-26), so its secrets are rendered on nas-fleet
+# and carried in (NAS-STORES.md step 3)
+op_reader       = "~/.local/bin/op-cached-read"
+op_bin          = "/usr/bin/op"
+op_token_file   = "~/.hermes/.op-service-token"
+
+[standby]
+primary          = "studio"
+link_ssh         = "_studiolink@10.37.10.18"
+link_host_key    = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC/EVRE8rB0CCYpV8YFWNjFp09tTUDTwWB3AGUmQK6oL"   # as in hosts/nas-fleet.toml
+primary_pg       = "127.0.0.1:5433"
+primary_serve    = "127.0.0.1:8199"
+repl_role        = "gbrain_repl_nas_stores"      # its own role, slot and mark: nas-fleet's would be overwritten
+slot             = "gbrain_standby_nas_stores"
+application_name = "nas-stores"
+data_root        = "/srv/stores/gbrain-pg"       # dataset apps-ssd/stores/gbrain-pg, quota 150G
+lag_page_s       = 60
+basebackup_rate  = "100M"
+mark             = "t_dc83fbd5"                  # the tag on the Studio's role/hba/key lines for this standby
+
+[swap]
+ssh             = "ace@10.37.10.61"
+callers_host    = "studio"
+
+# When this host is the primary, the Studio's link logs in here as _mem0link (NAS-STORES.md step 7 makes the login)
+[link]
+keys_file       = "/etc/ssh/mem0link_authorized_keys"

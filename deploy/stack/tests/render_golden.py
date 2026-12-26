@@ -29,7 +29,7 @@ from pathlib import Path
 STACK = Path(__file__).resolve().parents[1]
 GBRAINCTL = STACK / "gbrainctl"
 GOLDEN_DIR = Path(__file__).resolve().parent / "fixtures" / "render-golden"
-HOSTS = ("studio", "nas-fleet")
+HOSTS = ("studio", "nas-fleet", "nas-stores")
 HOME_MARK = b"<HOME>"  # stands in for the scratch HOME; gbrainctl refuses <...> in a rendered .env value
 
 FAKE_READER = """#!{python}
