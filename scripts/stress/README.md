@@ -71,7 +71,12 @@ reason; any other run with zero executed tests fails.
 ## Isolation and receipts
 
 Each database iteration gets its own database, `CREATE DATABASE … TEMPLATE`
-from a blank template the run creates once. Names carry a `test` segment
+from a blank template the run creates once. The run also migrates one database
+once; `isolatedPersistencePostgres` (`test/helpers/persistence-postgres.ts`)
+clones it for each brain a test asks for and gives the clone its own generated
+identity, instead of replaying every migration. Another embedding shape,
+collation, server or role, and any database a test creates itself, still starts
+blank. `GBRAIN_STRESS_LEGACY_SETUP=1` restores a full replay per brain. Names carry a `test` segment
 (`gbrain_stress_<pid>_<rand>_i<n>_test`). Every database and container the run
 creates is recorded under `.context/test-stress/owned/` and dropped after the
 iteration, on Ctrl-C (SIGINT/SIGTERM stop the running file first), and by the

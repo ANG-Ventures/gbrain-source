@@ -33,6 +33,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from 'node:path';
 import postgres from '#postgres';
 import { parseJUnit, type TestCase } from '../ci-executed-counts.ts';
+import { LEGACY_EMBEDDING_CONFIG } from '../../test/helpers/legacy-embedding-config.ts';
 import {
   DEFAULT_ITERATIONS, STRESS_DOCS, TEST_PATH_RE, allTestFiles, armMode, changedFiles, defaultSeed, expandHelper,
   notStressedReason, parseFileList, profileFor, redact, reproduceLine, validRef, type HelperExpansion, type Profile,
@@ -142,6 +143,28 @@ class PgServer {
       }
     });
   }
+  /**
+   * One database at the head schema, cloned by isolatedPersistencePostgres (test/helpers/persistence-postgres.ts) instead
+   * of replaying every migration for each fresh brain a test asks for. It refuses connections, so no test can change it.
+   */
+  async primeBrain(): Promise<string | undefined> {
+    const name = `gbrain_stress_${this.tag}_brain_test`;
+    this.owned.databases.push(name); this.save();
+    try {
+      await this.sql(sql => sql.unsafe(`CREATE DATABASE "${name}"`));
+      const [{ PostgresEngine }, { configureGateway }] = await Promise.all([import('../../src/core/postgres-engine.ts'), import('../../src/core/ai/gateway.ts')]);
+      configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
+      const engine = new PostgresEngine();
+      try { await engine.connect({ database_url: this.urlFor(name), poolSize: 4 }); await engine.initSchema(); } finally { await engine.disconnect(); }
+      await this.sql(sql => sql.unsafe(`ALTER DATABASE "${name}" ALLOW_CONNECTIONS false`));
+      return name;
+    } catch (e) {
+      // A schema that cannot migrate must fail the tests that use it, not this setup: they replay it themselves.
+      log(`  primed brain unavailable, tests migrate their own databases: ${redact((e as Error).message)}`);
+      await this.drop(name).catch(() => {});
+      return undefined;
+    }
+  }
   async drop(name: string): Promise<void> {
     await this.sql(sql => sql.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
     this.owned.databases = this.owned.databases.filter(d => d !== name); this.save();
@@ -247,12 +270,12 @@ export function readReport(xml: string): { cases: TestCase[]; messages: string[]
 
 const slug = (file: string) => file.replace(/^test\//, '').replace(/[^\w.-]+/g, '_');
 
-interface RunContext { args: Args; sha: string; bun: string; pg?: PgServer; snapshot?: string; oldBinary?: string; out: string; child?: ReturnType<typeof spawn> }
+interface RunContext { args: Args; sha: string; bun: string; pg?: PgServer; snapshot?: string; oldBinary?: string; primedBrain?: string; out: string; child?: ReturnType<typeof spawn> }
 
 function childEnv(ctx: RunContext, profile: Profile, seed: number): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
-  for (const k of ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_TEST_RECEIPT_DIR', 'GBRAIN_TEST_RECEIPT_LANE', 'GBRAIN_STRESS_ADMIN_URL', 'GBRAIN_TEST_ALLOW_DATABASE_URL', 'GBRAIN_STRESS_ROOT']) delete env[k];
+  for (const k of ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_TEST_RECEIPT_DIR', 'GBRAIN_TEST_RECEIPT_LANE', 'GBRAIN_STRESS_ADMIN_URL', 'GBRAIN_TEST_ALLOW_DATABASE_URL', 'GBRAIN_STRESS_ROOT', 'GBRAIN_TEST_PRIMED_BRAIN']) delete env[k];
   if (ctx.snapshot) env.GBRAIN_PGLITE_SNAPSHOT = ctx.snapshot;
   if (ctx.oldBinary) env.GBRAIN_TEST_OLD_BINARY = ctx.oldBinary;
   env.GBRAIN_TEST_SEED = String(seed);
@@ -269,6 +292,7 @@ async function runIteration(ctx: RunContext, file: string, profile: Profile, ind
     db = await ctx.pg!.create(index);
     env.DATABASE_URL = ctx.pg!.urlFor(db);
     env.GBRAIN_TEST_ALLOW_DATABASE_URL = '1';
+    if (ctx.primedBrain) env.GBRAIN_TEST_PRIMED_BRAIN = ctx.pg!.urlFor(ctx.primedBrain);
   }
   const junit = join(dir, 'stress.junit.xml');
   let cmd: string[];
@@ -530,6 +554,7 @@ async function main(argv: string[]): Promise<number> {
       } else {
         ctx.pg = await provisionPostgres();
         log(`  postgres: ${ctx.pg.origin}, a fresh database per iteration (CREATE DATABASE … TEMPLATE)`);
+        if (process.env.GBRAIN_STRESS_LEGACY_SETUP !== '1') ctx.primedBrain = await ctx.pg.primeBrain();
       }
     }
     if (spawnSync('bun', ['run', 'build:pglite-snapshot'], { cwd: ROOT, stdio: 'ignore' }).status === 0) ctx.snapshot = join(ROOT, 'test/fixtures/pglite-snapshot.tar');
