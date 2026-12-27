@@ -7,7 +7,13 @@
  *
  *   bun scripts/order-hunt.ts plan --seed N --shard K --of M
  *     prints this shard's files, one per line, in run order: the run-e2e.sh
- *     corpus shuffled by the seed, then dealt round-robin into M shards.
+ *     corpus shuffled by the seed, then dealt round-robin into M shards. Every
+ *     shard of one run must get the same N; only then do the M lists cover each
+ *     file exactly once. e2e.yml passes the run id, or its order_seed input as
+ *     given. To replay a shard, check out the commit of its run (the order
+ *     depends on the file list and on this planner), then run `plan` with the
+ *     seed and shard from its step summary. That also replays runs whose four
+ *     shards each logged their own seed.
  *   bun scripts/order-hunt.ts classify --order FILE --log FILE
  *     reads the ordered file list and run-e2e.sh's log, reruns each failing
  *     file alone, and reports a file that passes alone as order-dependent with
@@ -33,6 +39,35 @@ export function seededRandom(seed: number): () => number {
   };
 }
 
+/**
+ * Files that took 90 s or more (median of the five order hunts of 2026-12-24
+ * to 12-27). They are dealt first so they spread evenly: left to chance, about
+ * one seed in seven puts a shard past the job's 75-minute timeout, which loses
+ * the files it had not reached. A stale name here costs balance, never coverage.
+ */
+export const SLOW_FILES: ReadonlySet<string> = new Set([
+  'test/e2e/extract-atoms-acl-metadata-preservation-postgres.test.ts',
+  'test/e2e/graduation-cli-history.test.ts',
+  'test/e2e/graduation-cli-zero-mutation-1.test.ts',
+  'test/e2e/graduation-cli-zero-mutation-2.test.ts',
+  'test/e2e/graduation-cli-zero-mutation-3.test.ts',
+  'test/e2e/graduation-cli.test.ts',
+  'test/e2e/graduation-clients-serve.test.ts',
+  'test/e2e/graduation-clients.test.ts',
+  'test/e2e/graduation-copy.test.ts',
+  'test/e2e/graduation-crash-rollback-1.test.ts',
+  'test/e2e/graduation-crash-rollback-2.test.ts',
+  'test/e2e/graduation-crash-run-1.test.ts',
+  'test/e2e/graduation-crash-run-2.test.ts',
+  'test/e2e/graduation-crash-run-3.test.ts',
+  'test/e2e/large-pages-export.test.ts',
+  'test/e2e/mechanical.test.ts',
+  'test/e2e/persistence-idle-pool.test.ts',
+  'test/e2e/reconcile-crash-unactivated.test.ts',
+  'test/e2e/reconcile-crash.test.ts',
+  'test/e2e/sharing-contract-postgres.test.ts',
+]);
+
 export function planShard(files: readonly string[], seed: number, shard: number, of: number): string[] {
   const order = [...files].sort();
   const random = seededRandom(seed);
@@ -40,7 +75,9 @@ export function planShard(files: readonly string[], seed: number, shard: number,
     const j = Math.floor(random() * (i + 1));
     [order[i], order[j]] = [order[j]!, order[i]!];
   }
-  return order.filter((_, i) => i % of === shard - 1);
+  const dealt = [...order.filter(f => SLOW_FILES.has(f)), ...order.filter(f => !SLOW_FILES.has(f))];
+  const mine = new Set(dealt.filter((_, i) => i % of === shard - 1));
+  return order.filter(f => mine.has(f));
 }
 
 /** The `Failing files:` block run-e2e.sh prints, as basenames. */

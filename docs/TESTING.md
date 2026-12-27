@@ -367,7 +367,7 @@ for a file that is laned, has no arm or is gone fails.
 
 ### Race hunt
 
-Nightly: every listed Postgres arm 10x ([details](../scripts/stress/README.md#race-hunt)).
+Nightly: every listed Postgres arm 10x ([details](../scripts/stress/README.md#race-hunt)). Order hunt: `scripts/order-hunt.ts`.
 
 ### Scale tier
 
