@@ -261,6 +261,11 @@ export function ambiguousAdminUrl(url: string): string | null {
   return extra.length ? `its query sets ${extra.join(', ')}, which can redirect the connection` : null;
 }
 
+/** Whether a `docker ps` Ports column publishes PostgreSQL's own port as 127.0.0.1:`port`. Whole entries only: a port range proves nothing. */
+export function publishesPostgres(ports: string, port: string): boolean {
+  return ports.split(/[ ,]+/).some(p => p === `127.0.0.1:${port}->5432/tcp` || p === `0.0.0.0:${port}->5432/tcp`);
+}
+
 /**
  * The SERVER_ID of the admin URL's server when it is a disposable container this machine runs for this job, or an error
  * saying why that is not proven. An address proves nothing (a tunnel or pooler can listen on loopback), so the local
@@ -276,7 +281,7 @@ export async function disposableServer(adminUrl: string, project?: string): Prom
   const docker = (...args: string[]) => { const r = spawnSync('docker', args, { encoding: 'utf8', timeout: 10_000 }); return r.status === 0 ? r.stdout.trim() : ''; };
   if (!docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}').startsWith('unix://')) throw new Error('no local Docker daemon to identify the server');
   const publishing = docker('ps', '--no-trunc', '--format', '{{.ID}}\t{{.Networks}}\t{{.Label "com.docker.compose.project"}}\t{{.Ports}}').split('\n')
-    .map(line => line.split('\t')).filter(c => new RegExp(`(^|[ ,])(0\\.0\\.0\\.0|127\\.0\\.0\\.1):${port}->5432/tcp`).test(c[3] ?? ''));
+    .map(line => line.split('\t')).filter(c => publishesPostgres(c[3] ?? '', port));
   const [id, networks, owner] = publishing[0] ?? [];
   if (publishing.length !== 1 || !(project ? owner === project : /^github_network_\w+$/.test(networks!))) throw new Error('its server is not a container of this job');
   const inside = docker('exec', id!, 'psql', '-U', decodeURIComponent(url.username), '-d', url.pathname.slice(1), '-Atc', SERVER_ID);

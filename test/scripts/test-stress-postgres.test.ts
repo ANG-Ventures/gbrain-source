@@ -7,14 +7,15 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect as dial, createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
 import { withEnv } from '../helpers/with-env.ts';
 import { redact } from '../../scripts/stress/plan.ts';
-import { disposableServer } from '../../scripts/stress/run.ts';
+import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
+import { disposableServer, publishesPostgres } from '../../scripts/stress/run.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const RUNNER = join(REPO, 'scripts', 'stress', 'run.ts');
@@ -181,6 +182,26 @@ describe.skipIf(!DB)('test:stress with a database', () => {
     expect(await stressDatabases(tag)).toEqual([]);
     expect(readdirSync(owned)).toEqual([]);
   }, 120_000);
+
+  test('only a whole published-port entry for the exact port and address counts', () => {
+    for (const ports of ['0.0.0.0:5432->5432/tcp', '127.0.0.1:5432->5432/tcp', '0.0.0.0:5432->5432/tcp, [::]:5432->5432/tcp', '8080/tcp, 127.0.0.1:5432->5432/tcp', '[::]:5432->5432/tcp,0.0.0.0:5432->5432/tcp']) {
+      expect([ports, publishesPostgres(ports, '5432')]).toEqual([ports, true]);
+    }
+    for (const ports of ['', '5432/tcp', '0.0.0.0:15432->5432/tcp', '0.0.0.0:54321->5432/tcp', '0.0.0.0:5432->5433/tcp', '0.0.0.0:5432->15432/tcp', '0.0.0.0:5432->5432/udp', '0.0.0.0:5432->5432/tcpx',
+      '10.0.0.1:5432->5432/tcp', '10.0.0.0.0:5432->5432/tcp', '0a0b0c0:5432->5432/tcp', '[::]:5432->5432/tcp', '0.0.0.0:5432-5433->5432-5433/tcp', 'x0.0.0.0:5432->5432/tcp']) {
+      expect([ports, publishesPostgres(ports, '5432')]).toEqual([ports, false]);
+    }
+  });
+
+  test('a clone resets its identity only while connected to its own database', () => withCanary(async (canary, tables) => withCanary(async primed => {
+    await proxied({ route: database => database.startsWith('gbrain_test_persistence_') ? canary : database }, async (url, databases) => {
+      const source = new URL(url); source.pathname = `/${primed}`;
+      await withEnv({ GBRAIN_TEST_PRIMED_BRAIN: source.toString(), GBRAIN_DIRECT_DATABASE_URL: undefined, GBRAIN_FTS_LANGUAGE: undefined, GBRAIN_MIGRATE_VERBOSE: undefined },
+        async () => { await expect(isolatedPersistencePostgres(url)).rejects.toThrow(`refusing to reset the identity of ${canary}`); });
+      expect(databases.some(x => x.startsWith('gbrain_test_persistence_'))).toBe(true);
+    });
+    expect(await tables()).toEqual(['keep']);
+  }, `gbrain_stress_clone_${process.pid}_brain_test`)), 60_000);
 
   test.skipIf(process.env.GITHUB_ACTIONS !== 'true')('the service container of a CI job is proven disposable, so the race hunt primes', async () => {
     expect(await disposableServer(DB!)).toMatch(/^\d+\/[\d.]+$/);
@@ -378,6 +399,20 @@ test.skipIf(!url)('two brains at once', () => withEnv({ DATABASE_URL: undefined 
     await expectUnprimed({ DOCKER_HOST: 'tcp://127.0.0.1:1' }, 'no local Docker daemon');
     await expect(disposableServer(DB!, 'another-compose-project')).rejects.toThrow('its server is not a container of this job');
   }, 200_000);
+
+  test('no brain is primed when PostgreSQL inside the publishing container is not the server the URL reaches', async () => {
+    // The real Docker CLI, except for what PostgreSQL inside the container answers.
+    const docker = Bun.which('docker')!;
+    for (const answer of [`echo '${SERVER}0'`, 'exit 1']) {
+      const bin = tree({ docker: `#!/bin/sh\nif [ "$1" = exec ]; then ${answer}; else exec '${docker}' "$@"; fi\n` });
+      chmodSync(join(bin, 'docker'), 0o755);
+      const t = withKept(), r = await runAsync(t.root, 'test/arm.test.ts', { PATH: `${bin}:${process.env.PATH}`, STRESS_FIXTURE_LOG: t.log });
+      expect(r.status, r.text).toBe(0);
+      expect(r.text).toContain('primed brain unavailable, tests migrate their own databases: its server is not the one in the container publishing that port');
+      expect(t.seen()).toBe('unprimed');
+      expect(t.leftovers()).toEqual(clean);
+    }
+  }, 120_000);
 
   test('a role that may create databases but not reset a clone gets no primed brain', async () => {
     const role = `gbrain_stress_plain_${process.pid}`, admin = postgres(DB!, { max: 1, onnotice: () => {} });
