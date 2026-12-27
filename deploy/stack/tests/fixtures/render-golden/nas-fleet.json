@@ -1,6 +1,6 @@
 {
   "host": "nas-fleet",
-  "render": "RENDER=ok host=nas-fleet keys=29 files=11 changed=12 skipped=-",
+  "render": "RENDER=ok host=nas-fleet keys=29 files=10 changed=11 skipped=-",
   "env_sha256_without_header": "8718ab2fcac6c6a87607a000df02dc54f3f03d2876d644177c95c99cdb2c0c1a",
   "env_keys": [
     "GBRAIN_PROJECT",
@@ -90,10 +90,6 @@
       "path": "openai-door-key"
     },
     {
-      "sha256": "7d0c7a9f88afcd46b880bb9a50d77dbf3f78b37a6816c79d2e152cacc116648a",
-      "path": "openai-key"
-    },
-    {
       "sha256": "e49b0e155a1aafe027702d07775706e5a8b6ac704d38126c472f9d2443582524",
       "path": "pg-password"
     },
@@ -111,7 +107,6 @@
     }
   ],
   "reader_refs": [
-    "op://p5fyqekdzsdp7rmdk3n4kjecse/zizaufjihwcwxk6am5rga5xpgm/credential",
     "op://p5fyqekdzsdp7rmdk3n4kjecse/gnac5zdoiqchj7spumvzlvosgi/credential",
     "op://p5fyqekdzsdp7rmdk3n4kjecse/jekclvorabox2wk3blakwj23lu/credential",
     "op://p5fyqekdzsdp7rmdk3n4kjecse/7kixwucy2yik5ec5o4ipoupbhi/password",

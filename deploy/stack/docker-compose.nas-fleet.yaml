@@ -71,5 +71,5 @@ services:
     mem_limit: 64m
 
 secrets:
-  openai-key:   # what server and cron read as /run/secrets/openai-key: here the door's key, never the direct one
+  openai-key:   # what server and cron read as /run/secrets/openai-key: the embeddings door's key
     file: ./secrets/openai-door-key
