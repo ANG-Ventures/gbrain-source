@@ -81,7 +81,12 @@ describe('order hunt workflow wiring', () => {
     }
   }
 
-  const corpusOf = (cwd: string) => spawnSync('bash', ['scripts/run-e2e.sh', '--dry-run-list'], { cwd, encoding: 'utf8' }).stdout.split('\n').filter(Boolean).sort();
+  function corpusOf(cwd: string): string[] {
+    const { SHARD: _shard, ...env } = process.env;
+    const listed = spawnSync('bash', ['scripts/run-e2e.sh', '--dry-run-list'], { cwd, env, encoding: 'utf8' });
+    expect(listed.status, listed.stderr).toBe(0);
+    return listed.stdout.split('\n').filter(Boolean).sort();
+  }
 
   test('a nightly run that crosses midnight UTC plans every E2E file exactly once', () => {
     const shards = planRun(REPO, { 'github.run_id': '52100070985' });
