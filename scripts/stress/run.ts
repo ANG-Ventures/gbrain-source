@@ -27,7 +27,7 @@
  * Exit: 0 every file passed, 1 a failure, 2 usage or setup error, 130/143 cancelled.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { createServer } from 'node:net';
+import { createServer, Socket } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -93,9 +93,14 @@ interface Owned { pid: number; server: string; databases: string[]; compose?: st
 const OWNED_DIR = join(ROOT, '.context', 'test-stress', 'owned');
 /** The argument PgServer.primeBrain starts its migration process with; the target arrives on stdin, never from the environment. */
 const PRIME_ARG = '--prime-brain';
+/** Sessions the migration may use: the lock holder, the DDL connection and the statements beside them. */
+const PRIME_SESSIONS = 4;
 /** One migration takes seconds; past this the tests migrate their own databases, each under the iteration cap. */
 const PRIME_CAP_MS = Math.min(ITERATION_CAP_MS, 120_000);
-interface PrimeTarget { url: string; name: string; stamp: string }
+/** `server` is what SERVER_ID reads on the server that holds the database. */
+interface PrimeTarget { url: string; name: string; server: string }
+/** One value per running PostgreSQL server, the same from each of its sessions. */
+const SERVER_ID = `SELECT system_identifier || '/' || extract(epoch FROM pg_postmaster_start_time()) AS server FROM pg_control_system()`;
 
 class PgServer {
   readonly tag = `${process.pid}_${randomBytes(2).toString('hex')}`;
@@ -162,18 +167,21 @@ class PgServer {
   /**
    * One database at the head schema, cloned by isolatedPersistencePostgres (test/helpers/persistence-postgres.ts) instead
    * of replaying every migration for each fresh brain a test asks for. It refuses connections, so no test can change it.
-   * The migration runs in its own process with only these variables and no .env file: an exported
-   * GBRAIN_DIRECT_DATABASE_URL would send the schema to another database, and GBRAIN_FTS_LANGUAGE would change it.
+   * Only on a server disposableServer() proves, and only where a clone's identity can be reset (newBrainIdentity there
+   * sets session_replication_role, which CREATEDB alone does not allow). The migration runs in its own process with only
+   * these variables and no .env file: an exported GBRAIN_DIRECT_DATABASE_URL would send the schema to another database,
+   * and GBRAIN_FTS_LANGUAGE would change it.
    */
   primeBrain(out: string): Promise<string | undefined> { return this.track(this.prime(out)); }
   private async prime(out: string): Promise<string | undefined> {
-    const name = `gbrain_stress_${this.tag}_brain_test`, stamp = randomBytes(16).toString('hex');
+    const name = `gbrain_stress_${this.tag}_brain_test`;
     let home: string | undefined;
     try {
+      const server = await disposableServer(this.adminUrl, this.owned.compose);
+      await this.sql(sql => sql.begin(tx => tx.unsafe('SET LOCAL session_replication_role = replica')));
       await this.createDatabase(name);
-      await this.sql(sql => sql.unsafe(`COMMENT ON DATABASE "${name}" IS '${stamp}'`));
       home = mkdtempSync(join(out, 'prime-home-'));
-      await this.migrate(home, { url: this.urlFor(name), name, stamp });
+      await this.migrate(home, { url: this.urlFor(name), name, server });
       await this.sql(sql => sql.unsafe(`ALTER DATABASE "${name}" ALLOW_CONNECTIONS false`));
       return name;
     } catch (e) {
@@ -189,7 +197,7 @@ class PgServer {
     return new Promise((res, rej) => {
       if (this.closing) return rej(new Error('interrupted'));
       const child = spawn(process.execPath, ['--no-env-file', import.meta.path, PRIME_ARG], { cwd: home, detached: true, stdio: ['pipe', 'ignore', 'pipe'],
-        env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, GBRAIN_DISABLE_DIRECT_POOL: '1' } });
+        env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, GBRAIN_DISABLE_DIRECT_POOL: '1', GBRAIN_POOL_IDLE_TIMEOUT_S: '0' } });
       let stderr = '', timedOut = false;
       const kill = this.killPrimer = () => { try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* gone */ } };
       const timer = setTimeout(() => { timedOut = true; kill(); }, PRIME_CAP_MS);
@@ -251,6 +259,32 @@ export function ambiguousAdminUrl(url: string): string | null {
   if (!m) return 'it must be postgres://user:password@host:port/database with one host and a plain database name';
   const extra = [...new URLSearchParams(m[1] ?? '').keys()].filter(k => !ADMIN_URL_SETTINGS.has(k));
   return extra.length ? `its query sets ${extra.join(', ')}, which can redirect the connection` : null;
+}
+
+/**
+ * The SERVER_ID of the admin URL's server when it is a disposable container this machine runs for this job, or an error
+ * saying why that is not proven. An address proves nothing (a tunnel or pooler can listen on loopback), so the local
+ * Docker daemon must show the one container publishing that port as PostgreSQL's own, created by a GitHub Actions job
+ * (removed when the job ends) or by this run's compose project, and PostgreSQL inside it must be the server the URL reaches.
+ */
+export async function disposableServer(adminUrl: string, project?: string): Promise<string> {
+  const url = new URL(adminUrl), port = url.port || '5432';
+  if (url.hostname !== '127.0.0.1' || url.search) throw new Error('the admin URL is not a plain 127.0.0.1 address');
+  // The migration process inherits no environment, so it could not keep a TLS policy the admin connection has.
+  const tls = Object.keys(process.env).filter(k => /^PG(SSL|CHANNELBINDING)|^GBRAIN_PG_ALLOW_MD5_AUTH$/.test(k));
+  if (tls.length) throw new Error(`${tls.join(', ')} sets a connection security policy`);
+  const docker = (...args: string[]) => { const r = spawnSync('docker', args, { encoding: 'utf8', timeout: 10_000 }); return r.status === 0 ? r.stdout.trim() : ''; };
+  if (!docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}').startsWith('unix://')) throw new Error('no local Docker daemon to identify the server');
+  const publishing = docker('ps', '--no-trunc', '--format', '{{.ID}}\t{{.Networks}}\t{{.Label "com.docker.compose.project"}}\t{{.Ports}}').split('\n')
+    .map(line => line.split('\t')).filter(c => new RegExp(`(^|[ ,])(0\\.0\\.0\\.0|127\\.0\\.0\\.1):${port}->5432/tcp`).test(c[3] ?? ''));
+  const [id, networks, owner] = publishing[0] ?? [];
+  if (publishing.length !== 1 || !(project ? owner === project : /^github_network_\w+$/.test(networks!))) throw new Error('its server is not a container of this job');
+  const inside = docker('exec', id!, 'psql', '-U', decodeURIComponent(url.username), '-d', url.pathname.slice(1), '-Atc', SERVER_ID);
+  const sql = postgres(adminUrl, { max: 1, onnotice: () => {}, connect_timeout: 10 });
+  try {
+    if (!inside || (await sql.unsafe(SERVER_ID))[0]!.server !== inside) throw new Error('its server is not the one in the container publishing that port');
+  } finally { await sql.end({ timeout: 5 }); }
+  return inside;
 }
 
 async function freePort(): Promise<number> {
@@ -686,19 +720,26 @@ function summarize(results: FileResult[], manifestPath: string, setupMs: number,
 }
 
 /**
- * The process PgServer.primeBrain starts: migrate the one database named on stdin. Before any schema write the server
- * itself must confirm it: the connected database has that name and carries the stamp this run put on the one it created.
+ * The process PgServer.primeBrain starts: migrate the one database named on stdin. Migrations need several sessions, so
+ * it opens every session first, has the server confirm in each one that it is that database on that server, and then
+ * refuses to dial again, so a lost session cannot come back unverified.
  */
 async function migratePrimedBrain(): Promise<number> {
-  const { url, name, stamp } = JSON.parse(await Bun.stdin.text()) as PrimeTarget;
-  if (!/^gbrain_stress_\w+_brain_test$/.test(name) || !/^[0-9a-f]{32}$/.test(stamp)) throw new Error('refusing to migrate: no database this runner created was named');
+  const { url, name, server } = JSON.parse(await Bun.stdin.text()) as PrimeTarget;
+  if (!/^gbrain_stress_\w+_brain_test$/.test(name) || !server) throw new Error('refusing to migrate: no database this runner created was named');
   const [{ PostgresEngine }, { configureGateway }] = await Promise.all([import('../../src/core/postgres-engine.ts'), import('../../src/core/ai/gateway.ts')]);
   configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
   const engine = new PostgresEngine();
   try {
-    await engine.connect({ database_url: url, poolSize: 4 });
-    const [at] = await engine.sql`SELECT datname, shobj_description(oid, 'pg_database') AS stamp FROM pg_database WHERE datname = current_database()`;
-    if (at?.datname !== name || at.stamp !== stamp) throw new Error(`refusing to migrate database "${at?.datname}": it is not ${name} as this run created it`);
+    await engine.connect({ database_url: url, poolSize: PRIME_SESSIONS });
+    const sessions = await Promise.all(Array.from({ length: PRIME_SESSIONS }, () => engine.sql.reserve()));
+    engine.connectionManager!.openDedicatedDdlClient = async () => null; // online index builds use the pool, as behind a pooler
+    Socket.prototype.connect = () => { throw new Error('refusing a session that was not verified before the migration'); };
+    for (const session of sessions) {
+      const [at] = await session.unsafe(`SELECT current_database() AS name, (${SERVER_ID}) AS server`);
+      if (at?.name !== name || at.server !== server) throw new Error(`refusing to migrate database "${at?.name}": it is not ${name} on the server this run created it on`);
+    }
+    for (const session of sessions) session.release();
     await engine.initSchema();
   } finally { await engine.disconnect(); }
   return 0;

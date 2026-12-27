@@ -6,7 +6,8 @@ import { assertSafeE2eDatabaseUrl } from './db-guard.ts';
 import { LEGACY_EMBEDDING_CONFIG } from './legacy-embedding-config.ts';
 
 /** Every value a fresh install generates, regenerated: a clone is its own brain, never a copy of another test's. */
-const NEW_BRAIN_IDENTITY = `SET LOCAL session_replication_role = replica;
+const newBrainIdentity = (database: string) => `DO $$ BEGIN IF current_database() <> '${database}' THEN RAISE EXCEPTION 'refusing to reset the identity of %', current_database(); END IF; END $$;
+SET LOCAL session_replication_role = replica;
 UPDATE persistence_brain SET brain_id = DEFAULT, writer_version_cutoff = now();
 UPDATE shared_skill_state SET token_secret = DEFAULT, serving_epoch = DEFAULT;
 UPDATE sources SET incarnation = DEFAULT, created_at = DEFAULT;
@@ -39,9 +40,7 @@ export async function isolatedPersistencePostgres(databaseUrl:string, connection
   const engine=new PostgresEngine();
   const close=async()=>{await engine.disconnect();await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`);await admin.end();};
   try {await engine.connect({database_url:url.toString(),poolSize:connectionStyle==='module'?undefined:poolSize});
-    const [at]=await engine.sql.unsafe('SELECT current_database() AS db');
-    if(at?.db!==database)throw new Error(`refusing to write a test schema to "${at?.db}": expected ${database}`);
-    if(primed)await engine.sql.unsafe(NEW_BRAIN_IDENTITY);await engine.initSchema({ifNeeded:!!primed});return{engine,databaseUrl:url.toString(),close};}
+    if(primed)await engine.sql.unsafe(newBrainIdentity(database));await engine.initSchema({ifNeeded:!!primed});return{engine,databaseUrl:url.toString(),close};}
   catch(error){await close();throw error;}
 }
 
