@@ -369,6 +369,27 @@ for a file that is laned, has no arm or is gone fails.
 
 Nightly: every listed Postgres arm 10x ([details](../scripts/stress/README.md#race-hunt)).
 
+### Order hunt
+
+Nightly (`order-hunt` in `e2e.yml`, or `gh workflow run e2e.yml -f order_hunt=true`):
+every E2E file once, in a seeded random order over four shards, one shared
+database per shard, to catch a file that leaks state into the next
+([failures](ci-red-runbook.md#order-hunt)). All four shards use one seed: the
+run id, or `-f order_seed=N` as given. The step summary prints it. Slow files
+(`SLOW_FILES` in `scripts/order-hunt.ts`) are dealt first, so they spread over
+the shards; each shard still runs in shuffled order.
+
+Replay a shard's list with the seed, shard and commit its run logged. The order
+depends on the file list and the planner, so check out that commit first:
+
+```bash
+git checkout <run commit>
+bun scripts/order-hunt.ts plan --seed <logged seed> --shard <K> --of 4
+```
+
+This also replays runs from before the shared seed, when each shard logged its
+own (`83257` to `83260` on 2026-12-27): use the seed that shard logged.
+
 ### Scale tier
 
 The gate shape and cadence are defined once, by O-CEO-16 (with O-ENG-16 and
