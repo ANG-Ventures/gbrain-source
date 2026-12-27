@@ -71,7 +71,33 @@ reason; any other run with zero executed tests fails.
 ## Isolation and receipts
 
 Each database iteration gets its own database, `CREATE DATABASE … TEMPLATE`
-from a blank template the run creates once. Names carry a `test` segment
+from a blank template the run creates once. The run also migrates one database
+once; `isolatedPersistencePostgres` (`test/helpers/persistence-postgres.ts`)
+clones it for each brain a test asks for and gives the clone its own generated
+identity, instead of replaying every migration. Another embedding shape,
+collation, server or role, and any database a test creates itself, still starts
+blank. This applies to the profiles that call Bun's test runner directly, the race
+hunt's Postgres arms above all; `scripts/run-e2e.sh` scrubs `GBRAIN_*`
+settings, so E2E files migrate their own databases and a run of only E2E files
+skips the primed one.
+
+The run primes a database only on a server it can prove disposable: a
+`postgres://…@127.0.0.1:<port>/…` URL without settings, whose port the local
+Docker daemon publishes from one container that a GitHub Actions job or this
+run's own compose project created, with PostgreSQL inside that container
+reporting the same server identity as the connection. Any `PGSSL*` or
+`PGCHANNELBINDING` setting, and a role that may not set
+`session_replication_role` (resetting a clone's identity needs it), rule it out
+too. The migration runs in its own process without the caller's `GBRAIN_*` or
+`PG*` settings. It opens all its sessions first, writes only after the server
+confirms the database and the server in each of them, and never reconnects. It
+is killed after 2 minutes (or the iteration cap, if shorter). When priming is
+ruled out or fails, the run says why and tests migrate their own databases.
+
+An exported `GBRAIN_DIRECT_DATABASE_URL` is
+withheld from the tests, and an admin URL whose query or host list could
+redirect a connection (`?database=…`) is refused before any connection.
+`GBRAIN_STRESS_LEGACY_SETUP=1` restores a full replay per brain. Names carry a `test` segment
 (`gbrain_stress_<pid>_<rand>_i<n>_test`). Every database and container the run
 creates is recorded under `.context/test-stress/owned/` and dropped after the
 iteration, on Ctrl-C (SIGINT/SIGTERM stop the running file first), and by the
