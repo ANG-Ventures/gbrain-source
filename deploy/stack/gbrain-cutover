@@ -48,7 +48,7 @@ def steps(h: dict, drill: bool) -> list[Step]:
             return False, f"{stack}/.env missing: run gbrainctl render"
         if not first.endswith(f"from hosts/{h['name']}.toml; do not edit"):
             return False, f".env header is not for host {h['name']}: {first[:90]}"
-        need = ["openai-key", "pg-password", "deepinfra-key", "config.json"]
+        need = ["openai-door-key", "pg-password", "deepinfra-key", "config.json"]
         need += ["tunnel-ssh-key", "tunnel-known-hosts"] if h.get("rerank_tunnel") else []
         need += ["nas-ssh-key", "nas-known-hosts", "restic-password"] if h.get("nas_backup") else []
         empty = [n for n in need if not (stack / "secrets" / n).is_file() or (stack / "secrets" / n).stat().st_size == 0]
