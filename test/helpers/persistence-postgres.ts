@@ -7,7 +7,7 @@ import { LEGACY_EMBEDDING_CONFIG } from './legacy-embedding-config.ts';
 
 /** Every value a fresh install generates, regenerated: a clone is its own brain, never a copy of another test's. */
 const NEW_BRAIN_IDENTITY = `SET LOCAL session_replication_role = replica;
-UPDATE persistence_brain SET brain_id = DEFAULT;
+UPDATE persistence_brain SET brain_id = DEFAULT, writer_version_cutoff = now();
 UPDATE shared_skill_state SET token_secret = DEFAULT, serving_epoch = DEFAULT;
 UPDATE sources SET incarnation = DEFAULT, created_at = DEFAULT;
 UPDATE trust_policy_state SET bumped_at = DEFAULT;

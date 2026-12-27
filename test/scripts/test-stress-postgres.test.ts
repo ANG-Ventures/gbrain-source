@@ -120,10 +120,12 @@ describe.skipIf(!DB)('test:stress with a database', () => {
   }, 120_000);
 
   const brains = `import { isolatedPersistencePostgres } from ${JSON.stringify(join(REPO, 'test/helpers/persistence-postgres.ts'))};
-import { configureGateway } from ${JSON.stringify(join(REPO, 'src/core/ai/gateway.ts'))};
+import { configureGateway, resetGateway } from ${JSON.stringify(join(REPO, 'src/core/ai/gateway.ts'))};
+import { withEnv } from ${JSON.stringify(join(REPO, 'test/helpers/with-env.ts'))};
 import postgres from ${JSON.stringify(join(REPO, 'vendor/postgres/src/index.js'))};
 import { appendFileSync } from 'node:fs';
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
+afterAll(() => resetGateway());
 const url = process.env.DATABASE_URL;
 const legacy = { embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} };
 const identity = async (b: Awaited<ReturnType<typeof isolatedPersistencePostgres>>) => (await b.engine.sql.unsafe("SELECT (SELECT brain_id::text FROM persistence_brain) AS brain, (SELECT token_secret FROM shared_skill_state) AS secret, (SELECT serving_epoch::text FROM shared_skill_state) AS epoch, (SELECT incarnation::text FROM sources WHERE id = 'default') AS incarnation"))[0]!;
@@ -135,16 +137,16 @@ const identity = async (b: Awaited<ReturnType<typeof isolatedPersistencePostgres
     const output = readdirSync(join(root, 'out', 'receipts')).map(d => readFileSync(join(root, 'out', 'receipts', d, 'output.log'), 'utf8')).join('\n');
     return { status: r.status, text: `${r.stdout}\n${r.stderr}\n${output}`, output, seen: existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [], owned: readdirSync(join(root, '.context', 'test-stress', 'owned')) };
   };
-  const pair = `test.skipIf(!url)('two brains at once', async () => {
+  const pair = `// DATABASE_URL is unset as managedBrain (test/helpers/managed-brain.ts) does before it asks for a brain.
+test.skipIf(!url)('two brains at once', () => withEnv({ DATABASE_URL: undefined }, async () => {
   configureGateway(legacy as never);
-  delete process.env.DATABASE_URL; // as managedBrain (test/helpers/managed-brain.ts) does before it asks for a brain
   const [a, b] = await Promise.all([isolatedPersistencePostgres(url!), isolatedPersistencePostgres(url!, 'module')]);
   try {
     await a.engine.sql.unsafe('CREATE TABLE leftover (id int)');
     expect((await b.engine.sql.unsafe("SELECT to_regclass('leftover') AS t"))[0]!.t).toBeNull();
     for (const x of [a, b]) appendFileSync(process.env.STRESS_FIXTURE_LOG!, JSON.stringify(await identity(x)) + '\\n');
   } finally { await a.close(); await b.close(); }
-}, 120_000);
+}), 120_000);
 `;
 
   test('brains cloned at once and across iterations share no identity and no writes, and run no migration', () => {
@@ -181,22 +183,31 @@ const identity = async (b: Awaited<ReturnType<typeof isolatedPersistencePostgres
   test('the primed brain differs from a freshly migrated one only in generated identity and times', async () => {
     const r = runBrains(`test.skipIf(!url)('same content', async () => {
   configureGateway(legacy as never);
-  const primed = await isolatedPersistencePostgres(url!), other = await isolatedPersistencePostgres(url!);
-  delete process.env.GBRAIN_TEST_PRIMED_BRAIN;
-  const fresh = await isolatedPersistencePostgres(url!);
+  const clock = postgres(url!, { max: 1 });
+  const create = async () => { const [{ at }] = await clock.unsafe('SELECT clock_timestamp() AS at'); return { ...await isolatedPersistencePostgres(url!), start: Number(at) }; };
+  const primed = await create(), other = await create();
+  const fresh = await withEnv({ GBRAIN_TEST_PRIMED_BRAIN: undefined }, create);
+  await clock.end();
   const shape = async (b: typeof fresh) => {
-    const sql = b.engine.sql, out: Record<string, unknown> = {}, ids = new Set<string>();
+    const sql = b.engine.sql, out: Record<string, unknown> = {}, ids = new Set<string>(), old: string[] = [];
     for (const { t } of await sql.unsafe("SELECT c.relname AS t FROM pg_class c WHERE c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace ORDER BY 1")) {
       const [row] = await sql.unsafe('SELECT count(*)::int AS n, coalesce(jsonb_agg(to_jsonb(x) ORDER BY to_jsonb(x)::text), \\'[]\\') AS rows FROM "' + t + '" x');
-      out[t as string] = JSON.stringify(row).replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}/g, id => { ids.add(t + ' ' + id); return '<id>'; }).replace(/\\d{4}-\\d\\d-\\d\\d[T ][\\d:.]+(?:Z|[+-]\\d\\d(?::\\d\\d)?)?/g, '<time>');
+      out[t as string] = JSON.stringify(row).replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}/g, id => { ids.add(t + ' ' + id); return '<id>'; }).replace(/\\d{4}-\\d\\d-\\d\\d[T ][\\d:.]+(?:Z|[+-]\\d\\d(?::\\d\\d)?)?/g, time => {
+        const at = Date.parse(time.replace(' ', 'T').replace(/([+-]\\d\\d)$/, '$1:00'));
+        if (!Number.isFinite(at)) throw new Error('unreadable time in ' + t + ': ' + time);
+        if (at < b.start) old.push(t as string);
+        return '<time>';
+      });
     }
     out.triggers = (await sql.unsafe('SELECT tgname, tgenabled, pg_get_triggerdef(oid) AS d FROM pg_trigger WHERE NOT tgisinternal ORDER BY tgrelid::regclass::text, tgname')).map(x => JSON.stringify(x));
     out.indexes = (await sql.unsafe("SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1")).map(x => x.indexdef);
-    return { out, ids };
+    return { out, ids, old };
   };
   try {
     const [p, o, f] = [await shape(primed), await shape(other), await shape(fresh)];
     expect(p.out).toEqual(f.out);
+    // No time in a brain may predate it (persistence_brain.writer_version_cutoff, say), unless a fresh install's does too.
+    expect(p.old).toEqual(f.old);
     // An id two clones share must be a constant every install has; otherwise NEW_BRAIN_IDENTITY misses a generated value.
     expect([...p.ids].filter(id => o.ids.has(id) && !f.ids.has(id))).toEqual([]);
   } finally { await primed.close(); await other.close(); await fresh.close(); }
@@ -205,4 +216,45 @@ const identity = async (b: Awaited<ReturnType<typeof isolatedPersistencePostgres
     expect(r.status, r.text).toBe(0);
     expect(r.output.match(/migration\(s\) applied/g)).toHaveLength(1);
   }, 200_000);
+
+  test('an exported direct URL or keyword language reaches neither the primed brain nor the tests\' databases', async () => {
+    const other = `gbrain_stress_elsewhere_${process.pid}_test`;
+    const admin = postgres(DB!, { max: 1, onnotice: () => {} });
+    const url = new URL(DB!); url.pathname = `/${other}`;
+    await admin.unsafe(`CREATE DATABASE ${other}`);
+    try {
+      const r = runBrains(`test.skipIf(!url)('primed as if nothing were exported', async () => {
+  configureGateway(legacy as never);
+  expect(process.env.GBRAIN_DIRECT_DATABASE_URL).toBeUndefined();
+  // Read the primed brain itself: isolatedPersistencePostgres would replay the schema over a wrong language and hide it.
+  const admin = postgres(url!, { max: 1 }), copy = new URL(process.env.GBRAIN_TEST_PRIMED_BRAIN!), primed = copy.pathname.slice(1);
+  copy.pathname = '/' + primed.replace(/_test$/, '_copy_test');
+  await admin.unsafe('CREATE DATABASE ' + copy.pathname.slice(1) + ' TEMPLATE ' + primed);
+  const sql = postgres(copy.toString(), { max: 1 });
+  try {
+    const sources = (await sql.unsafe("SELECT prosrc FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND prosrc LIKE '%to_tsvector(%'")).map(x => x.prosrc).join(' ');
+    expect(sources).toContain("'english'");
+    expect(sources).not.toContain("'simple'");
+  } finally { await sql.end(); await admin.unsafe('DROP DATABASE ' + copy.pathname.slice(1) + ' WITH (FORCE)'); await admin.end(); }
+  const own = await isolatedPersistencePostgres(url!); // the exported language still applies to a brain that asks for it
+  try { expect((await own.engine.sql.unsafe('SELECT count(*)::int AS n FROM sources'))[0]!.n).toBeGreaterThan(0); } finally { await own.close(); }
+}, 120_000);
+`, { GBRAIN_DIRECT_DATABASE_URL: url.toString(), GBRAIN_FTS_LANGUAGE: 'simple' });
+      expect(r.status, r.text).toBe(0);
+      expect(r.output.match(/migration\(s\) applied/g)).toHaveLength(1);
+      const elsewhere = postgres(url.toString(), { max: 1 });
+      try { expect((await elsewhere`SELECT count(*)::int AS n FROM pg_class WHERE relnamespace = 'public'::regnamespace`)[0]!.n).toBe(0); } finally { await elsewhere.end(); }
+    } finally { await admin.unsafe(`DROP DATABASE IF EXISTS ${other} WITH (FORCE)`); await admin.end(); }
+  }, 200_000);
+
+  test('a run of E2E files only prepares no primed brain', () => {
+    const root = tree({
+      'scripts/run-e2e.sh': 'exec bun test --reporter=junit --reporter-outfile="$GBRAIN_TEST_RECEIPT_DIR/e2e.junit.xml" "$1"\n',
+      'test/e2e/arm.test.ts': `${connect}import { test, expect } from 'bun:test';\ntest('no primed brain', async () => {\n  const sql = postgres(process.env.DATABASE_URL!, { max: 1 });\n  const [{ db }] = await sql\`SELECT current_database() AS db\`;\n  const primed = await sql\`SELECT 1 FROM pg_database WHERE datname = \${db.replace(/_i\\d+_test$/, '_brain_test')}\`;\n  await sql.end();\n  expect(db).toMatch(/_i1_test$/);\n  expect(primed).toHaveLength(0);\n  expect(process.env.GBRAIN_TEST_PRIMED_BRAIN).toBeUndefined();\n});\n`,
+    });
+    const r = spawnSync(process.execPath, [RUNNER, 'test/e2e/arm.test.ts', '--postgres', '--iterations', '1', '--out', join(root, 'out')], { encoding: 'utf8', env: runnerEnv(root), timeout: 120_000 });
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+    expect(r.stdout).toContain('1 passed');
+    expect(r.stdout).not.toContain('primed brain unavailable');
+  }, 150_000);
 });

@@ -76,7 +76,14 @@ once; `isolatedPersistencePostgres` (`test/helpers/persistence-postgres.ts`)
 clones it for each brain a test asks for and gives the clone its own generated
 identity, instead of replaying every migration. Another embedding shape,
 collation, server or role, and any database a test creates itself, still starts
-blank. `GBRAIN_STRESS_LEGACY_SETUP=1` restores a full replay per brain. Names carry a `test` segment
+blank. This applies to the profiles that run `bun test` directly, the race
+hunt's Postgres arms above all; `scripts/run-e2e.sh` scrubs `GBRAIN_*`
+settings, so E2E files migrate their own databases and a run of only E2E files
+skips the primed one. The migration runs in its own process without the
+caller's `GBRAIN_*` or `PG*` settings, and an exported
+`GBRAIN_DIRECT_DATABASE_URL` is withheld from the tests, so schema changes
+reach only databases on the stress server.
+`GBRAIN_STRESS_LEGACY_SETUP=1` restores a full replay per brain. Names carry a `test` segment
 (`gbrain_stress_<pid>_<rand>_i<n>_test`). Every database and container the run
 creates is recorded under `.context/test-stress/owned/` and dropped after the
 iteration, on Ctrl-C (SIGINT/SIGTERM stop the running file first), and by the
