@@ -38,7 +38,10 @@ export async function isolatedPersistencePostgres(databaseUrl:string, connection
   const url=new URL(databaseUrl);url.pathname=`/${database}`;
   const engine=new PostgresEngine();
   const close=async()=>{await engine.disconnect();await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`);await admin.end();};
-  try {await engine.connect({database_url:url.toString(),poolSize:connectionStyle==='module'?undefined:poolSize});if(primed)await engine.sql.unsafe(NEW_BRAIN_IDENTITY);await engine.initSchema({ifNeeded:!!primed});return{engine,databaseUrl:url.toString(),close};}
+  try {await engine.connect({database_url:url.toString(),poolSize:connectionStyle==='module'?undefined:poolSize});
+    const [at]=await engine.sql.unsafe('SELECT current_database() AS db');
+    if(at?.db!==database)throw new Error(`refusing to write a test schema to "${at?.db}": expected ${database}`);
+    if(primed)await engine.sql.unsafe(NEW_BRAIN_IDENTITY);await engine.initSchema({ifNeeded:!!primed});return{engine,databaseUrl:url.toString(),close};}
   catch(error){await close();throw error;}
 }
 

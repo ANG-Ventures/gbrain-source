@@ -8,9 +8,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { connect as dial, createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
+import { withEnv } from '../helpers/with-env.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const RUNNER = join(REPO, 'scripts', 'stress', 'run.ts');
@@ -25,13 +27,69 @@ function tree(files: Record<string, string>): string {
   return root;
 }
 const runnerEnv = (root: string, extra: Record<string, string> = {}) => {
-  const env: Record<string, string | undefined> = { ...process.env, GBRAIN_STRESS_ROOT: root, GBRAIN_STRESS_ADMIN_URL: DB, ...extra };
-  delete env.DATABASE_URL;
+  const env: Record<string, string | undefined> = { ...process.env, GBRAIN_STRESS_ROOT: root, GBRAIN_STRESS_ADMIN_URL: DB };
+  // An exported opt-out would turn off the primed brain these tests are about; a test that wants it passes it in `extra`.
+  delete env.DATABASE_URL; delete env.GBRAIN_STRESS_LEGACY_SETUP;
+  Object.assign(env, extra);
   return env;
 };
 async function stressDatabases(tag: string): Promise<string[]> {
   const sql = postgres(DB!, { max: 1, onnotice: () => {} });
   try { return (await sql`SELECT datname FROM pg_database WHERE datname LIKE ${`gbrain_stress_${tag}%`}`).map(r => String(r.datname)); } finally { await sql.end({ timeout: 5 }); }
+}
+/**
+ * A TCP proxy in front of the test server. `route` sees the database each connection asks for and returns the one it
+ * gets (as a pooler can), or null to leave the client waiting; `before` runs before a statement is passed on and may
+ * replace it with one of the same length.
+ */
+async function proxied<T>(opts: { route?: (database: string, client: Socket) => string | null; before?: (statement: string) => Promise<string | void> }, run: (url: string, databases: string[]) => Promise<T>): Promise<T> {
+  const to = new URL(DB!), databases: string[] = [], sockets = new Set<Socket>();
+  const server = createServer(client => {
+    sockets.add(client); client.on('error', () => {}).on('close', () => sockets.delete(client));
+    let head = Buffer.alloc(0), upstream: Socket | undefined, queue = Promise.resolve();
+    client.on('data', (chunk: Buffer) => {
+      if (upstream) { const out = upstream; queue = queue.then(async () => { const text = await opts.before?.(chunk.toString('latin1')); out.write(text ? Buffer.from(text, 'latin1') : chunk); }); return; }
+      head = Buffer.concat([head, chunk]);
+      if (head.length < 4 || head.length < head.readInt32BE(0)) return;
+      const size = head.readInt32BE(0), fields = head.subarray(8, size).toString('latin1').split('\0'), at = fields.indexOf('database') + 1;
+      databases.push(fields[at]!);
+      const target = opts.route ? opts.route(fields[at]!, client) : fields[at]!;
+      if (target === null) return;
+      fields[at] = target;
+      const body = Buffer.from(fields.join('\0'), 'latin1'), start = Buffer.alloc(8);
+      start.writeInt32BE(body.length + 8, 0); head.copy(start, 4, 4, 8);
+      upstream = dial(Number(to.port || 5432), to.hostname);
+      sockets.add(upstream);
+      upstream.on('error', () => client.destroy()).on('close', () => client.destroy());
+      client.on('close', () => upstream!.destroy());
+      upstream.write(Buffer.concat([start, body, head.subarray(size)]));
+      upstream.pipe(client);
+    });
+  });
+  await new Promise<void>(res => server.listen(0, '127.0.0.1', res));
+  const url = new URL(DB!); url.hostname = '127.0.0.1'; url.port = String((server.address() as AddressInfo).port);
+  try { return await run(url.toString(), databases); } finally { for (const x of sockets) x.destroy(); server.close(); }
+}
+/** Run the stress runner without blocking this process, which serves the proxy. */
+async function runAsync(root: string, file: string, env: Record<string, string>, started?: (kill: (signal: NodeJS.Signals) => void) => void) {
+  const child = spawn(process.execPath, [RUNNER, file, '--postgres', '--iterations', '1', '--out', join(root, 'out')], { env: runnerEnv(root, env), stdio: ['ignore', 'pipe', 'pipe'] });
+  let text = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', c => { text += c; });
+  started?.(signal => child.kill(signal));
+  const status = await new Promise<number | null>(res => child.on('close', res));
+  return { status, text };
+}
+const isPrimed = (database: string) => /^gbrain_stress_\w+_brain_test$/.test(database);
+/** A second disposable database holding one table, `keep`; `tables` lists what it holds afterwards. */
+async function withCanary<T>(run: (name: string, tables: () => Promise<string[]>) => Promise<T>): Promise<T> {
+  const name = `gbrain_stress_canary_${process.pid}_test`, admin = postgres(DB!, { max: 1, onnotice: () => {} });
+  const url = new URL(DB!); url.pathname = `/${name}`;
+  const query = async (text: string) => { const sql = postgres(url.toString(), { max: 1 }); try { return await sql.unsafe(text); } finally { await sql.end(); } };
+  await admin.unsafe(`CREATE DATABASE ${name}`);
+  try {
+    await query('CREATE TABLE keep (id int)');
+    return await run(name, async () => (await query("SELECT relname FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace")).map(x => String(x.relname)));
+  } finally { await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); await admin.end(); }
 }
 const connect = `import postgres from ${JSON.stringify(join(REPO, 'vendor/postgres/src/index.js'))};\nimport { appendFileSync } from 'node:fs';\n`;
 
@@ -158,6 +216,12 @@ test.skipIf(!url)('two brains at once', () => withEnv({ DATABASE_URL: undefined 
     expect(r.owned).toEqual([]);
   }, 200_000);
 
+  test('an opt-out exported around this suite does not reach its runs', () => withEnv({ GBRAIN_STRESS_LEGACY_SETUP: '1' }, async () => {
+    const r = runBrains(pair);
+    expect(r.status, r.text).toBe(0);
+    expect(r.output).not.toContain('migration(s) applied');
+  }), 200_000);
+
   test('GBRAIN_STRESS_LEGACY_SETUP=1 migrates every brain as before', () => {
     const r = runBrains(pair, { GBRAIN_STRESS_LEGACY_SETUP: '1' });
     expect(r.status, r.text).toBe(0);
@@ -257,4 +321,101 @@ test.skipIf(!url)('two brains at once', () => withEnv({ DATABASE_URL: undefined 
     expect(r.stdout).toContain('1 passed');
     expect(r.stdout).not.toContain('primed brain unavailable');
   }, 150_000);
+
+  const once = { 'test/arm.test.ts': `${connect}import { test } from 'bun:test';\ntest.skipIf(!process.env.DATABASE_URL)('connects', async () => {\n  const sql = postgres(process.env.DATABASE_URL!, { max: 1 });\n  await sql\`SELECT 1\`;\n  await sql.end();\n  appendFileSync(process.env.STRESS_FIXTURE_LOG!, (process.env.GBRAIN_TEST_PRIMED_BRAIN ?? 'unprimed') + '\\n');\n});\n` };
+  /** A tree whose output directory already holds a file under the name the primer's home once had. */
+  const withKept = () => {
+    const root = tree({ ...once, 'out/prime-home/keep.txt': 'mine' }), log = join(root, 'log.txt');
+    return { root, log, seen: () => existsSync(log) ? readFileSync(log, 'utf8').trim() : '',
+      leftovers: () => ({ kept: readFileSync(join(root, 'out/prime-home/keep.txt'), 'utf8'), homes: readdirSync(join(root, 'out')).filter(x => x.startsWith('prime-home')), owned: readdirSync(join(root, '.context/test-stress/owned')) }) };
+  };
+  const clean = { kept: 'mine', homes: ['prime-home'], owned: [] as string[] };
+
+  test('an admin URL that could name another database is refused before any connection', () => withCanary(async (canary, tables) => {
+    await proxied({}, async (url, databases) => {
+      const root = tree(once), host = new URL(url).host;
+      for (const bad of [`${url}?database=${canary}`, `${url}?sslmode=disable&database=${canary}`, `${url}?user=other`, `${url}?options=-csearch_path%3Dx`, url.replace(host, `${host},${host}`), url.replace(host, ''), url.replace(/\/([^/]+)$/, '/%67brain_test')]) {
+        const r = await runAsync(root, 'test/arm.test.ts', { GBRAIN_STRESS_ADMIN_URL: bad, STRESS_FIXTURE_LOG: join(root, 'log.txt') });
+        expect(r.status, `${bad}\n${r.text}`).toBe(2);
+        expect(r.text).toContain('refusing ');
+      }
+      expect(databases).toEqual([]);
+      const ok = await runAsync(root, 'test/arm.test.ts', { GBRAIN_STRESS_ADMIN_URL: `${url}?sslmode=disable`, STRESS_FIXTURE_LOG: join(root, 'log.txt') });
+      expect(ok.status, ok.text).toBe(0);
+      expect(databases.filter(isPrimed).length).toBeGreaterThan(0);
+    });
+    expect(await tables()).toEqual(['keep']);
+  }), 200_000);
+
+  test('a primer that reaches another database, even one of the same name, writes nothing there', () => withCanary(async (canary, tables) => {
+    await proxied({ route: database => isPrimed(database) ? canary : database }, async (url, databases) => {
+      const t = withKept();
+      const r = await runAsync(t.root, 'test/arm.test.ts', { GBRAIN_STRESS_ADMIN_URL: url, STRESS_FIXTURE_LOG: t.log });
+      expect(r.status, r.text).toBe(0);
+      expect(databases.some(isPrimed)).toBe(true);
+      expect(r.text).toContain(`refusing to migrate database "${canary}"`);
+      expect(t.seen()).toBe('unprimed');
+      expect(t.leftovers()).toEqual(clean);
+    });
+    // The right name with another stamp, as if the name had resolved on another server.
+    await proxied({ before: async text => text.includes('COMMENT ON DATABASE') ? text.replace(/ IS '[0-9a-f]{32}'/, ` IS '${'0'.repeat(32)}'`) : undefined }, async url => {
+      const t = withKept();
+      const r = await runAsync(t.root, 'test/arm.test.ts', { GBRAIN_STRESS_ADMIN_URL: url, STRESS_FIXTURE_LOG: t.log });
+      expect(r.status, r.text).toBe(0);
+      expect(r.text).toMatch(/refusing to migrate database "gbrain_stress_\w+_brain_test"/);
+      expect(t.seen()).toBe('unprimed');
+      expect(t.leftovers()).toEqual(clean);
+    });
+    expect(await tables()).toEqual(['keep']);
+  }), 200_000);
+
+  test('a database that already has the primed name is neither migrated nor dropped', async () => {
+    const admin = postgres(DB!, { max: 1, onnotice: () => {} });
+    let taken = '';
+    try {
+      await proxied({ before: async text => { const name = /CREATE DATABASE "(\w+_brain_test)"/.exec(text)?.[1]; if (name && !taken) { taken = name; await admin.unsafe(`CREATE DATABASE ${name}`); } } }, async url => {
+        const t = withKept();
+        const r = await runAsync(t.root, 'test/arm.test.ts', { GBRAIN_STRESS_ADMIN_URL: url, STRESS_FIXTURE_LOG: t.log });
+        expect(r.status, r.text).toBe(0);
+        expect(r.text).toContain('already exists');
+        expect(t.seen()).toBe('unprimed');
+        expect(t.leftovers()).toEqual(clean);
+      });
+      expect((await admin`SELECT 1 FROM pg_database WHERE datname = ${taken}`)).toHaveLength(1);
+      const url = new URL(DB!); url.pathname = `/${taken}`;
+      const sql = postgres(url.toString(), { max: 1 });
+      try { expect((await sql`SELECT count(*)::int AS n FROM pg_class WHERE relnamespace = 'public'::regnamespace`)[0]!.n).toBe(0); } finally { await sql.end(); }
+    } finally { if (taken) await admin.unsafe(`DROP DATABASE IF EXISTS ${taken} WITH (FORCE)`); await admin.end(); }
+  }, 200_000);
+
+  test('a stuck primer is killed at its deadline and the tests still run and leave receipts', async () => {
+    let gone: Promise<unknown> | undefined;
+    await proxied({ route: (database, client) => { if (!isPrimed(database)) return database; gone ??= new Promise(res => client.on('close', res)); return null; } }, async url => {
+      const t = withKept();
+      const r = await runAsync(t.root, 'test/arm.test.ts', { GBRAIN_STRESS_ADMIN_URL: `${url}?connect_timeout=600`, STRESS_FIXTURE_LOG: t.log, GBRAIN_STRESS_ITERATION_TIMEOUT_MS: '10000' });
+      expect(r.status, r.text).toBe(0);
+      expect(r.text).toContain('the migration exceeded 10 s and was killed');
+      await gone!; // its connection closed, so the process is dead
+      expect(t.seen()).toBe('unprimed');
+      const manifest = JSON.parse(readFileSync(join(t.root, 'out/stress-manifest.json'), 'utf8'));
+      expect(manifest.files[0]).toMatchObject({ status: 'pass', iterations: [{ executed: 1 }] });
+      expect(readdirSync(join(t.root, 'out/receipts/arm.test.ts--i1')).filter(x => x.endsWith('.receipt'))).toHaveLength(1);
+      expect(t.leftovers()).toEqual(clean);
+    });
+  }, 120_000);
+
+  test('Ctrl-C during priming kills the primer and leaves no database, process or directory of the run', async () => {
+    let kill!: (signal: NodeJS.Signals) => void, gone: Promise<unknown> | undefined;
+    const names = new Set<string>();
+    await proxied({ route: (database, client) => { if (!isPrimed(database)) return database; names.add(database); gone ??= new Promise(res => client.on('close', res)); kill('SIGINT'); return null; } }, async url => {
+      const t = withKept();
+      const r = await runAsync(t.root, 'test/arm.test.ts', { GBRAIN_STRESS_ADMIN_URL: `${url}?connect_timeout=600`, STRESS_FIXTURE_LOG: t.log }, k => { kill = k; });
+      expect(r.status, r.text).toBe(130);
+      await gone!;
+      expect(names.size).toBe(1);
+      expect(await stressDatabases([...names][0]!.slice('gbrain_stress_'.length, -'_brain_test'.length))).toEqual([]);
+      expect(t.seen()).toBe('');
+      expect(t.leftovers()).toEqual(clean);
+    });
+  }, 90_000);
 });

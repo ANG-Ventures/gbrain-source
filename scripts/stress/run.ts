@@ -29,7 +29,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import postgres from '#postgres';
 import { parseJUnit, type TestCase } from '../ci-executed-counts.ts';
@@ -91,14 +91,19 @@ export function parseArgs(argv: string[]): Args | string {
 
 interface Owned { pid: number; server: string; databases: string[]; compose?: string }
 const OWNED_DIR = join(ROOT, '.context', 'test-stress', 'owned');
-/** Set only for the process PgServer.primeBrain starts: the database it migrates. */
-const PRIME_URL = 'GBRAIN_STRESS_PRIME_URL';
+/** The argument PgServer.primeBrain starts its migration process with; the target arrives on stdin, never from the environment. */
+const PRIME_ARG = '--prime-brain';
+/** One migration takes seconds; past this the tests migrate their own databases, each under the iteration cap. */
+const PRIME_CAP_MS = Math.min(ITERATION_CAP_MS, 120_000);
+interface PrimeTarget { url: string; name: string; stamp: string }
 
 class PgServer {
   readonly tag = `${process.pid}_${randomBytes(2).toString('hex')}`;
   private owned: Owned;
   private template = '';
-  private primer?: { kill(): void };
+  private busy: Promise<unknown> = Promise.resolve();
+  private killPrimer?: () => void;
+  private closing?: Promise<void>;
   constructor(readonly adminUrl: string, readonly origin: string, compose?: string) {
     const u = new URL(adminUrl);
     this.owned = { pid: process.pid, server: `${u.hostname}:${u.port || '5432'}`, databases: [], compose };
@@ -119,16 +124,24 @@ class PgServer {
       throw e;
     } finally { await sql.end({ timeout: 5 }).catch(() => {}); }
   }
-  async create(index: number): Promise<string> {
-    if (!this.template) {
-      this.template = `gbrain_stress_${this.tag}_tmpl_test`;
-      this.owned.databases.push(this.template); this.save();
-      await this.sql(sql => sql.unsafe(`CREATE DATABASE "${this.template}"`));
-    }
-    const name = `gbrain_stress_${this.tag}_i${index}_test`;
-    this.owned.databases.push(name); this.save();
-    await this.sql(sql => sql.unsafe(`CREATE DATABASE "${name}" TEMPLATE "${this.template}"`));
-    return name;
+  /** Work close() must wait for: a database it is creating is not owned yet. */
+  private track<T>(work: Promise<T>): Promise<T> { this.busy = work.catch(() => {}); return work; }
+  /** Owned, and so dropped, only once CREATE DATABASE succeeded: after a failure the name may be someone else's database. */
+  private async createDatabase(name: string, options = ''): Promise<void> {
+    if (this.closing) throw new Error('interrupted');
+    await this.sql(async sql => { await sql.unsafe(`CREATE DATABASE "${name}"${options}`); this.owned.databases.push(name); this.save(); });
+  }
+  create(index: number): Promise<string> {
+    return this.track((async () => {
+      if (!this.template) {
+        const template = `gbrain_stress_${this.tag}_tmpl_test`;
+        await this.createDatabase(template);
+        this.template = template;
+      }
+      const name = `gbrain_stress_${this.tag}_i${index}_test`;
+      await this.createDatabase(name, ` TEMPLATE "${this.template}"`);
+      return name;
+    })());
   }
   /**
    * Transactions the iteration's own database served. A fresh clone starts at
@@ -152,32 +165,50 @@ class PgServer {
    * The migration runs in its own process with only these variables and no .env file: an exported
    * GBRAIN_DIRECT_DATABASE_URL would send the schema to another database, and GBRAIN_FTS_LANGUAGE would change it.
    */
-  async primeBrain(out: string): Promise<string | undefined> {
-    const name = `gbrain_stress_${this.tag}_brain_test`, home = join(out, 'prime-home');
-    this.owned.databases.push(name); this.save();
+  primeBrain(out: string): Promise<string | undefined> { return this.track(this.prime(out)); }
+  private async prime(out: string): Promise<string | undefined> {
+    const name = `gbrain_stress_${this.tag}_brain_test`, stamp = randomBytes(16).toString('hex');
+    let home: string | undefined;
     try {
-      await this.sql(sql => sql.unsafe(`CREATE DATABASE "${name}"`));
-      mkdirSync(home, { recursive: true });
-      const child = Bun.spawn([process.execPath, '--no-env-file', import.meta.path], { cwd: home, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe',
-        env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, GBRAIN_DISABLE_DIRECT_POOL: '1', [PRIME_URL]: this.urlFor(name) } });
-      this.primer = child;
-      const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
-      if (code !== 0) throw new Error(stderr.trim().split('\n').slice(-5).join('\n') || `exit ${code}`);
+      await this.createDatabase(name);
+      await this.sql(sql => sql.unsafe(`COMMENT ON DATABASE "${name}" IS '${stamp}'`));
+      home = mkdtempSync(join(out, 'prime-home-'));
+      await this.migrate(home, { url: this.urlFor(name), name, stamp });
       await this.sql(sql => sql.unsafe(`ALTER DATABASE "${name}" ALLOW_CONNECTIONS false`));
       return name;
     } catch (e) {
+      if (this.closing) throw e; // interrupted: close() drops what this run owns
       // A schema that cannot migrate must fail the tests that use it, not this setup: they replay it themselves.
       log(`  primed brain unavailable, tests migrate their own databases: ${redact((e as Error).message)}`);
-      await this.drop(name).catch(() => {});
+      if (this.owned.databases.includes(name)) await this.drop(name).catch(() => {});
       return undefined;
-    } finally { rmSync(home, { recursive: true, force: true }); }
+    } finally { if (home) rmSync(home, { recursive: true, force: true }); }
+  }
+  /** Run migratePrimedBrain in its own process group; settles only once that process is gone, killed at PRIME_CAP_MS or by close(). */
+  private migrate(home: string, target: PrimeTarget): Promise<void> {
+    return new Promise((res, rej) => {
+      if (this.closing) return rej(new Error('interrupted'));
+      const child = spawn(process.execPath, ['--no-env-file', import.meta.path, PRIME_ARG], { cwd: home, detached: true, stdio: ['pipe', 'ignore', 'pipe'],
+        env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, GBRAIN_DISABLE_DIRECT_POOL: '1' } });
+      let stderr = '', timedOut = false;
+      const kill = this.killPrimer = () => { try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* gone */ } };
+      const timer = setTimeout(() => { timedOut = true; kill(); }, PRIME_CAP_MS);
+      const settle = (error?: Error) => { clearTimeout(timer); this.killPrimer = undefined; if (error) rej(error); else res(); };
+      child.stderr!.on('data', c => { stderr = (stderr + c).slice(-4000); });
+      child.stdin!.on('error', () => { /* it exited first; its exit code says why */ });
+      child.stdin!.end(JSON.stringify(target));
+      child.on('error', settle);
+      child.on('close', code => settle(code === 0 ? undefined : new Error(timedOut ? `the migration exceeded ${PRIME_CAP_MS / 1000} s and was killed` : stderr.trim().split('\n').slice(-5).join('\n') || `exit ${code}`)));
+    });
   }
   async drop(name: string): Promise<void> {
     await this.sql(sql => sql.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
     this.owned.databases = this.owned.databases.filter(d => d !== name); this.save();
   }
-  async close(): Promise<void> {
-    this.primer?.kill();
+  close(): Promise<void> { return this.closing ??= this.shutdown(); }
+  private async shutdown(): Promise<void> {
+    this.killPrimer?.();
+    await this.busy;
     for (const db of [...this.owned.databases]) await this.drop(db).catch(() => {});
     if (this.owned.compose) composeDown(this.owned.compose);
     rmSync(join(OWNED_DIR, `${this.tag}.json`), { force: true });
@@ -212,6 +243,16 @@ async function sweepOwned(adminUrl?: string): Promise<string[]> {
 
 const testShaped = (url: string) => { try { return /(^|[_-])test([_-]|$)/i.test(decodeURIComponent(new URL(url).pathname.slice(1))); } catch { return false; } };
 
+/** Settings an admin URL may carry. Any other reaches the server as a startup parameter, and `database` or `user` there overrides the URL's own. */
+const ADMIN_URL_SETTINGS = new Set(['ssl', 'sslmode', 'sslrootcert', 'ssl_min_protocol_version', 'channel_binding', 'connect_timeout', 'application_name']);
+/** Why an admin URL does not name exactly one server and database, or null. Every database URL of the run is derived from it. */
+export function ambiguousAdminUrl(url: string): string | null {
+  const m = /^postgres(?:ql)?:\/\/(?:[^@/?#,]*@)?(?:[\w.-]+|\[[0-9a-f:.]+\])(?::\d+)?\/[\w-]+(?:\?([^#]*))?$/i.exec(url);
+  if (!m) return 'it must be postgres://user:password@host:port/database with one host and a plain database name';
+  const extra = [...new URLSearchParams(m[1] ?? '').keys()].filter(k => !ADMIN_URL_SETTINGS.has(k));
+  return extra.length ? `its query sets ${extra.join(', ')}, which can redirect the connection` : null;
+}
+
 async function freePort(): Promise<number> {
   return new Promise((res, rej) => { const s = createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const port = (s.address() as { port: number }).port; s.close(() => res(port)); }); });
 }
@@ -222,6 +263,8 @@ async function provisionPostgres(): Promise<PgServer> {
     if (!testShaped(explicit)) {
       throw new Error(`refusing ${redact(explicit)}: the admin database name must carry a "test" segment (e.g. gbrain_test). Why: stress databases are created and dropped on that server. Fix: point GBRAIN_STRESS_ADMIN_URL at a disposable test server, or unset DATABASE_URL to let --postgres start a container`);
     }
+    const ambiguous = ambiguousAdminUrl(explicit);
+    if (ambiguous) throw new Error(`refusing ${redact(explicit)}: ${ambiguous}. Why: stress databases are created, migrated and dropped through this URL. Fix: name the disposable server and database in the URL itself`);
     await sweepOwned(explicit);
     return new PgServer(explicit, process.env.GBRAIN_STRESS_ADMIN_URL ? 'GBRAIN_STRESS_ADMIN_URL' : 'DATABASE_URL');
   }
@@ -584,11 +627,12 @@ async function main(argv: string[]): Promise<number> {
     const manifest = writeManifest(ctx, results, selection, setupMs, runMs);
     return summarize(results, manifest, setupMs, runMs);
   } catch (e) {
-    console.error(`test:stress: ${(e as Error).message || String(e)}\n  Docs: ${STRESS_DOCS}`);
+    if (!cancelled) console.error(`test:stress: ${(e as Error).message || String(e)}\n  Docs: ${STRESS_DOCS}`);
     if (results.length) writeManifest(ctx, results, selection, setupMs, Date.now() - runStarted);
     return 2;
   } finally {
     await ctx.pg?.close().catch(() => {});
+    if (cancelled) process.exit(cancelled);
   }
 }
 
@@ -641,14 +685,23 @@ function summarize(results: FileResult[], manifestPath: string, setupMs: number,
   return 1;
 }
 
-/** The process PgServer.primeBrain starts: migrate the one database it names. */
-async function migratePrimedBrain(url: string): Promise<number> {
-  if (!/^\/gbrain_stress_\w+_brain_test$/.test(new URL(url).pathname)) throw new Error(`refusing to migrate ${redact(url)}: not a database this runner created`);
+/**
+ * The process PgServer.primeBrain starts: migrate the one database named on stdin. Before any schema write the server
+ * itself must confirm it: the connected database has that name and carries the stamp this run put on the one it created.
+ */
+async function migratePrimedBrain(): Promise<number> {
+  const { url, name, stamp } = JSON.parse(await Bun.stdin.text()) as PrimeTarget;
+  if (!/^gbrain_stress_\w+_brain_test$/.test(name) || !/^[0-9a-f]{32}$/.test(stamp)) throw new Error('refusing to migrate: no database this runner created was named');
   const [{ PostgresEngine }, { configureGateway }] = await Promise.all([import('../../src/core/postgres-engine.ts'), import('../../src/core/ai/gateway.ts')]);
   configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
   const engine = new PostgresEngine();
-  try { await engine.connect({ database_url: url, poolSize: 4 }); await engine.initSchema(); } finally { await engine.disconnect(); }
+  try {
+    await engine.connect({ database_url: url, poolSize: 4 });
+    const [at] = await engine.sql`SELECT datname, shobj_description(oid, 'pg_database') AS stamp FROM pg_database WHERE datname = current_database()`;
+    if (at?.datname !== name || at.stamp !== stamp) throw new Error(`refusing to migrate database "${at?.datname}": it is not ${name} as this run created it`);
+    await engine.initSchema();
+  } finally { await engine.disconnect(); }
   return 0;
 }
 
-if (import.meta.main) process.exit(await (process.env[PRIME_URL] ? migratePrimedBrain(process.env[PRIME_URL]) : main(process.argv.slice(2))));
+if (import.meta.main) process.exit(await (process.argv[2] === PRIME_ARG ? migratePrimedBrain() : main(process.argv.slice(2))));
