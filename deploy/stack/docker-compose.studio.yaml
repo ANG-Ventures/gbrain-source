@@ -40,5 +40,5 @@ services:
       OPENAI_BASE_URL: "http://host.docker.internal:18829/c/gbrain/v1"   # as in server above
 
 secrets:
-  openai-key:   # what server and cron read as /run/secrets/openai-key: here the door's key, never the direct one
+  openai-key:   # what server and cron read as /run/secrets/openai-key: the embeddings door's key
     file: ./secrets/openai-door-key

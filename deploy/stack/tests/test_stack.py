@@ -67,7 +67,7 @@ def test_compose_secrets_equal_schema_files():
     top = compose.split("\nsecrets:\n", 1)[1].split("\nvolumes:\n", 1)[0]
     declared = set(re.findall(r"^  ([a-z0-9.-]+):$", top, re.M))
     paths = set(re.findall(r"file: \./secrets/([a-z0-9.-]+)", top))
-    # t_d1a377fd: the door key is the one file only the host overlays mount, in openai-key's place
+    # t_d1a377fd: the door key is the one file only the host overlays declare, as openai-key
     for host in ("studio", "nas-fleet"):
         overlay = (STACK / f"docker-compose.{host}.yaml").read_text().split("\nsecrets:\n", 1)[1]
         assert re.findall(r"file: \./secrets/([a-z0-9.-]+)", overlay) == ["openai-door-key"]
@@ -100,7 +100,7 @@ def test_render_proof_is_deterministic_and_secret_free_on_stdout(tmp_path, fake_
     assert (tmp_path / ".env").read_bytes() == env1
     assert oct((tmp_path / ".env").stat().st_mode & 0o777) == "0o600"
     assert (tmp_path / "secrets" / "tunnel-ssh-key").read_bytes() == b""      # feature off -> empty, no 1P read
-    assert (tmp_path / "secrets" / "openai-key").read_text().startswith("SECRETVALUE-")
+    assert (tmp_path / "secrets" / "openai-door-key").read_text().startswith("SECRETVALUE-")
 
 
 def test_render_studio_tunnel_and_nas_files_are_decoded(tmp_path, fake_op, capsys):
@@ -142,21 +142,21 @@ def alt_site(tmp_path, monkeypatch, secrets_text: str) -> None:
 
 
 def test_render_fails_closed_on_missing_required_secret(tmp_path, fake_op, capsys, monkeypatch):
-    secrets = (STACK / "site" / "secrets.toml").read_text().replace("zizaufjihwcwxk6am5rga5xpgm", "MISSING")
+    secrets = (STACK / "site" / "secrets.toml").read_text().replace("gnac5zdoiqchj7spumvzlvosgi", "MISSING")
     alt_site(tmp_path, monkeypatch, secrets)
     with pytest.raises(SystemExit):
         render("studio-proof", tmp_path / "s", capsys)
     err = capsys.readouterr().err
-    assert "secrets/openai-key" in err and "SECRETVALUE" not in err
+    assert "secrets/openai-door-key" in err and "SECRETVALUE" not in err
 
 
 def test_render_fails_closed_on_a_secret_the_site_does_not_map(tmp_path, fake_op, capsys, monkeypatch):
-    secrets = re.sub(r"(?m)^openai-key\s*=.*\n", "", (STACK / "site" / "secrets.toml").read_text())
+    secrets = re.sub(r"(?m)^openai-door-key\s*=.*\n", "", (STACK / "site" / "secrets.toml").read_text())
     alt_site(tmp_path, monkeypatch, secrets)
     with pytest.raises(SystemExit):
         render("studio-proof", tmp_path / "s", capsys)
     err = capsys.readouterr().err
-    assert "secrets/openai-key: secret 'openai-key' has no reference in" in err and "secrets.toml" in err
+    assert "secrets/openai-door-key: secret 'openai-door-key' has no reference in" in err and "secrets.toml" in err
     assert not (tmp_path / "s" / ".env").exists()
 
 
@@ -1075,13 +1075,13 @@ def test_render_refuses_to_overwrite_another_hosts_env(tmp_path, fake_op, capsys
     stack.mkdir()
     (stack / ".env").write_text(OTHER_HEADER + "GBRAIN_PG_CONTAINER=gbrain-pg\n")
     (stack / "secrets").mkdir()
-    (stack / "secrets" / "openai-key").write_text("PROD")
+    (stack / "secrets" / "openai-door-key").write_text("PROD")
     with pytest.raises(SystemExit) as e:
         render("studio-proof", stack, capsys)
     assert e.value.code == 2
     assert "was rendered for host 'studio'" in capsys.readouterr().err
     assert (stack / ".env").read_text() == OTHER_HEADER + "GBRAIN_PG_CONTAINER=gbrain-pg\n"
-    assert (stack / "secrets" / "openai-key").read_text() == "PROD"
+    assert (stack / "secrets" / "openai-door-key").read_text() == "PROD"
     rc, out = render("studio-proof", tmp_path / "proof", capsys)   # its own (or an empty) stack dir still renders
     assert rc == 0 and "RENDER=ok host=studio-proof" in out.out
     rc, out = render("studio-proof", tmp_path / "proof", capsys)

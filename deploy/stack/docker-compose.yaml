@@ -170,8 +170,7 @@ services:
     logging: *logging
 
 secrets:
-  openai-key:
-    file: ./secrets/openai-key
+  # openai-key (the name server and cron read) is declared by the host overlay only, beside its OPENAI_BASE_URL
   anthropic-key:
     file: ./secrets/anthropic-key
   pg-password:
