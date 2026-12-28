@@ -12,9 +12,9 @@ import { join } from 'node:path';
 import type { GitHubClient } from '../../scripts/lib/gh-issue.ts';
 import {
   GATE_MAX_SHARDS, RACE_FLOOR_MAX_SHARDS, RACE_MAX_SHARDS, RACE_MIN_ITERATIONS, RACE_SHARD_BUDGET_MS, buildReport, loadExemptions, matchExemption, missingWork,
-  parseExemptionBlocks, planGate, planRaceHunt, shardTimings, type GhIssue, type Plan, type StressFailure,
+  parseExemptionBlocks, planGate, planRaceHunt, raceHuntHelperImporters, shardTimings, type GhIssue, type Plan, type StressFailure,
 } from '../../scripts/stress/gate.ts';
-import type { Weights } from '../../scripts/stress/plan.ts';
+import { armMode, type Weights } from '../../scripts/stress/plan.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const dirs: string[] = [];
@@ -203,6 +203,24 @@ describe('race hunt plan', () => {
 
   // Test run 44479724268: 1,078 importers of changed helpers joined the 837
   // listed arms, the floor filled alphabetically and 193 listed arms never ran.
+  test('an importer whose Postgres arm has an e2e wrapper joins the night as that wrapper, never as its PGlite-only file', () => {
+    const wrapped = 'test/trust-generation.test.ts', wrapper = 'test/e2e/trust-generation-postgres.test.ts';
+    expect(armMode(REPO, wrapped)).toEqual({ armed: false, wrapper }); // the real lane map: a rename must fail here, not empty the test
+    const armed = "import '../helpers/shared.ts';\nconst run = process.env.DATABASE_URL ? describe : describe.skip;\n";
+    // More copies than the fan-in sample can hold, so some of each kind are left to the night.
+    const e2e = Array.from({ length: 80 }, (_, i) => `test/e2e/n${i}.test.ts`);
+    const { root } = repo({
+      'test/helpers/shared.ts': 'export {};\n',
+      [wrapped]: armed.replace('../helpers', './helpers'),
+      ...Object.fromEntries(e2e.map(f => [f, armed])),
+    });
+    const night = raceHuntHelperImporters(root);
+    expect(night.helpers).toEqual(['test/helpers/shared.ts']);
+    expect(night.files.length).toBeGreaterThan(1);
+    expect(night.files).toContain(wrapper);
+    expect(night.files).not.toContain(wrapped);
+  });
+
   test('listed arms take the 3-iteration floor before helper importers that sort ahead of them', () => {
     const extras = Array.from({ length: 30 }, (_, i) => `test/aa-importer-${String(i).padStart(2, '0')}.test.ts`);
     const files: Record<string, string> = { 'test/postgres-unit-arms.txt': `${list(20).join('\n')}\n` };
