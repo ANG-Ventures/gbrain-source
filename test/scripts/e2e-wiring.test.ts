@@ -62,7 +62,9 @@ describe('selected-e2e job wiring', () => {
     }
     const checkoutFirstAttempt = /- id: checkout\n\s+uses: actions\/checkout@\S+.*\n\s+timeout-minutes: \d+\n\s+continue-on-error: true\n/;
     expect(job).toMatch(checkoutFirstAttempt);
-    expect(job.replace(checkoutFirstAttempt, '')).not.toContain('continue-on-error');
+    // An upload runs no test, so it may fail: the receipts have a second try, and that one fails the job.
+    const upload = /continue-on-error: true  #[^\n]*\n\s+uses: actions\/upload-artifact@/g;
+    expect(job.replace(checkoutFirstAttempt, '').replace(upload, '')).not.toContain('continue-on-error');
   });
 
   test('status gates on the job', () => {

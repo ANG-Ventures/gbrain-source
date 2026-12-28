@@ -542,7 +542,9 @@ describe('chunk_fts config validation & PGLite no-op', () => {
       executeRaw: async (sql: string, _params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean }) => {
         if (sql.includes('idx_chunk_fts_l8b')) {
           probeCalls++;
-          expect(opts?.timeoutMs).toBe(2500);
+          // What is left of the attempt's 2500 ms: 2499 when the clock ticks between the deadline and the probe.
+          expect(opts?.timeoutMs).toBeGreaterThan(0);
+          expect(opts?.timeoutMs).toBeLessThanOrEqual(2500);
           expect(opts?.jitOff).toBe(true);
           throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
         }

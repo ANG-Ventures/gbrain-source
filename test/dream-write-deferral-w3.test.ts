@@ -155,6 +155,7 @@ test('purge: a pending write defers (warn, never failed, no park), holds its sou
     } finally { await lock.release(); }
 
     await waitCommitted(engine, requestId!);
+    __setMaintenanceWriteWaitForTests(null);  // this pass must commit: 300 ms is only for the writes the lock holds back
     const after = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
     expect(after).toMatchObject({ failed: 0, write_deferred: 0, count: 1, slugs: ['notes/old-b'] });
     expect(after.deferral?.reconcile?.committed.map(entry => entry.request_id)).toEqual([requestId!]);
@@ -236,6 +237,7 @@ test('consolidate: a pending publication defers its source; the next pass reconc
       expect(held.details).toMatchObject({ buckets_deferred: 1, facts_consolidated: 0 });
     } finally { await lock.release(); }
     await waitCommitted(engine, requestId!);
+    __setMaintenanceWriteWaitForTests(null);  // this pass must commit: 300 ms is only for the writes the lock holds back
     const requestsBefore = await engine.executeRaw('SELECT id FROM persistence_requests WHERE source_id=$1', [sourceId]);
     const after = await runPhaseConsolidate(engine, { sourceId, minOldestAgeMs: 0 });
     expect(after.status).toBe('ok');

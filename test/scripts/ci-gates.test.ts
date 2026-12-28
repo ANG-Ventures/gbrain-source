@@ -171,9 +171,23 @@ describe('CI execution evidence', () => {
     const uploads = job.steps.filter(step => step.uses?.startsWith('actions/upload-artifact@')).map(step => [step.with!.name, step.with!.path]);
     expect(uploads).toEqual(Array.from({ length: UNIT_SHARDS_PER_JOB }, (_, i) => `\${{ matrix.shards[${i}] }}`).flatMap(shard => [
       [`receipts-unit-${shard}`, `\${{ runner.temp }}/shards/${shard}/receipts`],
+      [`receipts-unit-${shard}`, `\${{ runner.temp }}/shards/${shard}/receipts`],  // second try
       [`coverage-shard-${shard}`, `\${{ runner.temp }}/shards/${shard}/coverage`],
       [`timings-unit-${shard}`, `\${{ runner.temp }}/shards/${shard}/unit.log`],
     ]));
+  });
+
+  test('a failed receipts upload is tried once more; only that second try can fail the job', () => {
+    for (const steps of [unit.jobs.test!.steps, e2e.jobs['selected-e2e']!.steps] as Array<Array<Record<string, any>>>) {
+      const firsts = steps.filter(step => step.name?.startsWith('Upload receipts') && !step.name.endsWith('second try'));
+      expect(firsts.length).toBeGreaterThan(0);
+      for (const first of firsts) {
+        const second = steps[steps.indexOf(first) + 1]!;
+        expect([first['continue-on-error'], second['continue-on-error']]).toEqual([true, undefined]);
+        expect([second.name, second.if]).toEqual([`${first.name}, second try`, `always() && steps.${first.id}.outcome == 'failure'`]);
+        expect([second.uses, second.with]).toEqual([first.uses, first.with]);
+      }
+    }
   });
 
   test('the nightly coverage-full-unit lane runs the same unit partition', () => {
