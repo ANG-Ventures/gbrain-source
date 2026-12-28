@@ -38,9 +38,11 @@ async function legacyEvent(slug: string, depth: string, what: string, date = day
   await engine.upsertEventProjection({ depthSlug: depth, eventSlug: slug, date, summary: what, sourceId: 'default' });
 }
 
+// Read while the file loads: registerPostgresTests sets GBRAIN_TEST_BACKEND only then, and a hook would see it unset and use PGlite.
+const databaseUrl = process.env.GBRAIN_TEST_BACKEND === 'postgres' ? requirePostgresTestDatabase() : undefined;
 beforeAll(async () => {
-  if (process.env.GBRAIN_TEST_BACKEND === 'postgres') {
-    const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
+  if (databaseUrl) {
+    const pg = await isolatedPersistencePostgres(databaseUrl);
     engine = pg.engine; closeEngine = pg.close;
   } else {
     const pglite = new PGLiteEngine();
