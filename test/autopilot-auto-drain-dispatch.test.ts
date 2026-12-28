@@ -18,12 +18,14 @@ import { submitAutoDrains, AUTO_DRAIN_NEXT_KIND_KEY } from '../src/commands/auto
 import { autoDrainWindowClampReason, resolveAutopilotAutoDrainBounds } from '../src/commands/autopilot-timeout.ts';
 import { withEnv } from './helpers/with-env.ts';
 
+// Read while the file loads: registerPostgresTests sets GBRAIN_TEST_BACKEND only then, and a hook would see it unset and use PGlite.
+const onPostgres = testBackends().join() === 'postgres';
 let engine: BrainEngine;
 let queue: MinionQueue;
 let home: string;
 let closePostgres: (() => Promise<void>) | undefined;
 beforeAll(async () => {
-  if (testBackends().join() === 'postgres') {
+  if (onPostgres) {
     const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
     engine = pg.engine;
     closePostgres = pg.close;
