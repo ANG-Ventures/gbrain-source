@@ -184,7 +184,8 @@ shards.
 The scheduled Test run (and `gh workflow run test.yml -f race_hunt=true`, a
 diagnostic) runs every file in `test/postgres-unit-arms.txt` 10 times against
 Postgres, plus the Postgres-arm and E2E importers of helpers changed on master
-since the previous night that the gate sampled out. The planner starts with
+since the previous night that the gate sampled out; a file whose Postgres arm
+has a `test/e2e` wrapper joins as that wrapper. The planner starts with
 6 shards and grows to 12. Planning 36-minute shards leaves room for setup and
 slow runners within the 65-minute job timeout. If 10 iterations do not fit,
 the planner rotates spare capacity above the 3-iteration floor by day.

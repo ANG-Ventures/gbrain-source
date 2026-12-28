@@ -23,7 +23,6 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { inert, restClient, type GitHubClient } from '../lib/gh-issue.ts';
-import { postgresArm } from '../check-postgres-lane-coverage.ts';
 import { armMode } from './plan.ts';
 import { readArmsList } from '../postgres-unit-arms.ts';
 import { defaultWeightsPath } from '../sharding.ts';
@@ -167,7 +166,11 @@ export function raceHuntHelperImporters(root: string, since = '26 hours ago'): {
   const files = new Set<string>();
   for (const h of helpers) {
     const exp = expandHelper(root, h, tests, 'race-hunt');
-    for (const f of exp.listedOnly) if (f.startsWith('test/e2e/') || postgresArm(join(root, f))) files.add(f);
+    for (const f of exp.listedOnly) {
+      if (f.startsWith('test/e2e/')) { files.add(f); continue; }
+      const { armed, wrapper } = armMode(root, f); // a file whose Postgres arm has a test/e2e wrapper runs PGlite only by itself
+      if (armed || wrapper) files.add(wrapper ?? f);
+    }
   }
   return { helpers, files: [...files].sort() };
 }
