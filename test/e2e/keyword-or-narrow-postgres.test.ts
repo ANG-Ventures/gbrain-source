@@ -24,6 +24,9 @@ run('keyword OR fallback narrowing on Postgres', () => {
     close = isolated.close;
     for (let i = 0; i < 40; i++) await seedPage(engine, `notes/quasar-log-${i}`, `Quasar log entry ${i}: the quasar survey, night ${i}.`);
     await seedPage(engine, 'notes/nebulith-field', 'Field notes on the nebulith deposit.');
+    // The tests below add 50,000 rows. An autovacuum between them sets reltuples before it renews the word shares, and the
+    // old shares times the new row count drop 'quasar' from the retry. Only the ANALYZE here may write the statistics.
+    await engine.executeRaw('ALTER TABLE content_chunks SET (autovacuum_enabled = false)');
     await engine.executeRaw('ANALYZE content_chunks');
   }, 300_000);
 
