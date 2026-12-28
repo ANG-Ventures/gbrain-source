@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { load } from 'js-yaml';
-import { failingFiles, planShard, reproduceCommand, SLOW_FILES } from '../../scripts/order-hunt.ts';
+import { failingFiles, OTHER_FILE_SECONDS, planShard, reproduceCommand, SLOW_FILE_SECONDS } from '../../scripts/order-hunt.ts';
 
 const REPO = join(import.meta.dir, '../..');
 
@@ -25,24 +25,43 @@ describe('order hunt plan', () => {
   });
 });
 
-describe('order hunt slow files', () => {
-  const corpus = [...files, ...SLOW_FILES];
-  const plan = (seed: number) => [1, 2, 3, 4].map(k => planShard(corpus, seed, k, 4));
+describe('order hunt balance', () => {
+  const SLOW = [...SLOW_FILE_SECONDS.keys()];
+  const seconds = (shard: string[]) => shard.reduce((sum, f) => sum + (SLOW_FILE_SECONDS.get(f) ?? OTHER_FILE_SECONDS), 0);
+  const plan = (corpus: string[], seed: number, of = 4) => Array.from({ length: of }, (_, k) => planShard(corpus, seed, k + 1, of));
+  // The size of the real corpus: 1112 files.
+  const corpus = [...SLOW, ...Array.from({ length: 1112 - SLOW.length }, (_, i) => `test/e2e/short-${i}.test.ts`)];
 
-  test('are spread evenly, and the shards still partition the corpus', () => {
-    for (let seed = 1; seed <= 50; seed++) {
-      const shards = plan(seed);
-      expect(shards.map(s => s.filter(f => SLOW_FILES.has(f)).length)).toEqual([5, 5, 5, 5]);
-      expect(shards.flat().sort()).toEqual([...corpus].sort());
+  // Seed 52283133169 is the 2026-12-28 nightly: dealt by count, shard 4 got the most
+  // measured time and the 75-minute timeout cut it.
+  test('every shard gets the same measured time, to within one short file', () => {
+    for (const seed of [52283133169, ...Array.from({ length: 50 }, (_, i) => i + 1)]) {
+      const load = plan(corpus, seed).map(seconds);
+      expect(Math.max(...load) - Math.min(...load), `seed ${seed}: ${load}`).toBeLessThanOrEqual(OTHER_FILE_SECONDS);
     }
   });
 
-  test('keep a random place in the run order and random shard mates', () => {
-    const [a, b] = [...SLOW_FILES] as [string, string];
-    const shards = Array.from({ length: 50 }, (_, i) => plan(i + 1)).flat();
-    expect(shards.some(s => !SLOW_FILES.has(s[0]!))).toBe(true);
-    expect(shards.some(s => s.includes(a) && s.indexOf(a) < s.indexOf(b))).toBe(true);
-    expect(shards.some(s => s.includes(b) && s.indexOf(b) < s.indexOf(a))).toBe(true);
+  test('any corpus, seed and shard count is covered exactly once, in the shuffled order', () => {
+    for (let seed = 0; seed < 300; seed++) {
+      const of = 1 + (seed % 7);
+      const some = [...SLOW.slice(seed % 11, (seed * 7) % 60), ...files.slice(0, (seed * 13) % 41)];
+      const whole = planShard(some, seed, 1, 1);
+      const shards = plan(some, seed, of);
+      expect(shards.flat().sort()).toEqual([...some].sort());
+      for (const s of shards) expect(s).toEqual(whole.filter(f => s.includes(f)));
+    }
+  });
+
+  test('slow files keep a random place in the run order and random shard mates', () => {
+    const slowest = [...SLOW].sort((a, b) => SLOW_FILE_SECONDS.get(b)! - SLOW_FILE_SECONDS.get(a)!).slice(0, 8);
+    const plans = Array.from({ length: 400 }, (_, i) => plan(corpus, i + 1));
+    expect(plans.flat().some(s => !SLOW_FILE_SECONDS.has(s[0]!))).toBe(true);
+    for (const a of slowest) for (const b of slowest) {
+      if (a === b) continue;
+      // a runs before b in one shard on about one seed in eight, so a leak from a into b stays findable.
+      const before = plans.filter(p => p.some(s => s.includes(a) && s.indexOf(a) < s.indexOf(b))).length;
+      expect(before, `${a} before ${b}`).toBeGreaterThan(400 / 20);
+    }
   });
 });
 
@@ -101,13 +120,12 @@ describe('order hunt workflow wiring', () => {
       mkdirSync(join(root, 'test/e2e'), { recursive: true });
       cpSync(join(REPO, 'scripts/lib'), join(root, 'scripts/lib'), { recursive: true });
       for (const f of ['order-hunt.ts', 'run-e2e.sh', 'e2e-live-key-only.txt']) cpSync(join(REPO, 'scripts', f), join(root, 'scripts', f));
-      for (const f of [...files.slice(0, 13), ...[...SLOW_FILES].slice(0, 5)]) writeFileSync(join(root, f), '');
+      for (const f of [...files.slice(0, 13), ...[...SLOW_FILE_SECONDS.keys()].slice(0, 5)]) writeFileSync(join(root, f), '');
       const corpus = corpusOf(root);
       expect(corpus).toHaveLength(19); // 13 + 5 + run-e2e.sh's own phantom-redirect entry
 
       const dispatch = (order_seed: string, run_id: string) => planRun(root, { 'inputs.order_seed': order_seed, 'github.run_id': run_id });
       const seeded = dispatch('83257', '1');
-      expect(seeded.map(s => s.length)).toEqual([5, 5, 5, 4]);
       expect(seeded.flat().sort()).toEqual(corpus);
       expect(seeded).toEqual([1, 2, 3, 4].map(k => planShard(corpus, 83257, k, 4)));
       expect(dispatch('83257', '2')).toEqual(seeded);
