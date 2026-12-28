@@ -43,7 +43,7 @@ stack_gid        = 1000
 gbrain_home      = "/srv/gbrain-standby/gbrain"
 brain_source     = "/srv/gbrain-standby/gbrain/brain"   # `gbrainctl standby init` makes it an empty git repo
 receipts_dir     = "~/.hermes/state/gbrain-stack"
-backup_stamp_dir = "~/.hermes/state/backup"
+backup_stamp_dir = "~/.hermes/state/gbrain-backup-stamps"   # as in hosts/studio.toml: the stamps' own folder (t_6102ce16)
 restic           = { repo = "sftp:truenas_admin@10.37.10.159:/mnt/tank/backups/gbrain/pg-restic", host = "mac-studio-m3u", init_ok = 0 }
 
 # tools (the read-only Engineering SA token hermes-home `fleet-host onboard nas-fleet --fix op-token-readonly` placed)
