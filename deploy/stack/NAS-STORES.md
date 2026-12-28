@@ -94,7 +94,7 @@ ssh nas-stores 'sudo -n true || exit 1
     l=$(sudo -n ls -A /srv/stores/$d) || { echo "/srv/stores/$d CANNOT BE READ"; exit 1; }
     [ -z "$l" ] || { echo "/srv/stores/$d IS NOT EMPTY"; exit 1; }
   done
-  mkdir -p ~/.hermes/state/gbrain-stack ~/.hermes/state/backup && touch ~/.hermes/state/gbrain-stack/step4-made || exit 1
+  mkdir -p ~/.hermes/state/gbrain-stack ~/.hermes/state/gbrain-backup-stamps && touch ~/.hermes/state/gbrain-stack/step4-made || exit 1
   sudo -n install -d -o 1000 -g 1000 -m 755 /srv/stores/gbrain-brain/brain && git init -q /srv/stores/gbrain-brain/brain || exit 1
   cd ~/gbrain-stores/deploy/stack && python3 ./gbrainctl standby init --host nas-stores' | tee "$P/init.out"
 ssh nas-stores 'docker volume inspect -f "{{.Options.device}}" gbrainstores_pg; sudo -n stat -c "%u %a %n" /srv/stores/gbrain-pg/pg'
