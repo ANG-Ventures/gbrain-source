@@ -1404,7 +1404,18 @@ jobs:
           grep -m1 'Model name' < <(lscpu)
           echo "memory MB: peak used $(sort -n -k1 "$RUNNER_TEMP/mem.log" | tail -1 | cut -d' ' -f1), least available $(sort -n -k2 "$RUNNER_TEMP/mem.log" | head -1 | cut -d' ' -f2), total $(free -m | awk '/^Mem:/{print $2}')"
       - name: Upload receipts (shard ${{ matrix.shards[0] }})
+        id: receipts_a
         if: always()
+        continue-on-error: true  # an upload GitHub got stuck on stays stuck; the next step starts a new one
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-unit-${{ matrix.shards[0] }}
+          path: ${{ runner.temp }}/shards/${{ matrix.shards[0] }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+      - name: Upload receipts (shard ${{ matrix.shards[0] }}), second try
+        if: always() && steps.receipts_a.outcome == 'failure'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: receipts-unit-${{ matrix.shards[0] }}
@@ -1423,6 +1434,7 @@ jobs:
           overwrite: true
       - name: Upload unit timing log (shard ${{ matrix.shards[0] }})
         if: always()
+        continue-on-error: true  # a log for people and shard weights: its upload never fails the tests
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: timings-unit-${{ matrix.shards[0] }}
@@ -1430,7 +1442,18 @@ jobs:
           retention-days: 14
           overwrite: true
       - name: Upload receipts (shard ${{ matrix.shards[1] }})
+        id: receipts_b
         if: always()
+        continue-on-error: true  # an upload GitHub got stuck on stays stuck; the next step starts a new one
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-unit-${{ matrix.shards[1] }}
+          path: ${{ runner.temp }}/shards/${{ matrix.shards[1] }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+      - name: Upload receipts (shard ${{ matrix.shards[1] }}), second try
+        if: always() && steps.receipts_b.outcome == 'failure'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: receipts-unit-${{ matrix.shards[1] }}
@@ -1449,6 +1472,7 @@ jobs:
           overwrite: true
       - name: Upload unit timing log (shard ${{ matrix.shards[1] }})
         if: always()
+        continue-on-error: true  # a log for people and shard weights: its upload never fails the tests
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: timings-unit-${{ matrix.shards[1] }}

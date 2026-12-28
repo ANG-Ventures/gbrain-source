@@ -359,7 +359,8 @@ describe.skipIf(!url)('PostgreSQL persistence phase cancellation', () => {
     } });
     const errors: unknown[] = [];
     consumer = new PersistenceConsumer(proxy, { engine: 'postgres' }, async () => { throw new Error('Capacity cannot prepare'); },
-      { hostId: config.hostId, phaseMs: 150, onError: error => errors.push(error) });
+      // Only the phase under test is cut short: on a slow machine 150 ms also ended a phase before it, and the tick never got here.
+      { hostId: config.hostId, get phaseMs() { return consumer.status().phase?.name === 'capacity' ? 150 : 5000; }, onError: error => errors.push(error) });
     try {
       const tick = consumer.tick();
       await waitFor(() => entered);

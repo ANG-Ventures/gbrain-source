@@ -347,7 +347,18 @@ jobs:
             > "$RUNNER_TEMP/receipts/e2e--declared-empty--primary.receipt"
           : > "$RUNNER_TEMP/receipts/e2e--declared-empty--primary.files"
       - name: Upload receipts
+        id: receipts
         if: always()
+        continue-on-error: true  # an upload GitHub got stuck on stays stuck; the next step starts a new one
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-e2e-${{ matrix.shard }}
+          path: ${{ runner.temp }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+      - name: Upload receipts, second try
+        if: always() && steps.receipts.outcome == 'failure'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: receipts-e2e-${{ matrix.shard }}
@@ -357,6 +368,7 @@ jobs:
           overwrite: true
       - name: Upload E2E timing log
         if: always()
+        continue-on-error: true  # a log for people and shard weights: its upload never fails the tests
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: timings-e2e-${{ matrix.shard }}

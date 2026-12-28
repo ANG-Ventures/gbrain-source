@@ -174,10 +174,13 @@ test('GST-1674: a refresh killed after git refused its fast-forward recovers by 
 /**
  * Rewrites the HEAD reflog to hold over 32 MiB of earlier entries dated `at` (epoch seconds), chained into
  * the real ones: the log's creation entry now starts from the first commit, which a backfilled creation entry from zeros makes first.
+ * A real entry older than `at` is dated `at` too: on a slow machine the fixture's clone is more than REFLOG_SLACK_MS older than the
+ * merge, and recovery rightly takes it as an entry from before the merge.
  */
 function backfillHeadReflog(f: RefreshFixture, at: number): void {
   const log = join(f.root, '.git', 'logs', 'HEAD');
-  const real = readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  const real = readFileSync(log, 'utf8').split('\n').filter(Boolean)
+    .map(entry => entry.replace(/> (\d+) /, (kept, when) => Number(when) < at ? `> ${at} ` : kept));
   const first = real[0]!.split(' ')[1]!;
   real[0] = `${first} ${real[0]!.slice(real[0]!.indexOf(' ') + 1)}`;
   const line = `${first} ${first} Example <example@example.invalid> ${at} +0000\tbackfill\n`;
