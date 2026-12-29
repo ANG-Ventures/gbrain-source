@@ -32,6 +32,16 @@ STAMP="$ST/last-nightly-sync"
 STAMP_ROOTS="$STAMP.roots"
 mtime_ns() { python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$1" 2>/dev/null || true; }
 SKIPS_FILE="$ST/nightly-skips"
+# The files the last full pass could not import because gbrain refuses their slug (over 255 characters), over all roots
+# ($ST/ingest-chunk.log is per root). They do not fail the night and never pass unsaid: the count and the first five
+# names go into every receipt, a nothing-new night's too, and gbrain-stack-watch keeps a finding open until none is left.
+REFUSED="$ST/.nightly-refused"
+refused_fields() {
+  [ -s "$REFUSED" ] || return 0
+  python3 -c 'import json, sys
+names = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+print(json.dumps({"files_refused": len(names), "files_refused_names": names[:5]})[1:-1] + ", ")' "$REFUSED"
+}
 AUDIT_LOCK="$ST/.audit-lock"
 # the import roots are a site value (site/site.toml nightly_roots, rendered comma-separated): no built-in default
 ROOTS="${GBRAIN_IMPORT_ROOTS:?GBRAIN_IMPORT_ROOTS unset (gbrainctl render writes it from site/site.toml)}"
@@ -80,7 +90,7 @@ done
 if [ "$DRY_RUN" = 0 ] && [ -f "$STAMP" ] && [ -z "$NEW" ] \
    && [ "$(cat "$STAMP_ROOTS" 2>/dev/null || true)" = "$(mtime_ns "$STAMP") $PRESENT" ]; then
   skips_write 0
-  echo "EFFECT {\"nothing_new\": 1, \"roots_missing\": [$MISSING]}"
+  echo "EFFECT {$(refused_fields)\"nothing_new\": 1, \"roots_missing\": [$MISSING]}"
   exit 0
 fi
 
@@ -106,6 +116,7 @@ trap 'forward INT' INT
 
 n_roots=0
 IMPORTED=""
+[ "$DRY_RUN" = 1 ] || : > "$REFUSED"
 for R in $ROOTS; do
   [ -d "$BRAIN/$R" ] || continue
   if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: would import $BRAIN/$R"; continue; fi
@@ -116,6 +127,7 @@ for R in $ROOTS; do
   wait "$INGEST_PID" || irc=$?
   INGEST_PID=""
   [ "$irc" = 0 ] || fail "import $R rc=$irc (see $LOG and $ST/ingest-chunk.log)"
+  sed -n "s|^REFUSED: |$R/|p" "$ST/ingest-chunk.log" 2>/dev/null >>"$REFUSED" || true
   n_roots=$((n_roots + 1))
   IMPORTED="${IMPORTED:+$IMPORTED }$R"
 done
@@ -194,4 +206,4 @@ SNS=$(mtime_ns "$STAMP")
 [ -n "$SNS" ] || fail "could not read the mtime of $STAMP"
 { echo "$SNS $IMPORTED" > "$STAMP_ROOTS.tmp.$$" && mv -f "$STAMP_ROOTS.tmp.$$" "$STAMP_ROOTS"; } \
   || fail "could not record the imported roots at $STAMP_ROOTS"
-echo "EFFECT {\"roots_imported\": $n_roots, \"brain_committed\": $committed, $embed_fields, \"extract\": \"$extract\", \"extract_rc\": $erc, \"roots_missing\": [$MISSING]}"
+echo "EFFECT {$(refused_fields)\"roots_imported\": $n_roots, \"brain_committed\": $committed, $embed_fields, \"extract\": \"$extract\", \"extract_rc\": $erc, \"roots_missing\": [$MISSING]}"

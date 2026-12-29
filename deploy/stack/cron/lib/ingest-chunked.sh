@@ -34,6 +34,9 @@
 #      Root provenance (t_32a11abe): a row whose latest ingest_log writer is ANOTHER
 #      root holding different content at that path does not count for this root.
 #      The `[import.files] N/N` log line is kept as context only.
+#      A pass that ran to its end and whose only errors are files gbrain refuses because their page slug is over 255
+#      characters completes the root: the same file is refused on every pass (t_1f1ea912: two of 39,188 files cost
+#      8 passes and the night, twice). Each is logged as "REFUSED: <path>"; jobs/nightly-sync.sh reports them.
 #  Exit: 0 complete | 1 incomplete/unverified | 75 same root already importing
 #        | 143 terminated by signal.
 # Usage: ingest-chunked.sh [target-dir]   (default ./brain/vault)
@@ -254,6 +257,18 @@ SQL
   echo "$present $expected $skipped"
 }
 
+# The files the LAST pass in $LOG refused for a page slug over 255 characters, one per line, when they are ALL of that
+# pass's errors and it printed its summary; nothing otherwise. The two texts are the importer's
+# (src/core/markdown.ts slug_too_long, src/commands/import.ts).
+slug_refusals() {
+  awk '
+    /^=== PASS [0-9]+ / && !/ done rc=/ { n = 0; errors = -1; next }
+    /^  Skipped .*: The page slug is [0-9]+ characters; a slug can be at most 255, so the page was not written\./ {
+      sub(/^  Skipped /, ""); sub(/: The page slug is [0-9]+ characters; a slug can be at most 255,.*/, ""); f[n++] = $0; next }
+    /^  [0-9]+ pages skipped \([0-9]+ unchanged, [0-9]+ errors, / { errors = $0; sub(/^.* unchanged, /, "", errors); errors += 0 }
+    END { if (n > 0 && n == errors) for (i = 0; i < n; i++) print f[i] }' "$LOG"
+}
+
 # File mtime in epoch seconds. The stat dialect is chosen explicitly: on GNU,
 # `stat -f %m` is not an error-only probe (it prints filesystem info for the file
 # to stdout), so a `bsd || gnu` fallback chain concatenates junk into the value.
@@ -308,7 +323,7 @@ main() {
   trap 'on_signal INT' INT
   trap 'on_signal HUP' HUP
   : > "$LOG"
-  local engine total_t0 pass rc=0 now mt stalled others rb="" present expected skipped missing
+  local engine total_t0 pass rc=0 now mt stalled others rb="" present expected skipped missing refused n_refused
   engine="$(db_engine)"
   total_t0=$(date +%s)
   for pass in $(seq 1 "$MAX_PASSES"); do
@@ -350,13 +365,22 @@ main() {
         read -r present expected skipped <<<"$rb"
         skipped="${skipped:-0}"
         missing=$((expected - present - skipped))
+        refused="" n_refused=0
+        if [ "$rc" = 1 ] && [ "$stalled" = 0 ]; then refused="$(slug_refusals)"; fi
+        [ -z "$refused" ] || n_refused=$(printf '%s\n' "$refused" | wc -l | tr -d ' ')
         log "READBACK: $present/$expected importable files present in pages (missing $missing, skipped $skipped as slug collisions)"
-        if [ $((missing * 1000)) -le $((expected * MISSING_PERMILLE)) ]; then
+        if [ $(((missing - n_refused) * 1000)) -le $((expected * MISSING_PERMILLE)) ]; then
           # Rows present prove the paths were imported once, not that this pass wrote the current contents:
           # a failed or killed pass never completes the root (Prism d41bb2babef3); the next pass re-imports
           # and must exit 0 before the root counts as done.
           if [ "$rc" = "0" ] && [ "$stalled" = "0" ]; then
             log "COMPLETE after pass $pass (DB readback $present/$expected)"
+            log "TOTAL WALL: $(( $(date +%s) - total_t0 ))s"
+            return 0
+          fi
+          if [ "$n_refused" -gt 0 ]; then
+            printf '%s\n' "$refused" | sed 's/^/REFUSED: /' >> "$LOG"
+            log "COMPLETE after pass $pass (DB readback $present/$expected), except $n_refused file(s) refused for a slug over 255 characters"
             log "TOTAL WALL: $(( $(date +%s) - total_t0 ))s"
             return 0
           fi

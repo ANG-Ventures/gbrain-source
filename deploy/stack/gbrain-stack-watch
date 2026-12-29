@@ -2,7 +2,7 @@
 # SCHEDULE: manual (called by the hermes-home cron row that replaces gbrain-deploy-parity; README "Cutover" step 7)
 """gbrain-stack-watch: the host-side monitor for the gbrain compose stack (card t_ab2fcba3). stdlib only.
 
-  gbrain-stack-watch --host studio [--stack-dir DIR] [--no-github] [--check]
+  gbrain-stack-watch --host studio [--stack-dir DIR] [--no-github] [--check | --findings]
 
 The checks that need the docker socket or the host's GitHub credentials, i.e. what the in-container jobs cannot see:
   1. every running service of the project carries org.opencontainers.image.revision == hosts/<h>.toml `revision`
@@ -35,6 +35,11 @@ that clears and comes back pages again. Silent + exit 0 when nothing is new; new
 no_agent cron row delivers stdout to #alerts).
 --check (gbrain-cutover C14): print EVERY current finding and exit 1 on any; the episode state is neither read nor
 written, so a one-off check can never pass on a finding it recorded itself or hide one from the hourly row.
+--findings (t_1f1ea912): for a caller that keeps the episodes itself (hermes-home's hourly row, through its pager). One
+JSON line {"findings": [[key, text], ...], "held": [key, ...]}, exit 0: EVERY fault open now, each run, under a key that
+stays the same while the fault lasts (a job that fails again tomorrow is the same open item). A key in neither list has
+ended; a held one could not be read this run and has not ended. Without it a page went out once and then silence, which
+readers took for a recovery while the nightly import had failed two nights in a row.
 """
 from __future__ import annotations
 
@@ -213,10 +218,12 @@ def main(argv=None) -> int:
     ap.add_argument("--host", required=True)
     ap.add_argument("--no-github", action="store_true")
     ap.add_argument("--check", action="store_true", help="every current finding, no episode state (cutover C14)")
+    ap.add_argument("--findings", action="store_true", help="every current finding as JSON, for a caller's pager")
     a = ap.parse_args(argv)
     h = tomllib.loads((HERE / "site" / "hosts" / f"{a.host}.toml").read_text())
     proj, pin = h["compose_project"], h["revision"]
     found: list[tuple[str, str]] = []
+    held: list[str] = []
 
     def add(key: str, text: str):
         found.append((key, text))
@@ -304,6 +311,8 @@ def main(argv=None) -> int:
         for job, grace in PERIOD_GRACE_S.items():
             p = rd / f"{job}.json"
             skip = disarmed_streak(rd, job)
+            if skip is not None:   # its last result is not graded below: a failed one has not recovered
+                held += [f"cron-fail:{job}", f"files-refused:{job}"]
             if skip is not None and rearmed:   # re-armed since: the receipt waits for the job's next real run
                 since, _, last_at, _ = skip
                 back = rearmed
@@ -335,9 +344,15 @@ def main(argv=None) -> int:
             # upkeep: a failed tick is no page (upkeep_unclean). deferred: the NAS was dark and the host re-runs the job;
             # a second missed night comes back as `fail` (jobs/pg-backup.sh)
             if r.get("result") not in ("ok", "deferred") and job != "upkeep":
-                add(f"cron-fail:{job}:{r.get('ended')}",
+                add(f"cron-fail:{job}" + ("" if a.findings else f":{r.get('ended')}"),
                     f"cron job {job} {r.get('result')} rc={r.get('rc')} at {r.get('ended')}: "
                     + " | ".join((r.get("tail") or [])[-3:])[:400])
+            eff = r.get("effect") or {}
+            if r.get("result") != "ok":   # a failed run lists no refused files: that is not "none left"
+                held.append(f"files-refused:{job}")
+            if eff.get("files_refused"):   # the job is ok without them (jobs/nightly-sync.sh)
+                add(f"files-refused:{job}", f"cron job {job}: {eff['files_refused']} file(s) NOT imported, their page "
+                    f"slug is over 255 characters; shorten the path: {'; '.join(eff.get('files_refused_names') or [])[:900]}")
             if time.time() - p.stat().st_mtime > grace:   # no receipt since: ages out any last one, failed or ok
                 add(f"cron-stale:{job}", f"cron job {job}: last result ({r.get('result')}) is older than {grace // 3600} h")
     # notes are not pages: the scheduler delivers only stdout and DROPS stderr on exit 0 (hermes-agent
@@ -358,6 +373,9 @@ def main(argv=None) -> int:
     if notes:
         extra["notes_open"] = [k for k, _ in notes]
     out = [t for _, t in found] if a.check else page_new(found, rd / STATE_FILE, extra)
+    if a.findings:
+        print(json.dumps({"findings": found, "held": held}))
+        return 0
     if not out:
         return 0
     print(f"⚠️ gbrain stack {proj} ({time.strftime('%Y-%m-%d %H:%M %Z')}):")

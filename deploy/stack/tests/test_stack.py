@@ -897,6 +897,89 @@ def test_ingest_never_completes_on_readback_alone(tmp_path):
     assert "COMPLETE" not in log
 
 
+# ---- t_1f1ea912: a file refused for a slug over 255 failed the night on 2026-12-27 and 12-28 (8 passes each) ----------
+# The importer's own lines from /state/ingest-chunk.log, 2026-12-28, with placeholder names.
+_REFUSED = ["research/Ex16 Acme Example company news 2018: Chair (extract made by a-tool).md",
+            "research/Ex68 Alice Example role records - A v B (extract made by a-tool).md"]
+
+
+def _refusal(rel, n=260):
+    return (f"  Skipped {rel}: The page slug is {n} characters; a slug can be at most 255, so the page was not written. "
+            "Shorten the file's path (or its slug: line), then write the page again.")
+
+
+def _summary(errors):
+    return ["  Checkpoint preserved (%d errors). Run again to retry failed files." % errors, "Import complete (431.4s):",
+            "  0 pages imported", f"  39188 pages skipped (39186 unchanged, {errors} errors, 0 malformed filenames)"]
+
+
+def _refused_night(tmp_path, lines, readback="38928 38987 1", passes=8):
+    """main() with a fake import that prints `lines` and exits 1 on every pass."""
+    lib, root = tmp_path / "lib", tmp_path / "root"
+    lib.mkdir()
+    root.mkdir()
+    for f in ("ingest-chunked.sh", "import-exts.sh"):
+        shutil.copy(STACK / "cron" / "lib" / f, lib)
+    (tmp_path / "lines").write_text("".join(x + "\n" for x in lines))
+    fake = tmp_path / "fake-gbrain"
+    fake.write_text(f'#!/bin/sh\necho x >> "{tmp_path}/calls"\ncat "{tmp_path}/lines"\nexit 1\n')
+    fake.chmod(0o755)
+    h = lib / "harness.sh"
+    h.write_text('INGEST_CHUNKED_SOURCE_ONLY=1 . "$(dirname "$0")/ingest-chunked.sh"\n'
+                 f'db_engine() {{ echo postgres; }}\nreadback() {{ echo "{readback}"; }}\nmain "$1"\n')
+    env = {**os.environ, "GBRAIN_DIR": str(tmp_path), "GBRAIN_CMD": str(fake), "INGEST_LOG": str(tmp_path / "log"),
+           "WATCHDOG_POLL_S": "0.1", "PASS_GAP_S": "0", "MAX_PASSES": str(passes)}
+    r = subprocess.run(["bash", str(h), str(root)], env=env, capture_output=True, text=True, timeout=60)
+    return r.returncode, len((tmp_path / "calls").read_text().split()), (tmp_path / "log").read_text()
+
+
+@pytest.mark.parametrize("readback", ["38928 38987 1", "10 12 0"])   # the real night; a small root, over 0.5% missing
+def test_ingest_files_refused_for_their_slug_complete_the_root_in_one_pass(tmp_path, readback):
+    rc, calls, log = _refused_night(tmp_path, [_refusal(x) for x in _REFUSED] + _summary(2), readback)
+    assert (rc, calls) == (0, 1), log
+    assert [ln for ln in log.splitlines() if ln.startswith("REFUSED: ")] == [f"REFUSED: {x}" for x in _REFUSED]
+
+
+@pytest.mark.parametrize("lines", [
+    [_refusal(_REFUSED[0])] + _summary(2),                                       # one more error, of another kind
+    ["  Skipped a.md: Invalid frontmatter"] + _summary(1),                       # another refusal
+    [_refusal(_REFUSED[0])],                                                     # died before its summary
+    _summary(0)])                                                                # rc 1 with no file error
+def test_ingest_any_other_failure_still_fails_the_root(tmp_path, lines):
+    rc, calls, log = _refused_night(tmp_path, lines, passes=2)
+    assert (rc, calls) == (1, 2), log
+    assert "REFUSED: " not in log and "COMPLETE" not in log
+
+
+def test_ingest_refusals_over_the_missing_limit_do_not_hide_other_missing_files(tmp_path):
+    rc, _, log = _refused_night(tmp_path, [_refusal(x) for x in _REFUSED] + _summary(2), "10 13 0", passes=1)
+    assert rc == 1 and "COMPLETE" not in log, log
+
+
+def test_the_refusal_text_is_the_importers():
+    src = STACK.parents[1] / "src"
+    assert "characters; a slug can be at most 255, so the page was not written." in (src / "core/markdown.ts").read_text()
+    imp = (src / "commands/import.ts").read_text()
+    assert "`  Skipped ${relativePath}: ${result.error}`" in imp
+    assert "pages skipped (${skipped - failures.length - malformedFileSkips} unchanged, ${errors} errors, " in imp
+
+
+def test_nightly_names_refused_files_of_every_root_in_the_receipt(tmp_path):
+    env, _, st, _ = _roots_night_env(tmp_path, "vault,topics")
+    (tmp_path / "lib" / "ingest-chunked.sh").write_text(
+        'case "$1" in */vault) echo "REFUSED: a \\"b\\" é.md" > "$INGEST_LOG" ;; *) echo ok > "$INGEST_LOG" ;; esac\n')
+    r = _roots_night(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    eff = json.loads(r.stdout.splitlines()[-1].removeprefix("EFFECT "))
+    assert (eff["files_refused"], eff["files_refused_names"]) == (1, ['vault/a "b" é.md']), eff
+    r = _roots_night(env)                                                      # nothing new: the file is still refused
+    assert "nothing_new" in r.stdout and '"files_refused": 1' in r.stdout, r.stdout
+    (tmp_path / "lib" / "ingest-chunked.sh").write_text('echo ok > "$INGEST_LOG"\n')
+    os.utime(st / "last-nightly-sync", (3_000_000, 3_000_000))                 # a full pass, nothing refused
+    r = _roots_night(env)
+    assert '"roots_imported": 2' in r.stdout and "files_refused" not in r.stdout, r.stdout
+
+
 # ---- t_4b334a10: a file the importer drops as a slug collision is SKIPPED by name, not missing ---------------
 # Reproduced 2026-12-18: media-brain-bridge minted a second spelling of 136 books (`Wild Ivy Spiritual ...` next
 # to July's `Wild Ivy  Spiritual ...`); both slugify to one page, the import kept the old file and logged
@@ -1209,6 +1292,47 @@ def test_watch_pages_each_failure_once(watch, capsys):
     st["down"].add("rerank-tunnel")
     rc, out = _run_watch(mod, capsys)                          # and a new episode pages again
     assert rc == 1 and "rerank-tunnel NOT RUNNING" in out
+
+
+# ---- t_1f1ea912: --findings gives the caller every open fault by a key that lasts as long as the fault --------------
+def _findings(mod, capsys):
+    assert mod.main(["--host", "t", "--no-github", "--findings"]) == 0
+    d = json.loads(capsys.readouterr().out)
+    return dict(d["findings"]), d["held"]
+
+
+def _sync_receipt(rd, result, ended, **kw):
+    rd.mkdir(exist_ok=True)
+    (rd / "ARMED-AT").touch()
+    (rd / "nightly-sync.json").write_text(json.dumps({"result": result, "rc": int(result != "ok"), "ended": ended, **kw}))
+
+
+def test_findings_keep_a_failed_import_open_under_one_key_until_it_is_ok(watch, capsys):
+    mod, _, rd = watch
+    for ended in ("2026-12-27T04:45:59-0800", "2026-12-27T04:45:59-0800", "2026-12-28T04:39:58-0800"):
+        _sync_receipt(rd, "fail", ended, tail=["import personal rc=1"])
+        got, held = _findings(mod, capsys)              # every run, not the first one only
+        assert list(got) == ["cron-fail:nightly-sync"] and ended in got["cron-fail:nightly-sync"]
+        assert held == ["files-refused:nightly-sync"]
+    _sync_receipt(rd, "ok", "2026-12-29T03:50:00-0800")
+    assert _findings(mod, capsys) == ({}, [])
+
+
+def test_findings_hold_a_failed_import_while_the_stack_is_disarmed(watch, capsys):
+    mod, _, rd = watch
+    _sync_receipt(rd, "fail", "2026-12-28T04:39:58-0800")
+    since = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() - 60))
+    os.utime(rd / "nightly-sync.json", (time.time() - 60, time.time() - 60))
+    (rd / "nightly-sync.skipped.json").write_text(json.dumps({"since": since, "skipped": 1, "at": since}))
+    assert _findings(mod, capsys) == ({}, ["cron-fail:nightly-sync", "files-refused:nightly-sync"])   # not read as recovered
+
+
+def test_watch_names_files_the_import_refused(watch, capsys):
+    mod, _, rd = watch
+    _sync_receipt(rd, "ok", "2026-12-29T03:50:00-0800", effect={"files_refused": 2, "files_refused_names": ["p/a.md", "p/b.md"]})
+    got, _ = _findings(mod, capsys)
+    assert list(got) == ["files-refused:nightly-sync"]
+    assert "2 file(s)" in got["files-refused:nightly-sync"] and "p/a.md" in got["files-refused:nightly-sync"]
 
 
 def test_watch_does_not_page_a_deferred_pg_backup(watch, capsys):
