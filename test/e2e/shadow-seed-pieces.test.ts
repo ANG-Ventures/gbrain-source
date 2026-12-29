@@ -71,7 +71,7 @@ let database = '';
 let bouncer: PostgresEngine | null = null;
 let sampler: Sampler | null = null;
 const dirs: string[] = [];
-/** Backends this test stopped and has not resumed yet, each with the delivery that stopped it. */
+/** Backends this test stopped, or may have stopped, and has not resumed yet, each with the delivery used on it. */
 const toRelease = new Map<number, SignalDelivery>();
 
 const backendHoldsTransaction = (pid: number): Promise<boolean> => holdsTransaction(process.env.DATABASE_URL!, pid);
@@ -100,52 +100,70 @@ async function canSignalBackends(url: string): Promise<boolean> {
 const PG_CONTAINER = process.env.GBRAIN_TEST_SEED_PG_CONTAINER || '';
 
 type Signal = 'SIGSTOP' | 'SIGCONT';
-/** How a pid's process title is read and how a signal reaches it. `sent` lists what was delivered. */
-interface SignalDelivery { title(pid: number): string; send(pid: number, signal: Signal): void; sent: string[] }
+/** How a pid's process title and stopped state are read and how a signal reaches it. `sent` lists what was delivered. */
+interface SignalDelivery { title(pid: number): string; stopped(pid: number): boolean; send(pid: number, signal: Signal): void; sent: string[] }
+/** The sender failed without saying whether the signal arrived (`docker exec` can time out after the kill ran). */
+class UnconfirmedSignal extends Error {}
 
-/** The process title of `pid` (`postgres: <user> <database> <client> ...` for a backend), '' when there is none. */
-function processTitle(pid: number): string {
-  const file = `/proc/${pid}/cmdline`;
+/** `/proc/<pid>/<name>` where the server runs, '' when there is none. */
+function procFile(pid: number, name: 'cmdline' | 'status'): string {
+  const file = `/proc/${pid}/${name}`;
   if (PG_CONTAINER) return spawnSync('docker', ['exec', PG_CONTAINER, 'cat', file], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '';
   try { return readFileSync(file, 'utf8'); } catch { return ''; }
 }
+const processTitle = (pid: number): string => procFile(pid, 'cmdline');
+/**
+ * The database field of a client backend's title, `postgres: [<cluster_name>: ]<user> <database> <client>(<port>) ...` or
+ * `[local]` for the client. Null for any other title, a walsender (it can show a user and no database) and names with spaces.
+ */
+const titleDatabase = (title: string): string | null =>
+  /^postgres: (?:[^ ]+: )?(?!walsender )[^ ]+ ([^ ]+) (?:\[local\]|[^ ]+\(\d+\)) /.exec(title)?.[1] ?? null;
 
 /** Really signals: inside the server's container when PG_CONTAINER is set, else a local process. Only the COMMIT case uses it. */
 const realDelivery: SignalDelivery = {
   sent: [],
   title: processTitle,
+  stopped: pid => /^State:\s+T\b/m.test(procFile(pid, 'status')),
   send(pid, signal) {
     if (!PG_CONTAINER) process.kill(pid, signal);
     else {
       // The pgvector image has no kill binary, so the signal goes through the shell's kill builtin.
       const r = spawnSync('docker', ['exec', PG_CONTAINER, 'sh', '-c', 'kill -s "$1" "$2"', 'sh', signal.slice(3), String(pid)], { encoding: 'utf8', timeout: 10_000 });
-      if (r.status !== 0) throw new Error(`docker exec ${PG_CONTAINER} kill -s ${signal.slice(3)} ${pid} failed: ${r.error?.message ?? `${r.stdout}${r.stderr}`.trim()}`);
+      if (r.status !== 0) throw new UnconfirmedSignal(`docker exec ${PG_CONTAINER} kill -s ${signal.slice(3)} ${pid} failed: ${r.error?.message ?? `${r.stdout}${r.stderr}`.trim()}`);
     }
     this.sent.push(`${signal} ${pid}`);
   },
 };
 
 /** Only records, so a case about a refused or missing signal can reach no process even when the check in `signalBackend` is broken. */
-function recordingDelivery(title: (pid: number) => string = processTitle): SignalDelivery {
-  return { sent: [], title, send(pid, signal) { this.sent.push(`${signal} ${pid}`); } };
+function recordingDelivery(title: (pid: number) => string = processTitle, stopped: (pid: number) => boolean = () => false): SignalDelivery {
+  return { sent: [], title, stopped, send(pid, signal) { this.sent.push(`${signal} ${pid}`); } };
 }
 
 /** Delivers `signal` to a live backend of this test's own database, and refuses any other pid. */
 function signalBackend(pid: number, signal: Signal, delivery: SignalDelivery): void {
   const valid = Number.isSafeInteger(pid) && pid > 1 && database !== ''; // 0 and negative pids name process groups
   const title = valid ? delivery.title(pid) : '';
-  if (!title.startsWith('postgres: ') || !title.includes(` ${database} `)) throw new Error(`refusing to send ${signal} to pid ${pid}: not a backend of ${database || 'this test'}`);
+  if (!valid || titleDatabase(title) !== database) throw new Error(`refusing to send ${signal} to pid ${pid}: not a backend of ${database || 'this test'}`);
   delivery.send(pid, signal);
 }
-/** Stops a backend; only one that was really stopped is left for `afterEach` to resume. */
+/** Stops a backend and leaves it for `afterEach`, also when the sender could not say whether the stop arrived. */
 function stopBackend(pid: number, delivery: SignalDelivery): void {
-  signalBackend(pid, 'SIGSTOP', delivery);
+  try { signalBackend(pid, 'SIGSTOP', delivery); } catch (e) {
+    if (e instanceof UnconfirmedSignal) toRelease.set(pid, delivery);
+    throw e;
+  }
   toRelease.set(pid, delivery);
 }
 /** Resumes a backend; when that fails it stays registered, so `afterEach` tries again. */
 function resumeBackend(pid: number, delivery: SignalDelivery): void {
   signalBackend(pid, 'SIGCONT', delivery);
   toRelease.delete(pid);
+}
+/** Cleanup: resumes a backend only once it is seen stopped (a late stop gets `waitMs` to show) and is still this test's own. */
+async function releaseStopped(pid: number, delivery: SignalDelivery, waitMs = 5_000): Promise<void> {
+  for (const until = Date.now() + waitMs; !delivery.stopped(pid); await sleep(100)) if (Date.now() >= until) return;
+  resumeBackend(pid, delivery);
 }
 
 /** True when PG_CONTAINER names the DATABASE_URL server's container: the backend that answers is a postgres process in it. */
@@ -178,8 +196,8 @@ async function fillPages(db: BrainEngine, n = PAGES): Promise<void> {
 interface Hooks {
   /** Inside the piece, after its settings and before its read (a statement of its own: the backend is active). */
   setup?(relation: string, tx: BrainEngine): Promise<void>;
-  /** Right before the piece's keyset read (`__rn`), in the same transaction. */
-  read?(relation: string, tx: BrainEngine): Promise<void>;
+  /** Right before the piece's keyset read (`__rn`), in the same transaction. `limit` is the read's own row limit. */
+  read?(relation: string, tx: BrainEngine, limit: number): Promise<void>;
   /** After the piece's callback returned, before the driver sends COMMIT. */
   commit?(relation: string, tx: BrainEngine): Promise<void>;
   /** After each import call, outside any primary transaction (the store write). */
@@ -200,7 +218,7 @@ function instrumented(base: BrainEngine, h: Hooks, state: { relation: string; pi
               if (typeof q === 'string' && q.includes('__rn')) {
                 await h.read?.(state.relation, Object.create(wrapped, {
                   executeRaw: { value: (q2: string, p2?: unknown[], o2?: object) => (tx.executeRaw as (...x: unknown[]) => Promise<unknown>).call(tx, q2, p2, { ...(o as object), ...o2 }) },
-                }) as BrainEngine);
+                }) as BrainEngine, Number(/ LIMIT (\d+)\) AS p\)/.exec(q)?.[1]));
               }
               return (tx.executeRaw as (...x: unknown[]) => Promise<unknown>).call(tx, q, params, o);
             },
@@ -277,7 +295,7 @@ for (const { arm, needs } of arms) {
       sampler = Sampler.start(process.env.DATABASE_URL!, database);
     }, 60_000);
     afterEach(async () => {
-      for (const [pid, delivery] of toRelease) { try { resumeBackend(pid, delivery); } catch { /* gone */ } }
+      for (const [pid, delivery] of toRelease) { try { await releaseStopped(pid, delivery); } catch { /* gone */ } }
       toRelease.clear();
       await sampler?.stop(); sampler = null;
       await bouncer?.disconnect(); bouncer = null;
@@ -405,9 +423,9 @@ for (const { arm, needs } of arms) {
       await fillPages(engine, 10);
       const dir = tempDir();
       let stall = true;
-      let stalls = 0;
+      const stalls: number[] = []; // the row limit of each pages read that stalled
       const first = await seedPieces(primary(), dir, {
-        read: async (relation, tx) => { if (stall && relation === 'pages') { stalls++; await tx.executeRaw('SELECT pg_sleep(30)'); } },
+        read: async (relation, tx, limit) => { if (stall && relation === 'pages') { stalls.push(limit); await tx.executeRaw('SELECT pg_sleep(30)'); } },
       }, { pieceDeadlineMs: 1_000 });
       expect(first.foldAnswers).toBe(1);
       expect(first.error).toBeInstanceOf(SeedStop);
@@ -415,7 +433,8 @@ for (const { arm, needs } of arms) {
       expect(stop.code).toBe('seed_piece_timeout');
       expect(stop.reason).toBe('one_row');
       expect(stop.detail).toMatchObject({ phase: 'copying', relation: 'pages', read_rows: 1, deadline_ms: 1_000 }); // the stalled read, not an earlier piece
-      expect(stalls).toBeGreaterThan(1); // it stalled at the start size and again after each shrink
+      expect(stalls.length).toBeGreaterThan(1); // it stalled at the start size and again after each shrink
+      expect(stalls.at(-1)).toBe(1); // and the one-row attempt that ended the seed reached the read too, not only its setup
       expect(existsSync(seedProgressPath(dir))).toBe(true);
       const kept = JSON.parse(readFileSync(seedProgressPath(dir), 'utf8')) as { copy?: { runs?: Array<{ stop: string | null }> } };
       expect(kept.copy?.runs?.at(-1)?.stop).toBe('seed_piece_timeout'); // the stop is on the durable record
@@ -428,6 +447,18 @@ for (const { arm, needs } of arms) {
       expect(readSeedRecord(dir)?.relations.pages?.imported).toBe(12);
       expect(existsSync(seedProgressPath(dir))).toBe(false);
     }, 120_000);
+
+    evTest('a one-row attempt that times out in its setup gives the same stop, and only the row limits of the stalled reads tell it apart (negative control)', async () => {
+      await fillPages(engine, 10);
+      const stalls: number[] = [];
+      const run = await seedPieces(primary(), tempDir(), {
+        setup: async (relation, tx) => { if (relation === 'pages' && stalls.at(-1) === 3) await tx.executeRaw('SELECT pg_sleep(30)'); }, // after 3 rows comes 1
+        read: async (relation, tx, limit) => { if (relation === 'pages') { stalls.push(limit); await tx.executeRaw('SELECT pg_sleep(30)'); } },
+      }, { pieceDeadlineMs: 1_000, pieceStartRows: 6 });
+      expect(run.error).toBeInstanceOf(SeedStop);
+      expect(run.error).toMatchObject({ code: 'seed_piece_timeout', reason: 'one_row', detail: { phase: 'copying', relation: 'pages', read_rows: 1, deadline_ms: 1_000 } });
+      expect(stalls).toEqual([6, 3]);
+    }, 60_000);
 
     evTest('a deadline that lands on a statement without the cancel fence waits until the server ends the transaction, then shrinks the piece like any timeout', async () => {
       await fillPages(engine);
@@ -446,7 +477,7 @@ for (const { arm, needs } of arms) {
     }, 120_000);
 
     /** A seed whose first `pages` COMMIT meets a stopped backend. `pid` stays null, and no signal is sent, when the seed ends before that COMMIT. */
-    async function seedStoppedAtCommit(dir: string, delivery: SignalDelivery, h: Hooks = {}): Promise<{ run: SeedRun; pid: number | null; elapsed: number; sinceStop: number }> {
+    async function seedStoppedAtCommit(dir: string, delivery: SignalDelivery, h: Hooks = {}): Promise<{ run: SeedRun; pid: number | null; seenStopped: boolean; elapsed: number; sinceStop: number }> {
       const stopped = { pid: null as number | null, at: NaN };
       const t0 = Date.now();
       const run = await seedPieces(primary(), dir, {
@@ -460,8 +491,9 @@ for (const { arm, needs } of arms) {
         },
       }, { pieceDeadlineMs: 1_500 });
       const ended = Date.now();
+      const seenStopped = stopped.pid !== null && delivery.stopped(stopped.pid);
       if (stopped.pid !== null) resumeBackend(stopped.pid, delivery);
-      return { run, pid: stopped.pid, elapsed: ended - t0, sinceStop: ended - stopped.at };
+      return { run, pid: stopped.pid, seenStopped, elapsed: ended - t0, sinceStop: ended - stopped.at };
     }
 
     evTest('a seed that stops in its preflight never reaches the COMMIT stall and signals nothing, and only a backend of this database can be signalled', async () => {
@@ -499,12 +531,48 @@ for (const { arm, needs } of arms) {
       expect(realDelivery.sent).toEqual([]);
     });
 
+    evTest('only the database field of a backend title makes a pid signalable: not a login role, cluster name or activity of the same name', () => {
+      const own = 4242; // made up, as in the case above
+      const signal = (title: string): string[] => { const d = recordingDelivery(() => title); try { signalBackend(own, 'SIGCONT', d); } catch (e) { expect(String(e)).toContain('refusing to send SIGCONT'); } return d.sent; };
+      for (const title of [`postgres: postgres ${database} 127.0.0.1(5000) COMMIT`, `postgres: postgres ${database} [local] idle`, `postgres: 16/main: postgres ${database} ::1(5000) idle`]) {
+        expect(signal(title)).toEqual([`SIGCONT ${own}`]);
+      }
+      for (const title of [
+        '', `postgres: postgres ${database}`, `psql: postgres ${database} 127.0.0.1(5000) idle`,
+        `postgres: ${database} another_database 127.0.0.1(5000) idle`, `postgres: ${database}: postgres another_database 127.0.0.1(5000) idle`,
+        `postgres: postgres another_database 127.0.0.1(5000) ${database} `, `postgres: walsender ${database} 127.0.0.1(5000) streaming 0/1`,
+        `postgres: a ${database} another_database 127.0.0.1(5000) idle`, `postgres: postgres ${database}_2 127.0.0.1(5000) idle`,
+      ]) expect({ title, sent: signal(title) }).toEqual({ title, sent: [] });
+      expect(realDelivery.sent).toEqual([]);
+    });
+
+    evTest('a stop whose sender timed out is resumed only once the backend is seen stopped and still this test\'s own', async () => {
+      const own = 4242; // made up, as in the cases above
+      // The stop is recorded, then the sender fails without an answer; `states` is what each later look at the backend finds.
+      const cleanup = async (states: boolean[], later = database): Promise<string[]> => {
+        let db = database;
+        const fake = recordingDelivery(() => `postgres: postgres ${db} 127.0.0.1(5000) COMMIT`, () => (states.length > 1 ? states.shift()! : states[0]!));
+        const lost: SignalDelivery = { ...fake, send(pid, signal) { fake.send(pid, signal); if (signal === 'SIGSTOP') throw new UnconfirmedSignal('timed out'); } };
+        expect(() => stopBackend(own, lost)).toThrow('timed out');
+        expect([...toRelease.keys()]).toEqual([own]);
+        db = later;
+        try { await releaseStopped(own, lost, 300); } catch (e) { expect(String(e)).toContain('refusing to send SIGCONT'); }
+        toRelease.clear();
+        return fake.sent;
+      };
+      expect(await cleanup([true])).toEqual([`SIGSTOP ${own}`, `SIGCONT ${own}`]);
+      expect(await cleanup([false, true])).toEqual([`SIGSTOP ${own}`, `SIGCONT ${own}`]); // the stop arrived late
+      expect(await cleanup([false])).toEqual([`SIGSTOP ${own}`]); // never seen stopped: no blind resume
+      expect(await cleanup([true], 'another_database')).toEqual([`SIGSTOP ${own}`]); // the pid is someone else's now
+      expect(realDelivery.sent).toEqual([]);
+    });
+
     // A stalled COMMIT is made with SIGSTOP on the backend, so it needs a server this OS user runs (the local setup) or the
     // server's container named by GBRAIN_TEST_SEED_PG_CONTAINER (CI), where the signal goes through docker exec.
     evTestNeeds('a COMMIT that stalls on a stopped backend: the seed stops with seed_piece_timeout (cancel_unconfirmed) and never starts the next piece on it; freed, a rerun finishes', [[LOCAL_BACKENDS, 'a PostgreSQL server run by this OS user, or its container in GBRAIN_TEST_SEED_PG_CONTAINER (the test sends SIGSTOP to one backend)']], async () => {
       await fillPages(engine, 10);
       const dir = tempDir();
-      const { run, pid, elapsed, sinceStop } = await seedStoppedAtCommit(dir, realDelivery);
+      const { run, pid, seenStopped, elapsed, sinceStop } = await seedStoppedAtCommit(dir, realDelivery);
       expect(run.foldAnswers).toBe(1);
       expect(run.error).toBeInstanceOf(SeedStop);
       const stop = run.error as SeedStop;
@@ -512,6 +580,8 @@ for (const { arm, needs } of arms) {
       expect(stop.reason).toBe('cancel_unconfirmed');
       expect(stop.detail).toMatchObject({ relation: 'pages', deadline_ms: 1_500 });
       expect(realDelivery.sent).toEqual([`SIGSTOP ${pid}`, `SIGCONT ${pid}`]); // the COMMIT really met a stopped backend, and it was freed, once
+      expect(seenStopped).toBe(true); // the check cleanup relies on sees a really stopped backend
+      expect(realDelivery.stopped(pid!)).toBe(false); // and not a freed one
       expect(toRelease.size).toBe(0);
       expect(elapsed).toBeGreaterThanOrEqual(1_500); // not before the deadline
       expect(Number(stop.detail.elapsed_ms)).toBeGreaterThanOrEqual(1_490); // and the piece itself ran up to it (10 ms for timer rounding)
