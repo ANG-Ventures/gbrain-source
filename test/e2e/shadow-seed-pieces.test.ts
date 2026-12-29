@@ -477,7 +477,7 @@ for (const { arm, needs } of arms) {
     }, 120_000);
 
     /** A seed whose first `pages` COMMIT meets a stopped backend. `pid` stays null, and no signal is sent, when the seed ends before that COMMIT. */
-    async function seedStoppedAtCommit(dir: string, delivery: SignalDelivery, h: Hooks = {}): Promise<{ run: SeedRun; pid: number | null; elapsed: number; sinceStop: number }> {
+    async function seedStoppedAtCommit(dir: string, delivery: SignalDelivery, h: Hooks = {}): Promise<{ run: SeedRun; pid: number | null; seenStopped: boolean; elapsed: number; sinceStop: number }> {
       const stopped = { pid: null as number | null, at: NaN };
       const t0 = Date.now();
       const run = await seedPieces(primary(), dir, {
@@ -491,8 +491,9 @@ for (const { arm, needs } of arms) {
         },
       }, { pieceDeadlineMs: 1_500 });
       const ended = Date.now();
+      const seenStopped = stopped.pid !== null && delivery.stopped(stopped.pid);
       if (stopped.pid !== null) resumeBackend(stopped.pid, delivery);
-      return { run, pid: stopped.pid, elapsed: ended - t0, sinceStop: ended - stopped.at };
+      return { run, pid: stopped.pid, seenStopped, elapsed: ended - t0, sinceStop: ended - stopped.at };
     }
 
     evTest('a seed that stops in its preflight never reaches the COMMIT stall and signals nothing, and only a backend of this database can be signalled', async () => {
@@ -571,7 +572,7 @@ for (const { arm, needs } of arms) {
     evTestNeeds('a COMMIT that stalls on a stopped backend: the seed stops with seed_piece_timeout (cancel_unconfirmed) and never starts the next piece on it; freed, a rerun finishes', [[LOCAL_BACKENDS, 'a PostgreSQL server run by this OS user, or its container in GBRAIN_TEST_SEED_PG_CONTAINER (the test sends SIGSTOP to one backend)']], async () => {
       await fillPages(engine, 10);
       const dir = tempDir();
-      const { run, pid, elapsed, sinceStop } = await seedStoppedAtCommit(dir, realDelivery);
+      const { run, pid, seenStopped, elapsed, sinceStop } = await seedStoppedAtCommit(dir, realDelivery);
       expect(run.foldAnswers).toBe(1);
       expect(run.error).toBeInstanceOf(SeedStop);
       const stop = run.error as SeedStop;
@@ -579,6 +580,8 @@ for (const { arm, needs } of arms) {
       expect(stop.reason).toBe('cancel_unconfirmed');
       expect(stop.detail).toMatchObject({ relation: 'pages', deadline_ms: 1_500 });
       expect(realDelivery.sent).toEqual([`SIGSTOP ${pid}`, `SIGCONT ${pid}`]); // the COMMIT really met a stopped backend, and it was freed, once
+      expect(seenStopped).toBe(true); // the check cleanup relies on sees a really stopped backend
+      expect(realDelivery.stopped(pid!)).toBe(false); // and not a freed one
       expect(toRelease.size).toBe(0);
       expect(elapsed).toBeGreaterThanOrEqual(1_500); // not before the deadline
       expect(Number(stop.detail.elapsed_ms)).toBeGreaterThanOrEqual(1_490); // and the piece itself ran up to it (10 ms for timer rounding)
