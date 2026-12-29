@@ -71,9 +71,8 @@ let database = '';
 let bouncer: PostgresEngine | null = null;
 let sampler: Sampler | null = null;
 const dirs: string[] = [];
-const toRelease: number[] = [];
-/** The signals `signalBackend` sent in this test. */
-const sent: string[] = [];
+/** Backends this test stopped and has not resumed yet, each with the delivery that stopped it. */
+const toRelease = new Map<number, SignalDelivery>();
 
 const backendHoldsTransaction = (pid: number): Promise<boolean> => holdsTransaction(process.env.DATABASE_URL!, pid);
 
@@ -100,24 +99,53 @@ async function canSignalBackends(url: string): Promise<boolean> {
  */
 const PG_CONTAINER = process.env.GBRAIN_TEST_SEED_PG_CONTAINER || '';
 
-/** True when `pid` is a live backend of this test's own database, by its process title (`postgres: <user> <database> <client> ...`). */
-function isOwnBackend(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 1 || !database) return false; // 0 and negative pids name process groups
+type Signal = 'SIGSTOP' | 'SIGCONT';
+/** How a pid's process title is read and how a signal reaches it. `sent` lists what was delivered. */
+interface SignalDelivery { title(pid: number): string; send(pid: number, signal: Signal): void; sent: string[] }
+
+/** The process title of `pid` (`postgres: <user> <database> <client> ...` for a backend), '' when there is none. */
+function processTitle(pid: number): string {
   const file = `/proc/${pid}/cmdline`;
-  let title = '';
-  if (PG_CONTAINER) title = spawnSync('docker', ['exec', PG_CONTAINER, 'cat', file], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '';
-  else try { title = readFileSync(file, 'utf8'); } catch { return false; }
-  return title.startsWith('postgres: ') && title.includes(` ${database} `);
+  if (PG_CONTAINER) return spawnSync('docker', ['exec', PG_CONTAINER, 'cat', file], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '';
+  try { return readFileSync(file, 'utf8'); } catch { return ''; }
 }
 
-/** Sends `signal` to a backend of this test's database, and refuses any other pid: inside its container when PG_CONTAINER is set, else as a local process. */
-function signalBackend(pid: number, signal: 'SIGSTOP' | 'SIGCONT'): void {
-  if (!isOwnBackend(pid)) throw new Error(`refusing to send ${signal} to pid ${pid}: not a backend of ${database || 'this test'}`);
-  sent.push(`${signal} ${pid}`);
-  if (!PG_CONTAINER) { process.kill(pid, signal); return; }
-  // The pgvector image has no kill binary, so the signal goes through the shell's kill builtin.
-  const r = spawnSync('docker', ['exec', PG_CONTAINER, 'sh', '-c', 'kill -s "$1" "$2"', 'sh', signal.slice(3), String(pid)], { encoding: 'utf8', timeout: 10_000 });
-  if (r.status !== 0) throw new Error(`docker exec ${PG_CONTAINER} kill -s ${signal.slice(3)} ${pid} failed: ${r.error?.message ?? `${r.stdout}${r.stderr}`.trim()}`);
+/** Really signals: inside the server's container when PG_CONTAINER is set, else a local process. Only the COMMIT case uses it. */
+const realDelivery: SignalDelivery = {
+  sent: [],
+  title: processTitle,
+  send(pid, signal) {
+    if (!PG_CONTAINER) process.kill(pid, signal);
+    else {
+      // The pgvector image has no kill binary, so the signal goes through the shell's kill builtin.
+      const r = spawnSync('docker', ['exec', PG_CONTAINER, 'sh', '-c', 'kill -s "$1" "$2"', 'sh', signal.slice(3), String(pid)], { encoding: 'utf8', timeout: 10_000 });
+      if (r.status !== 0) throw new Error(`docker exec ${PG_CONTAINER} kill -s ${signal.slice(3)} ${pid} failed: ${r.error?.message ?? `${r.stdout}${r.stderr}`.trim()}`);
+    }
+    this.sent.push(`${signal} ${pid}`);
+  },
+};
+
+/** Only records, so a case about a refused or missing signal can reach no process even when the check in `signalBackend` is broken. */
+function recordingDelivery(title: (pid: number) => string = processTitle): SignalDelivery {
+  return { sent: [], title, send(pid, signal) { this.sent.push(`${signal} ${pid}`); } };
+}
+
+/** Delivers `signal` to a live backend of this test's own database, and refuses any other pid. */
+function signalBackend(pid: number, signal: Signal, delivery: SignalDelivery): void {
+  const valid = Number.isSafeInteger(pid) && pid > 1 && database !== ''; // 0 and negative pids name process groups
+  const title = valid ? delivery.title(pid) : '';
+  if (!title.startsWith('postgres: ') || !title.includes(` ${database} `)) throw new Error(`refusing to send ${signal} to pid ${pid}: not a backend of ${database || 'this test'}`);
+  delivery.send(pid, signal);
+}
+/** Stops a backend; only one that was really stopped is left for `afterEach` to resume. */
+function stopBackend(pid: number, delivery: SignalDelivery): void {
+  signalBackend(pid, 'SIGSTOP', delivery);
+  toRelease.set(pid, delivery);
+}
+/** Resumes a backend; when that fails it stays registered, so `afterEach` tries again. */
+function resumeBackend(pid: number, delivery: SignalDelivery): void {
+  signalBackend(pid, 'SIGCONT', delivery);
+  toRelease.delete(pid);
 }
 
 /** True when PG_CONTAINER names the DATABASE_URL server's container: the backend that answers is a postgres process in it. */
@@ -238,7 +266,7 @@ for (const { arm, needs } of arms) {
     }, 120_000);
     afterAll(async () => { await template.dispose(); });
     beforeEach(async () => {
-      sent.length = 0;
+      realDelivery.sent.length = 0;
       ({ engine, close } = await template.clone());
       database = String((await engine.executeRaw<{ db: string }>('SELECT current_database() AS db'))[0]!.db);
       if (arm === 'pgbouncer') {
@@ -249,7 +277,8 @@ for (const { arm, needs } of arms) {
       sampler = Sampler.start(process.env.DATABASE_URL!, database);
     }, 60_000);
     afterEach(async () => {
-      for (const pid of toRelease.splice(0)) { try { signalBackend(pid, 'SIGCONT'); } catch { /* gone */ } }
+      for (const [pid, delivery] of toRelease) { try { resumeBackend(pid, delivery); } catch { /* gone */ } }
+      toRelease.clear();
       await sampler?.stop(); sampler = null;
       await bouncer?.disconnect(); bouncer = null;
       await close();
@@ -417,7 +446,7 @@ for (const { arm, needs } of arms) {
     }, 120_000);
 
     /** A seed whose first `pages` COMMIT meets a stopped backend. `pid` stays null, and no signal is sent, when the seed ends before that COMMIT. */
-    async function seedStoppedAtCommit(dir: string, h: Hooks = {}): Promise<{ run: SeedRun; pid: number | null; elapsed: number; sinceStop: number }> {
+    async function seedStoppedAtCommit(dir: string, delivery: SignalDelivery, h: Hooks = {}): Promise<{ run: SeedRun; pid: number | null; elapsed: number; sinceStop: number }> {
       const stopped = { pid: null as number | null, at: NaN };
       const t0 = Date.now();
       const run = await seedPieces(primary(), dir, {
@@ -425,20 +454,20 @@ for (const { arm, needs } of arms) {
         commit: async (relation, tx) => {
           if (relation !== 'pages' || stopped.pid !== null) return;
           const [row] = await tx.executeRaw<{ pid: number | string }>('SELECT pg_backend_pid() AS pid');
-          stopped.pid = Number(row!.pid);
-          toRelease.push(stopped.pid);
-          signalBackend(stopped.pid, 'SIGSTOP');
+          stopBackend(Number(row!.pid), delivery);
+          stopped.pid = Number(row!.pid); // only once the stop went through
           stopped.at = Date.now();
         },
       }, { pieceDeadlineMs: 1_500 });
       const ended = Date.now();
-      if (stopped.pid !== null) signalBackend(stopped.pid, 'SIGCONT');
+      if (stopped.pid !== null) resumeBackend(stopped.pid, delivery);
       return { run, pid: stopped.pid, elapsed: ended - t0, sinceStop: ended - stopped.at };
     }
 
     evTest('a seed that stops in its preflight never reaches the COMMIT stall and signals nothing, and only a backend of this database can be signalled', async () => {
       const dir = tempDir();
-      const { run, pid } = await seedStoppedAtCommit(dir, { setup: async (relation, tx) => { if (relation === 'preflight') await tx.executeRaw('SELECT pg_sleep(30)'); } });
+      const inert = recordingDelivery(); // nothing in this case can signal a process
+      const { run, pid } = await seedStoppedAtCommit(dir, inert, { setup: async (relation, tx) => { if (relation === 'preflight') await tx.executeRaw('SELECT pg_sleep(30)'); } });
       expect(run.error).toBeInstanceOf(SeedStop);
       expect((run.error as SeedStop).code).toBe('seed_piece_timeout');
       expect((run.error as SeedStop).reason).toBe('preflight');
@@ -446,24 +475,44 @@ for (const { arm, needs } of arms) {
       const other = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false }); // a live backend, of another database
       try {
         const [row] = await other<[{ pid: number }]>`SELECT pg_backend_pid() AS pid`;
-        for (const bad of [0, -1, 1, NaN, Number(row.pid)]) expect(() => signalBackend(bad, 'SIGCONT')).toThrow('refusing to send SIGCONT');
+        for (const bad of [0, -1, 1, NaN, Number(row.pid)]) expect(() => signalBackend(bad, 'SIGCONT', inert)).toThrow('refusing to send SIGCONT');
       } finally { await other.end({ timeout: 2 }); }
-      expect(sent).toEqual([]);
+      expect(inert.sent).toEqual([]);
+      expect(realDelivery.sent).toEqual([]);
+      expect(toRelease.size).toBe(0);
     }, 60_000);
+
+    evTest('a backend is left for cleanup only while it is stopped: not after a refused or failed stop, not after a resume, still after a failed resume', () => {
+      const own = 4242; // a made-up pid: the title is made up too, and nothing is signalled
+      const fake = recordingDelivery(pid => `postgres: postgres ${pid === own ? database : 'another_database'} 127.0.0.1(5000) COMMIT`);
+      const failing: SignalDelivery = { ...fake, send() { throw new Error('not delivered'); } };
+      expect(() => stopBackend(own + 1, fake)).toThrow('refusing to send SIGSTOP');
+      expect(() => stopBackend(own, failing)).toThrow('not delivered');
+      expect([...toRelease.keys()]).toEqual([]);
+      stopBackend(own, fake);
+      expect([...toRelease.keys()]).toEqual([own]);
+      expect(() => resumeBackend(own, failing)).toThrow('not delivered');
+      expect([...toRelease.keys()]).toEqual([own]);
+      resumeBackend(own, fake);
+      expect([...toRelease.keys()]).toEqual([]);
+      expect(fake.sent).toEqual([`SIGSTOP ${own}`, `SIGCONT ${own}`]);
+      expect(realDelivery.sent).toEqual([]);
+    });
 
     // A stalled COMMIT is made with SIGSTOP on the backend, so it needs a server this OS user runs (the local setup) or the
     // server's container named by GBRAIN_TEST_SEED_PG_CONTAINER (CI), where the signal goes through docker exec.
     evTestNeeds('a COMMIT that stalls on a stopped backend: the seed stops with seed_piece_timeout (cancel_unconfirmed) and never starts the next piece on it; freed, a rerun finishes', [[LOCAL_BACKENDS, 'a PostgreSQL server run by this OS user, or its container in GBRAIN_TEST_SEED_PG_CONTAINER (the test sends SIGSTOP to one backend)']], async () => {
       await fillPages(engine, 10);
       const dir = tempDir();
-      const { run, pid, elapsed, sinceStop } = await seedStoppedAtCommit(dir);
+      const { run, pid, elapsed, sinceStop } = await seedStoppedAtCommit(dir, realDelivery);
       expect(run.foldAnswers).toBe(1);
       expect(run.error).toBeInstanceOf(SeedStop);
       const stop = run.error as SeedStop;
       expect(stop.code).toBe('seed_piece_timeout');
       expect(stop.reason).toBe('cancel_unconfirmed');
       expect(stop.detail).toMatchObject({ relation: 'pages', deadline_ms: 1_500 });
-      expect(sent).toEqual([`SIGSTOP ${pid}`, `SIGCONT ${pid}`]); // the COMMIT really met a stopped backend, and it was freed
+      expect(realDelivery.sent).toEqual([`SIGSTOP ${pid}`, `SIGCONT ${pid}`]); // the COMMIT really met a stopped backend, and it was freed, once
+      expect(toRelease.size).toBe(0);
       expect(elapsed).toBeGreaterThanOrEqual(1_500); // not before the deadline
       expect(Number(stop.detail.elapsed_ms)).toBeGreaterThanOrEqual(1_490); // and the piece itself ran up to it (10 ms for timer rounding)
       expect(sinceStop).toBeLessThan(1_500 + SEED_CANCEL_CONFIRM_MS + 5_000);
