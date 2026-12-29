@@ -348,7 +348,9 @@ def main(argv=None) -> int:
                     f"cron job {job} {r.get('result')} rc={r.get('rc')} at {r.get('ended')}: "
                     + " | ".join((r.get("tail") or [])[-3:])[:400])
             eff = r.get("effect") or {}
-            if r.get("result") != "ok":   # a failed run lists no refused files: that is not "none left"
+            if eff.get("skipped_audit_lock"):   # ok, but it imported nothing: no fault of the night before has ended
+                held += [f"cron-fail:{job}", f"files-refused:{job}"]
+            elif r.get("result") != "ok":   # a failed run lists no refused files: that is not "none left"
                 held.append(f"files-refused:{job}")
             if eff.get("files_refused"):   # the job is ok without them (jobs/nightly-sync.sh)
                 add(f"files-refused:{job}", f"cron job {job}: {eff['files_refused']} file(s) NOT imported, their page "

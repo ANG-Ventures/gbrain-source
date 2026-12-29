@@ -972,12 +972,12 @@ def test_nightly_names_refused_files_of_every_root_in_the_receipt(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     eff = json.loads(r.stdout.splitlines()[-1].removeprefix("EFFECT "))
     assert (eff["files_refused"], eff["files_refused_names"]) == (1, ['vault/a "b" é.md']), eff
-    r = _roots_night(env)                                                      # nothing new: the file is still refused
-    assert "nothing_new" in r.stdout and '"files_refused": 1' in r.stdout, r.stdout
+    r = _roots_night(env)       # nothing newer, but no fast path: a rename (mv keeps the mtime) must be seen
+    assert '"roots_imported": 2' in r.stdout and '"files_refused": 1' in r.stdout, r.stdout
     (tmp_path / "lib" / "ingest-chunked.sh").write_text('echo ok > "$INGEST_LOG"\n')
-    os.utime(st / "last-nightly-sync", (3_000_000, 3_000_000))                 # a full pass, nothing refused
-    r = _roots_night(env)
+    r = _roots_night(env)                                                      # renamed: imported, none refused
     assert '"roots_imported": 2' in r.stdout and "files_refused" not in r.stdout, r.stdout
+    assert "nothing_new" in _roots_night(env).stdout                           # and the fast path is back
 
 
 # ---- t_4b334a10: a file the importer drops as a slug collision is SKIPPED by name, not missing ---------------
@@ -1325,6 +1325,12 @@ def test_findings_hold_a_failed_import_while_the_stack_is_disarmed(watch, capsys
     os.utime(rd / "nightly-sync.json", (time.time() - 60, time.time() - 60))
     (rd / "nightly-sync.skipped.json").write_text(json.dumps({"since": since, "skipped": 1, "at": since}))
     assert _findings(mod, capsys) == ({}, ["cron-fail:nightly-sync", "files-refused:nightly-sync"])   # not read as recovered
+
+
+def test_findings_hold_a_failed_import_over_a_night_skipped_on_the_audit_lock(watch, capsys):
+    mod, _, rd = watch
+    _sync_receipt(rd, "ok", "2026-12-29T03:30:05-0800", effect={"skipped_audit_lock": 1})    # imported nothing
+    assert _findings(mod, capsys) == ({}, ["cron-fail:nightly-sync", "files-refused:nightly-sync"])
 
 
 def test_watch_names_files_the_import_refused(watch, capsys):

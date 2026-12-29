@@ -34,7 +34,8 @@ mtime_ns() { python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)'
 SKIPS_FILE="$ST/nightly-skips"
 # The files the last full pass could not import because gbrain refuses their slug (over 255 characters), over all roots
 # ($ST/ingest-chunk.log is per root). They do not fail the night and never pass unsaid: the count and the first five
-# names go into every receipt, a nothing-new night's too, and gbrain-stack-watch keeps a finding open until none is left.
+# names go into the receipt, and gbrain-stack-watch keeps a finding open until none is left. While there is one, no night
+# takes the fast path below: the fix is a rename, and mv keeps the mtime.
 REFUSED="$ST/.nightly-refused"
 refused_fields() {
   [ -s "$REFUSED" ] || return 0
@@ -87,10 +88,10 @@ for R in $ROOTS; do
     [ -n "$NEW" ] && break
   fi
 done
-if [ "$DRY_RUN" = 0 ] && [ -f "$STAMP" ] && [ -z "$NEW" ] \
+if [ "$DRY_RUN" = 0 ] && [ -f "$STAMP" ] && [ -z "$NEW" ] && [ ! -s "$REFUSED" ] \
    && [ "$(cat "$STAMP_ROOTS" 2>/dev/null || true)" = "$(mtime_ns "$STAMP") $PRESENT" ]; then
   skips_write 0
-  echo "EFFECT {$(refused_fields)\"nothing_new\": 1, \"roots_missing\": [$MISSING]}"
+  echo "EFFECT {\"nothing_new\": 1, \"roots_missing\": [$MISSING]}"
   exit 0
 fi
 
