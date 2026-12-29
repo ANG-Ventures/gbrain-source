@@ -11,10 +11,10 @@ docker_host_gw  = "host.docker.internal"
 
 # The SAME commit as hosts/studio.toml: re-pin in the same PR whenever that one moves. The images are nas-fleet's (amd64,
 # uid 1000 = ace on both guests), carried over, not built here.
-revision        = "14862948fb945b0140f0108f6348789d7e61a556"
-server_image    = "gbrain-server:14862948fb94-amd64"
-rerank_image    = "gbrain-rerank:14862948fb94-amd64"
-cron_image      = "gbrain-cron:14862948fb94-amd64"
+revision        = "2844409ed0301533c7220956e210eeb251717de5"
+server_image    = "gbrain-server:2844409ed030-amd64"
+rerank_image    = "gbrain-rerank:2844409ed030-amd64"
+cron_image      = "gbrain-cron:2844409ed030-amd64"
 
 compose_project = "gbrain"
 compose_files   = ["docker-compose.yaml", "docker-compose.nas-fleet.yaml",   # the NAS box's limits and door-relay fit here too
