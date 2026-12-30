@@ -87,8 +87,7 @@ comes first, vCPU-minutes second.
 ### Rust master preservation
 
 `rust-master-preserved-base.yml` runs `Rust master preserved (base)` on
-`pull_request` to master (GitHub refuses `pull_request_target` on this public
-repository). Its checker comes from master; its YAML is the pull request's own. The job
+`pull_request` to master. Its checker comes from master, its YAML from the PR. It
 fetches candidate objects as data and never checks out or executes candidate code.
 It uses only read-only contents permission and no secrets or package installation.
 
