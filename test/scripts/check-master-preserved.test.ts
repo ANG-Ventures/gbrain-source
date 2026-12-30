@@ -149,7 +149,7 @@ test('missing master files print an explicit unlisted deletion', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'drop');
   const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION');
 });
-test('base workflow ignores candidate YAML, checker and exception replacements', () => {
+test('master copy of the workflow ignores candidate checker and exception replacements', () => {
   const f = fixture(); f.git('switch', '-q', 'master');
   f.commit('scripts/check-master-preserved.ts', readFileSync(script, 'utf8'));
   f.commit('scripts/master-preserved-allowlist.json', '[]');

@@ -87,9 +87,9 @@ comes first, vCPU-minutes second.
 ### Rust master preservation
 
 `rust-master-preserved-base.yml` runs `Rust master preserved (base)` on
-`pull_request` to master. Its checker comes from master, its YAML from the PR. It
-fetches candidate objects as data and never checks out or executes candidate code.
-It uses only read-only contents permission and no secrets or package installation.
+`pull_request` to master. GitHub runs the PR's own YAML: a green check on a PR that
+edits that file proves nothing, so review the edit. Unedited, it runs master's
+checker, reads candidate objects only as data, and uses no secrets.
 
 The workflow selects matching Rust branches or the checker's explicit Rust paths and engine-wiring set.
 For addon code, selection covers files matching `src/commands/rust-*` or directly importing
