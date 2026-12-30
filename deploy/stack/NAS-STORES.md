@@ -34,7 +34,7 @@ Rollback: `ssh nas-stores 'rm -rf ~/gbrain-stores'` (after step 4 only together 
 nas-fleet built them for amd64 and uid 1000, which is `ace` on both guests, so they are copied, not built again.
 
 ```sh
-T=14862948fb94-amd64     # the tag in site/hosts/nas-stores.toml
+T=2844409ed030-amd64     # the tag in site/hosts/nas-stores.toml
 I="gbrain-server:$T gbrain-rerank:$T gbrain-cron:$T"
 ssh nas-fleet "docker save $I | gzip -1" | ssh nas-stores 'gunzip | docker load'
 ssh nas-stores 'docker pull -q pgvector/pgvector:pg16@sha256:1d533553fefe4f12e5d80c7b80622ba0c382abb5758856f52983d8789179f0fb
@@ -241,7 +241,7 @@ Proof, on the guest and then from inside a container (`door-relay` carries 18829
 ssh nas-stores 'curl -s -o /dev/null -w "18829 %{http_code}\n" http://127.0.0.1:18829/c/gbrain/v1/models     # 401
   curl -s -o /dev/null -w "18810 %{http_code}\n" http://127.0.0.1:18810/health                                # 200
   cd ~/gbrain-stores/deploy/stack && python3 ./gbrainctl compose --host nas-stores --allow-prod -- up -d --no-deps door-relay
-  docker run --rm --add-host host.docker.internal:host-gateway --entrypoint bun gbrain-server:14862948fb94-amd64 \
+  docker run --rm --add-host host.docker.internal:host-gateway --entrypoint bun gbrain-server:2844409ed030-amd64 \
     -e "fetch(\"http://host.docker.internal:18829/c/gbrain/v1/models\").then(r=>console.log(\"container\",r.status))" # 401
   ss -ltnH | awk "{print \$4}" | grep -E ":(5433|8199|18085|18810|18829)$"'
 for p in 5433 8199 18085 18810 18829; do nc -z -w 2 10.37.10.61 $p && echo "$p OPEN ON THE LAN"; done; true
