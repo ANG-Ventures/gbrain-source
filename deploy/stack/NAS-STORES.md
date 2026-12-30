@@ -11,7 +11,7 @@ the Studio itself: they belong on the guest. STANDBY.md explains the shape and t
 |---|---|---|
 | 1 checkout, 2 images, 3 secrets, 4 init | the guest only | nothing |
 | 5 link key line 1 | the Studio's Postgres (a role, one pg_hba line) and link keys file, online | nothing |
-| 6 seed | reads the primary at 100 MB/s, about 6 min for 36 GB [estimate from STANDBY.md] | nothing |
+| 6 seed | reads the primary at 100 MB/s: 6 min (358 s for the 36 GB data directory, rehearsed 2026-12-30) | nothing |
 | 7 link key line 2 (login), 8 doors | the guest; one key line on nas-fleet | nothing |
 
 Stop when a proof line does not match. Before step 1, nas-fleet must read `STANDBY=FRESH ... ELIGIBLE=yes`:
@@ -46,7 +46,8 @@ Rollback: `ssh nas-stores "docker image rm $I"`.
 
 ## 3. The secrets
 
-The guest has no 1Password CLI and no token (read 2026-12-26). nas-fleet has both, the same user and the same home path,
+The guest has the 1Password CLI and a token, but not the cached reader the profile names (`~/.local/bin/op-cached-read`,
+read 2026-12-30), so a render there fails. nas-fleet has all three, the same user and the same home path,
 so it renders into a directory of its own and the files go to the guest through a pipe. They never touch the Studio's disk.
 
 ```sh
@@ -62,7 +63,7 @@ ssh nas-fleet 'cd ~/gbrain-render-stores/out && find .env secrets -type f | xarg
     head -1 .env; stat -c "%a %n" .env secrets secrets/pg-password'
 ssh nas-fleet 'cd ~/gbrain-standby && git worktree remove --force ~/gbrain-render-stores && ls -d ~/gbrain-render-stores'
 ```
-Proof: `RENDER=ok host=nas-stores keys=29 files=11 ... skipped=-`; `SUMS=ok` (it compares the files sent, not `secrets/standby`); the header says
+Proof: `RENDER=ok host=nas-stores keys=29 files=10 ... skipped=-`; `SUMS=ok` (it compares the files sent, not `secrets/standby`); the header says
 `from hosts/nas-stores.toml`; modes 600, 700, 600; the last command says `No such file or directory`.
 Rollback, which never touches `secrets/standby` (the link key and replication password `init` makes; they exist only here):
 ```sh
@@ -79,7 +80,7 @@ change before it (`rm -f ~/gbs-render.prev.tar` on the guest): from here that ol
 repeats steps 1 to 3 (step 3 saves the current render in that file, mode 600; a retry of step 3 keeps it) and runs
 `gbrainctl standby repin --host nas-stores --no-render` on the guest. Leave the file there after `REPIN=ok`: it is the way
 back until the next pin change. To go back: check out the noted commit, run step 3's rollback, repin again.
-`gbrainctl up` and a plain `repin` render first, so they fail there until the guest has a token of its own.
+`gbrainctl up` and a plain `repin` render first, so they fail there until the guest has the cached reader.
 
 ## 4. The directories and `standby init`
 
@@ -152,8 +153,8 @@ ssh nas-fleet 'cd ~/gbrain-standby/deploy/stack && python3 ./gbrainctl standby s
 ```
 Proof: `SEED=ok`; `link up`; `rerank primary_ok=True`; server and cron `stopped (created)`; last line
 `STANDBY=FRESH lag_s=0.0 ELIGIBLE=yes`; both counts equal; nas-fleet still FRESH.
-Rollback: step 5's, then `ssh nas-stores 'docker ps -aq --filter label=com.docker.compose.project=gbrain | xargs -r docker rm -f'`
-and step 4's. The Studio keeps at most 8 GB of log for a standby that is down.
+Rollback: step 5's, then `ssh nas-stores 'docker ps -aq --filter label=com.docker.compose.project=gbrain | xargs -r docker rm -f'`,
+`ssh nas-stores 'docker volume rm gbrain_cron-state gbrain_gbrain-home'` (compose made them) and step 4's. The Studio keeps at most 8 GB of log for a standby that is down.
 
 **Card FAB-GB2 (moving the data).** This seed already puts the replica on `apps-ssd/stores/gbrain-pg`, so the
 `zfs send` of `tank/gbrain-standby` is not needed. If it is used anyway: the copied cluster carries nas-fleet's role,
@@ -209,9 +210,12 @@ E
 A promoted gbrain needs two listeners on the guest's loopback: 18829 (embeddings) and 18810 (the Claude relay, for
 `think`). A standby needs neither, so this step can wait. On 2026-12-26 nothing listens there.
 
-Card FAB-HS5 (t_bdd6323f) routes the memory store through the same 18829. Read first:
-`ssh nas-stores 'ss -ltnH | grep -E "127.0.0.1:(18829|18810) "'`. If 18829 is there, leave out its `-L` below: with a
-port already taken, ssh exits and neither door comes up.
+**A Claude lane door for this guest is declared on the same two ports** (hermes-home `fleet/ports.json`, `lane-door.service`,
+since 2026-12-30; not installed that day). Only one of the two can hold them. Read first:
+`ssh nas-stores 'ss -ltnH | grep -E "127.0.0.1:(18829|18810) "'`. If both are there, skip to the proof: `stores-doors` is
+not needed. If only 18829 is there, leave out its `-L` below: with a port already taken, ssh exits and neither door comes
+up. If neither is there and the lane door is to be installed, install that and skip `stores-doors`; when it comes later,
+run this step's rollback first.
 
 Otherwise the doors come from nas-fleet, on the same box, over its `_mem0link` login:
 ```sh
@@ -247,7 +251,7 @@ ssh nas-stores 'curl -s -o /dev/null -w "18829 %{http_code}\n" http://127.0.0.1:
 for p in 5433 8199 18085 18810 18829; do nc -z -w 2 10.37.10.61 $p && echo "$p OPEN ON THE LAN"; done; true
 ```
 The listeners are all on 127.0.0.1, plus 172.17.0.1:18829; the last loop prints nothing. 18810 is not reachable from
-containers yet: that is card FAB-GB3.
+containers yet (a promoted server got ECONNREFUSED, 2026-12-30), so `think` fails after a promotion: that is card FAB-GB3.
 Rollback: `ssh nas-stores 'sudo -n systemctl disable --now stores-doors && sudo -n rm /etc/systemd/system/stores-doors.service'`,
 stop `door-relay`, and remove the line tagged `stores-doors t_dc83fbd5` on nas-fleet.
 
@@ -260,6 +264,10 @@ nas-fleet. The change is one PR on `hosts/studio.toml` `[standby]`: `primary = "
 `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIuVWFXpECvQbAynd6BslAsa1UrG7FFlYJNanX0YNXq5` (read on the guest 2026-12-26). From
 that merge on, nas-fleet can no longer be swapped to. Then both checkouts to that commit and `standby init --host studio`
 on the Studio (STANDBY.md section 2, item 1).
+
+Two things a promoted guest does not have yet, both needed before a real swap: the Claude relay inside the containers (step
+8, FAB-GB3), and the brain files (FAB-GB4: `/srv/stores/gbrain-brain/brain` is an empty repository and no job fills it, so the
+nightly import fails there).
 
 ## Rehearsed
 
@@ -275,5 +283,14 @@ the brain directory, and with a drop-in and a key line of the memory store in pl
 rollback with and without a saved render, step 4 with an unreadable dataset, its rollback with the volume in use, absent
 and docker down, step 5's values and step 8's key with hostile text from the guest, and step 7's new line.
 
-Not rehearsed: `primary_ok=True` (the rig had no way to ACE-AI), the render with the real 1Password items, the systemd unit
-around the ssh command, `systemctl reload`, a promotion of this host, and anything on the real guest.
+2026-12-30, on the real guest (t_9ebd6a7f): steps 1 to 8 with the real secrets and images. A second Postgres on the guest,
+restored from that day's backup (74,271 pages, 1,210,233 chunks), stood in for the Studio.
+Every step gave the result named as proof above (step 3's said `files=11` until this rehearsal): step 1 15 s, step 2 22 s, step 3 19 s, steps 4, 5 and 7 1 s each, the seed
+358 s, step 8 7 s. Then `swap --to nas-stores` 26 s (24.8 s without a search answer), an injected failure at `catchup` with
+`swap undo` (17.8 s without an answer, 14 s of it the undo), the reseed of the old primary 472 s, and the swap back 26 s
+(20.6 s). 200 real queries before and after, reranker off: 189 the same ten results in the same order, 197 after the 11 others were
+asked again, 3 with 8 to 10 of the ten the same each time (cause not found); 20 with the reranker on: all the same.
+Rollbacks 4 and 7 ran as written, 5 against the stand-in, 8 by the same actions; step 7's refuses after a swap, as it should, because the swap put
+a key line in. Step 6's container removal was done by name instead.
+Not rehearsed: the Studio's own side of step 5 (its OrbStack Postgres and link sshd), the seed across the LAN, and an armed
+cron on this guest.
