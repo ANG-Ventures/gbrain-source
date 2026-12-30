@@ -5,7 +5,7 @@ import { load } from 'js-yaml';
 
 const baseText = readFileSync(join(import.meta.dir, '../../.github/workflows/rust-master-preserved-base.yml'), 'utf8');
 const base = load(baseText) as {
-  on: { pull_request_target: { branches: string[]; types: string[]; paths?: string[] } };
+  on: { pull_request: { branches: string[]; types: string[]; paths?: string[] } };
   permissions: Record<string, string>;
   jobs: Record<string, { name: string; 'runs-on': string; 'timeout-minutes': number; if?: string;
     steps: { uses?: string; with?: Record<string, unknown>; run?: string; env?: Record<string, string> }[] }>;
@@ -16,7 +16,7 @@ test('duplicate advisory pull_request workflow remains retired', () => {
 });
 
 test('one stable base check runs on every master PR without path or job skips', () => {
-  expect(base.on).toEqual({ pull_request_target: { branches: ['master'], types: ['opened', 'synchronize', 'reopened', 'edited', 'ready_for_review'] } });
+  expect(base.on).toEqual({ pull_request: { branches: ['master'], types: ['opened', 'synchronize', 'reopened', 'edited', 'ready_for_review'] } });
   expect(base.permissions).toEqual({ contents: 'read' });
   expect(Object.keys(base.jobs)).toEqual(['master-preserved']);
   const job = base.jobs['master-preserved']!;
@@ -34,7 +34,7 @@ test('checks the PR head with full history and no persisted credentials', () => 
   expect(steps[1]!.with!['bun-version']).toBe('1.4.4');
 });
 
-test('authoritative base launcher routes both Rust branch families and fails closed', () => {
+test('base launcher routes both Rust branch families and fails closed', () => {
   const step = base.jobs['master-preserved']!.steps.at(-1)!;
   expect(step.env).toEqual({ HEAD_BRANCH: '${{ github.head_ref }}', PR_HEAD: '${{ github.event.pull_request.head.sha }}', PR_NUMBER: '${{ github.event.pull_request.number }}' });
   expect(step.run).toContain('--branch "$HEAD_BRANCH"');
