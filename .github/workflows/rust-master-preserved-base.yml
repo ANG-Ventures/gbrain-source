@@ -1,9 +1,10 @@
 name: Rust master preservation base
 
-# Authoritative base-branch check. Never check out or execute candidate code.
-# Becomes active after the initial workflow merge; configuration is separate.
+# Runs master's checker; never checks out or executes candidate code.
+# pull_request, not pull_request_target: GitHub refuses that event on this public repository (startup_failure on every
+# run). So a pull request that edits this file runs its own copy of it; no ruleset requires the check here.
 on:
-  pull_request_target:
+  pull_request:
     branches: [master]
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
@@ -44,7 +45,7 @@ jobs:
           git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
           [[ "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD" ]]
           checker="$RUNNER_TEMP/master-preserved.ts"
-          # This YAML and checker come from master; candidate objects are data.
+          # The checker comes from master; candidate objects are data.
           git show origin/master:scripts/check-master-preserved.ts > "$checker"
           cd "$RUNNER_TEMP"
           bun --no-env-file "$checker" --repo "$GITHUB_WORKSPACE" --head "$PR_HEAD" --no-fetch --branch "$HEAD_BRANCH"
