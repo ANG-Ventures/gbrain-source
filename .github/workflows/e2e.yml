@@ -23,7 +23,7 @@ on:
         type: boolean
         default: false
       order_seed:
-        description: Order hunt seed, used as given by all four shards (empty = the run id)
+        description: Order hunt seed, used as given by all five shards (empty = the run id)
         type: string
         default: ''
 
@@ -1125,7 +1125,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     services:
       postgres:
         image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
@@ -1158,15 +1158,15 @@ jobs:
       - name: Plan this shard's order
         shell: bash
         env:
-          # All four shards must deal the same shuffle, or files repeat and others never run.
+          # All five shards must deal the same shuffle, or files repeat and others never run.
           # The run id is the same in every shard and on a re-run; a clock read per job is not.
           ORDER_SEED: ${{ inputs.order_seed || github.run_id }}
           HUNT_SHARD: ${{ matrix.shard }}
         run: |
           seed="$ORDER_SEED"
           case "$seed" in ''|*[!0-9]*) echo "::error::order_seed must be digits, got '$seed'"; exit 2 ;; esac
-          bun scripts/order-hunt.ts plan --seed "$seed" --shard "$HUNT_SHARD" --of 4 > "$RUNNER_TEMP/order.txt"
-          echo "order hunt: seed $seed, shard $HUNT_SHARD/4, $(wc -l < "$RUNNER_TEMP/order.txt") files" | tee -a "$GITHUB_STEP_SUMMARY"
+          bun scripts/order-hunt.ts plan --seed "$seed" --shard "$HUNT_SHARD" --of 5 > "$RUNNER_TEMP/order.txt"
+          echo "order hunt: seed $seed, shard $HUNT_SHARD/5, $(wc -l < "$RUNNER_TEMP/order.txt") files" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run the files in that order on one database
         id: run
         continue-on-error: true
