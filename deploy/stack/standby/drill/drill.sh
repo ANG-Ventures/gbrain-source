@@ -132,7 +132,8 @@ PY
   sed -i "s#^link_from .*#link_from        = \"$sb\"#" "$B"
   echo "link_from a=$sa b=$sb"
   docker rm -f gbrain-swapdrill-sshd >/dev/null 2>&1 || true
-  docker run -d --name gbrain-swapdrill-sshd --network host --restart unless-stopped \
+  # no restart policy: a killed drill must not leave this listener to come back at every docker start (t_0b311f3a)
+  docker run -d --name gbrain-swapdrill-sshd --network host \
     --label ai.hermes.gbrain-drill.holder=t_dd1e1edb \
     -v "$RIG/sshd:/rig:ro" "$SSHD_IMAGE" /usr/sbin/sshd -D -e -f /rig/sshd_config >/dev/null
   sleep 2; docker logs gbrain-swapdrill-sshd 2>&1 | tail -2
