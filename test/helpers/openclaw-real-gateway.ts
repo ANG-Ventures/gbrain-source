@@ -45,6 +45,20 @@ export function promptText(r: ModelRequest, prompt: string): string {
   const users = r.body.messages.filter((m) => m.role === 'user').map((m) => contentText(m.content));
   return users.filter((t) => t.includes(prompt)).at(-1) ?? '';
 }
+const lastUserText = (r: ModelRequest): string =>
+  r.body.messages.filter((m) => m.role === 'user').map((m) => contentText(m.content)).filter((t) => !t.startsWith('OpenClaw runtime context:')).at(-1) ?? '';
+/**
+ * Whether this request asks the model to answer `prompt`: the newest user message (OpenClaw's runtime context aside)
+ * carries it. A heartbeat of the main session, which OpenClaw runs every 30 minutes at a phase it draws per install,
+ * only has an earlier turn's prompt in its history.
+ */
+export function asksFor(r: ModelRequest, prompt: string): boolean { return lastUserText(r).includes(prompt); }
+/** The first request that asks for this turn's prompt; throws with the requests it saw when there is none. */
+export function turnRequest(requests: ModelRequest[], prompt: string): ModelRequest {
+  const found = requests.find((r) => asksFor(r, prompt));
+  if (!found) throw new Error('no model request asks for ' + JSON.stringify(prompt) + '; saw ' + requests.length + ': ' + JSON.stringify(requests.map((r) => lastUserText(r).slice(-300))));
+  return found;
+}
 /** The system message, where appendSystemContext lands. */
 export function systemText(r: ModelRequest): string {
   return r.body.messages.filter((m) => m.role === 'system' || m.role === 'developer').map((m) => contentText(m.content)).join('\n');
