@@ -12,11 +12,11 @@ const files = Array.from({ length: 40 }, (_, i) => `test/e2e/f${String(i).padSta
 
 describe('order hunt plan', () => {
   test('shards partition the corpus exactly once, deterministically per seed', () => {
-    const shards = [1, 2, 3, 4].map(k => planShard(files, 7, k, 4));
+    const shards = [1, 2, 3, 4, 5].map(k => planShard(files, 7, k, 5));
     expect(shards.flat().sort()).toEqual([...files].sort());
     expect(new Set(shards.flat()).size).toBe(files.length);
-    expect(planShard(files, 7, 2, 4)).toEqual(shards[1]);
-    expect(planShard([...files].reverse(), 7, 2, 4)).toEqual(shards[1]);
+    expect(planShard(files, 7, 2, 5)).toEqual(shards[1]);
+    expect(planShard([...files].reverse(), 7, 2, 5)).toEqual(shards[1]);
   });
 
   test('a different seed gives a different order', () => {
@@ -28,7 +28,7 @@ describe('order hunt plan', () => {
 describe('order hunt balance', () => {
   const SLOW = [...SLOW_FILE_SECONDS.keys()];
   const seconds = (shard: string[]) => shard.reduce((sum, f) => sum + (SLOW_FILE_SECONDS.get(f) ?? OTHER_FILE_SECONDS), 0);
-  const plan = (corpus: string[], seed: number, of = 4) => Array.from({ length: of }, (_, k) => planShard(corpus, seed, k + 1, of));
+  const plan = (corpus: string[], seed: number, of = 5) => Array.from({ length: of }, (_, k) => planShard(corpus, seed, k + 1, of));
   // The size of the real corpus: 1112 files.
   const corpus = [...SLOW, ...Array.from({ length: 1112 - SLOW.length }, (_, i) => `test/e2e/short-${i}.test.ts`)];
 
@@ -58,7 +58,7 @@ describe('order hunt balance', () => {
     expect(plans.flat().some(s => !SLOW_FILE_SECONDS.has(s[0]!))).toBe(true);
     for (const a of slowest) for (const b of slowest) {
       if (a === b) continue;
-      // a runs before b in one shard on about one seed in eight, so a leak from a into b stays findable.
+      // a runs before b in one shard on about one seed in ten, so a leak from a into b stays findable.
       const before = plans.filter(p => p.some(s => s.includes(a) && s.indexOf(a) < s.indexOf(b))).length;
       expect(before, `${a} before ${b}`).toBeGreaterThan(400 / 20);
     }
@@ -77,24 +77,30 @@ describe('order hunt workflow wiring', () => {
   const evaluate = (value: string, context: Record<string, string>) =>
     value.replace(/\$\{\{(.*?)\}\}/g, (_, e: string) => e.split('||').map(k => context[k.trim()] ?? '').find(Boolean) ?? '');
 
-  function planRun(cwd: string, context: Record<string, string>): string[][] {
+  function planRun(cwd: string, context: Record<string, string>, SHARD?: string): string[][] {
     const tmp = mkdtempSync(join(tmpdir(), 'order-hunt-'));
     try {
-      // Shards 3 and 4 start two seconds later, on the next UTC day.
+      // Shards 3 to 5 start two seconds later, on the next UTC day.
       writeFileSync(join(tmp, 'date'), '#!/bin/sh\necho "$FAKE_NOW"\n');
       chmodSync(join(tmp, 'date'), 0o755);
-      return job.strategy.matrix.shard.map(shard => {
+      const { SHARD: _shard, ...inherited } = process.env;
+      const { shard: matrix } = job.strategy.matrix;
+      const orders = matrix.map(shard => {
         const env = Object.fromEntries(Object.entries(step.env!).map(([k, v]) => [k, evaluate(v, { ...context, 'matrix.shard': String(shard) })]));
         const r = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run!], {
           cwd, encoding: 'utf8',
           env: {
-            ...process.env, ...env, RUNNER_TEMP: tmp, GITHUB_STEP_SUMMARY: join(tmp, 'summary.md'),
+            ...inherited, ...(SHARD ? { SHARD } : {}), ...env, RUNNER_TEMP: tmp, GITHUB_STEP_SUMMARY: join(tmp, 'summary.md'),
             FAKE_NOW: String(BEFORE_MIDNIGHT + (shard > 2 ? 2 : 0)), PATH: `${tmp}:${dirname(process.execPath)}:${process.env.PATH}`,
           },
         });
         expect(r.status, r.stdout + r.stderr).toBe(0);
         return readFileSync(join(tmp, 'order.txt'), 'utf8').split('\n').filter(Boolean);
       });
+      const seed = context['inputs.order_seed'] || context['github.run_id'];
+      expect(readFileSync(join(tmp, 'summary.md'), 'utf8').trimEnd().split('\n'))
+        .toEqual(orders.map((o, i) => `order hunt: seed ${seed}, shard ${matrix[i]}/${matrix.length}, ${o.length} files`));
+      return orders;
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -109,12 +115,14 @@ describe('order hunt workflow wiring', () => {
 
   test('a nightly run that crosses midnight UTC plans every E2E file exactly once', () => {
     const shards = planRun(REPO, { 'github.run_id': '52100070985' });
-    expect(shards).toHaveLength(4);
+    expect(job.strategy.matrix.shard).toEqual([1, 2, 3, 4, 5]);
     expect(shards.flat().length).toBeGreaterThan(100);
     expect(shards.flat().sort()).toEqual(corpusOf(REPO));
+    // An inherited SHARD must not cut the plan to run-e2e.sh's own slice.
+    expect(planRun(REPO, { 'github.run_id': '52100070985' }, '2/3')).toEqual(shards);
   });
 
-  test('a corpus that does not divide by four is still covered exactly once, by seed', () => {
+  test('a corpus that does not divide by five is still covered exactly once, by seed', () => {
     const root = mkdtempSync(join(tmpdir(), 'order-hunt-corpus-'));
     try {
       mkdirSync(join(root, 'test/e2e'), { recursive: true });
@@ -127,7 +135,7 @@ describe('order hunt workflow wiring', () => {
       const dispatch = (order_seed: string, run_id: string) => planRun(root, { 'inputs.order_seed': order_seed, 'github.run_id': run_id });
       const seeded = dispatch('83257', '1');
       expect(seeded.flat().sort()).toEqual(corpus);
-      expect(seeded).toEqual([1, 2, 3, 4].map(k => planShard(corpus, 83257, k, 4)));
+      expect(seeded).toEqual([1, 2, 3, 4, 5].map(k => planShard(corpus, 83257, k, 5)));
       expect(dispatch('83257', '2')).toEqual(seeded);
 
       const unseeded = dispatch('', '1');

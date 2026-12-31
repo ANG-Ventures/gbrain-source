@@ -12,8 +12,9 @@
  *     the M lists cover each file exactly once. e2e.yml passes the run id, or
  *     its order_seed input as given. To replay a shard, check out the commit of
  *     its run (the order depends on the file list and on this planner), then
- *     run `plan` with the seed and shard from its step summary. That also
- *     replays runs whose four shards each logged their own seed.
+ *     run `plan` with the seed, shard and shard count (`shard K/M`) from its
+ *     step summary. That also replays four-shard runs, including those whose
+ *     shards each logged their own seed.
  *   bun scripts/order-hunt.ts classify --order FILE --log FILE
  *     reads the ordered file list and run-e2e.sh's log, reruns each failing
  *     file alone, and reports a file that passes alone as order-dependent with
