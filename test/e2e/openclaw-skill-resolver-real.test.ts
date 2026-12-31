@@ -50,7 +50,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { RealOpenclaw, blockIds, openclawBin, promptText, systemText, type ModelRequest, type TelegramMessage, type TelegramUser } from '../helpers/openclaw-real-gateway.ts';
+import { RealOpenclaw, asksFor, blockIds, openclawBin, promptText, systemText, turnRequest, type ModelRequest, type TelegramMessage, type TelegramUser } from '../helpers/openclaw-real-gateway.ts';
 
 const BIN = openclawBin();
 if (!BIN && process.env.GBRAIN_TEST_REQUIRE_OPENCLAW === '1') throw new Error('GBRAIN_TEST_REQUIRE_OPENCLAW=1 but no OpenClaw CLI was found (set GBRAIN_TEST_OPENCLAW_SKILL_BIN)');
@@ -65,8 +65,7 @@ async function expectTurn(oc: RealOpenclaw, session: string, message: string): P
   const t = await oc.turn(session, message);
   expect({ code: t.ran.code, stderr: t.ran.code === 0 ? '' : t.ran.stderr.slice(-2000) }).toEqual({ code: 0, stderr: '' });
   expect(t.ran.ms).toBeLessThan(TURN_MS);
-  expect(t.requests.length).toBeGreaterThan(0);
-  return { request: t.requests[0]!, message };
+  return { request: turnRequest(t.requests, message), message };
 }
 
 describe.skipIf(!BIN)('gbrain-skill-resolver in a real OpenClaw gateway', () => {
@@ -478,7 +477,7 @@ describe.skipIf(!BIN)('channel turns, internal turns and retries in a real OpenC
     const deadline = Date.now() + TURN_MS;
     let request: ModelRequest | undefined;
     while (Date.now() < deadline) {
-      request = oc.requests.slice(requests).find((r) => promptText(r, message.text) !== '');
+      request = oc.requests.slice(requests).find((r) => asksFor(r, message.text));
       if (request && turnLines(oc).length > lines) break;
       await Bun.sleep(200);
     }
@@ -537,6 +536,18 @@ describe.skipIf(!BIN)('channel turns, internal turns and retries in a real OpenC
     expect(turnLines(oc).at(-1)).toMatchObject({ outcome: 'skipped_sender' });
   }, 240_000);
 
+  test('a heartbeat of the main session, whose history holds the same prompt with its block, is never read as the turn', async () => {
+    const before = oc.requests.length;
+    expect((await oc.openclaw(['system', 'event', '--text', 'Check the build queue', '--mode', 'now', '--json'])).code).toBe(0);
+    const deadline = Date.now() + TURN_MS;
+    while (oc.requests.length === before && Date.now() < deadline) await Bun.sleep(200);
+    const heartbeat = oc.requests[before]!;
+    expect(suggested({ request: heartbeat, message: DEPLOY })).toEqual(['deploy-example']);
+    const t = await oc.turn('no-sender-2', DEPLOY);
+    expect(suggested({ request: turnRequest([heartbeat, ...t.requests], DEPLOY), message: DEPLOY })).toBeNull();
+    expect(() => turnRequest([heartbeat], DEPLOY)).toThrow('no model request asks for');
+  }, 180_000);
+
   test('a cron turn gets no suggestions and logs skipped_provenance', async () => {
     const add = await oc.openclaw(['cron', 'add', '--name', 'deploy-check', '--agent', 'main', '--every', '6h', '--message', DEPLOY, '--no-deliver', '--json']);
     expect(add.code).toBe(0);
@@ -549,7 +560,7 @@ describe.skipIf(!BIN)('channel turns, internal turns and retries in a real OpenC
     const deadline = Date.now() + TURN_MS;
     while ((turnLines(oc).length === lines || oc.requests.length === requests) && Date.now() < deadline) await Bun.sleep(200);
     expect(turnLines(oc).at(-1)).toMatchObject({ outcome: 'skipped_provenance', provenance: 'cron' });
-    const request = oc.requests.slice(requests).find((r) => promptText(r, DEPLOY) !== '')!;
+    const request = oc.requests.slice(requests).find((r) => asksFor(r, DEPLOY))!;
     expect(promptText(request, DEPLOY)).toContain('[cron:' + id);
     expect(suggested({ request, message: DEPLOY })).toBeNull();
   }, 180_000);
@@ -638,7 +649,7 @@ describe.skipIf(!BIN)('a shared main session in a real OpenClaw gateway (session
     const deadline = Date.now() + TURN_MS;
     let request: ModelRequest | undefined;
     while (Date.now() < deadline) {
-      request = oc.requests.slice(requests).find((r) => promptText(r, text) !== '');
+      request = oc.requests.slice(requests).find((r) => asksFor(r, text));
       if (request && turnLines(oc).length > lines) break;
       await Bun.sleep(200);
     }
