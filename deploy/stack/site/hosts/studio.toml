@@ -84,18 +84,19 @@ prove_client_env = "~/gbrain/.gbrain/rail-cli.env"         # the OAuth client `s
 [link]
 keys_file       = "/etc/ssh/studiolink_authorized_keys"
 
-# How the Studio follows nas-fleet AFTER `gbrainctl swap --to nas-fleet`. Unused while the Studio is the primary;
+# How the Studio follows nas-stores AFTER `gbrainctl swap --to nas-stores` (NAS-STORES.md, t_ab5a3ef0). This table is also
+# what the swap's preflight reads: with it, `swap --to nas-fleet` is refused. Unused while the Studio is the primary;
 # swap step reseed_old writes ROLE=standby here and runs `standby seed --reseed`, which builds the copy beside the old
-# cluster in the Studio's OWN volume (gbrain-pgdata: no data_root). The link is nas-fleet's sshd as _mem0link (the
-# mem0 reverse link login, already in place on nas-fleet).
+# cluster in the Studio's OWN volume (gbrain-pgdata: no data_root). The link is nas-stores' sshd as _mem0link (NAS-STORES.md
+# step 7).
 [standby]
-primary          = "nas-fleet"
-link_ssh         = "_mem0link@10.37.10.154"
-# nas-fleet's ed25519 host key (/etc/ssh/ssh_host_ed25519_key.pub, read 2026-11-24; = mem0's hosts/studio.toml)
-link_host_key    = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAATMGrV+UWW+UbzHtp+NRXwkhbE5C6mVAk5zlWnpLsy"
+primary          = "nas-stores"
+link_ssh         = "_mem0link@10.37.10.61"
+# nas-stores' ed25519 host key (/etc/ssh/ssh_host_ed25519_key.pub, read on the guest 2026-12-26 and again 2027-01-01)
+link_host_key    = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIuVWFXpECvQbAynd6BslAsa1UrG7FFlYJNanX0YNXq5"
 primary_pg       = "127.0.0.1:5433"
 primary_serve    = "127.0.0.1:8199"
-repl_role        = "gbrain_repl_studio"    # its own role: the replicated cluster also holds nas-fleet's gbrain_repl
+repl_role        = "gbrain_repl_studio"    # its own role: the replicated cluster also holds the two standbys' roles
 slot             = "gbrain_standby_studio"
 application_name = "studio"
 lag_page_s       = 60

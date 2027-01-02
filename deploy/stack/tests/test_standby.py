@@ -61,9 +61,10 @@ def test_standby_overlay_keeps_server_and_cron_unstarted():
 # ---------------------------------------------------------------- profiles
 
 def test_profiles_pair_and_pin_parity():
-    nas, studio = host("nas-fleet"), host("studio")
+    nas, studio = host("nas-stores"), host("studio")
     sn, ss = SB.standby_cfg(nas), SB.standby_cfg(studio)
-    assert sn["primary"] == "studio" and ss["primary"] == "nas-fleet"
+    assert sn["primary"] == "studio" and ss["primary"] == "nas-stores"
+    assert SB.standby_cfg(host("nas-fleet"))["primary"] == "studio"    # still a standby, no longer one a swap can promote
     assert nas["revision"] == studio["revision"]               # the doctor compares the created images with this
     short = studio["revision"][:12]
     for k in ("server_image", "rerank_image", "cron_image"):
@@ -235,12 +236,16 @@ def test_outage_swap_is_refused():
 
 
 def test_load_trio_real_profiles():
-    t, o, c = SW.load_trio("nas-fleet", None)
-    assert (t.name, o.name, c.name) == ("nas-fleet", "studio", "studio")
+    t, o, c = SW.load_trio("nas-stores", None)
+    assert (t.name, o.name, c.name) == ("nas-stores", "studio", "studio")
     assert c is o                                                     # prove runs where the callers are
     t, o, c = SW.load_trio("studio", None)
-    assert (t.name, o.name, c.name) == ("studio", "nas-fleet", "studio") and c is t
+    assert (t.name, o.name, c.name) == ("studio", "nas-stores", "studio") and c is t
     assert SW.Side(host("studio")).python == "/opt/homebrew/bin/python3.14"
+    for name, problem in (("nas-stores", None), ("nas-fleet", "primary = 'nas-stores', not 'nas-fleet'")):   # the preflight's read
+        t, o, c = SW.load_trio(name, None)
+        got = SW.Swap("x", {"steps": {}}, t, o, c, Path("/nonexistent")).reseed_source_problem()
+        assert (got is None) if problem is None else problem in got
 
 
 def test_fence_problems():

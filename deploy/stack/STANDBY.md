@@ -8,7 +8,8 @@ production drill. The code is a port of mem0ctl's (`gbrain_standby.py` = lib/mem
 lib/mem0ctl/swap.py, `standby/primary-enable.sh` = ops/standby/primary-enable.sh), reached as `gbrainctl standby ...`
 and `gbrainctl swap ...`. The doctor's last line has mem0's exact shape, so one readout serves both stores
 (hermes-home `scripts/standby-status.py`). A second standby, on the guest `nas-stores`, has its own runbook:
-NAS-STORES.md.
+NAS-STORES.md. `hosts/studio.toml` names that one, so it is the one a swap can promote: read nas-stores (its address, its
+checkout, `_mem0link@10.37.10.61`) for nas-fleet in section 2 below.
 
 | piece | where | how it stays current |
 |---|---|---|

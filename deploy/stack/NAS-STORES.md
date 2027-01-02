@@ -259,13 +259,12 @@ stop `door-relay`, and remove the line tagged `stores-doors t_dc83fbd5` on nas-f
 
 ## Before a swap to this host (not part of this card)
 
-`gbrainctl swap --to nas-stores` refuses today: `studio.toml [standby] primary = 'nas-fleet', not 'nas-stores'`. Do not
-answer it with `--no-reseed`: that skips the check, and after the promotion the Studio's callers would be linked to
-nas-fleet. The change is one PR on `hosts/studio.toml` `[standby]`: `primary = "nas-stores"`,
-`link_ssh = "_mem0link@10.37.10.61"`, and `link_host_key` = the guest's
-`ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIuVWFXpECvQbAynd6BslAsa1UrG7FFlYJNanX0YNXq5` (read on the guest 2026-12-26). From
-that merge on, nas-fleet can no longer be swapped to. Then both checkouts to that commit and `standby init --host studio`
-on the Studio (STANDBY.md section 2, item 1).
+`hosts/studio.toml` `[standby]` names nas-stores (its login, address and host key). A checkout from before that refuses
+the swap: `studio.toml [standby] primary = 'nas-fleet', not 'nas-stores'`. Do not answer it with `--no-reseed`: that skips
+the check, and after the promotion the Studio's callers would be linked to nas-fleet. From the moment the Studio's checkout
+has it, nas-fleet can no longer be swapped to; it keeps following the Studio until the swap. So: bring both checkouts (the
+Studio's and this guest's) to that commit, then run `python3.14 ./gbrainctl standby init --host studio` on the Studio
+(STANDBY.md section 2, item 1). Undo: both checkouts back to the commit before, and the same `standby init` again.
 
 A promoted guest needs two more things: the Claude relay inside the containers (step 8), and the brain files (next section).
 
