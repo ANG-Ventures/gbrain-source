@@ -223,7 +223,11 @@ def test_embeddings_door_url_and_key_move_together(tmp_path, fake_op, capsys, ho
         assert relay["network_mode"] == "host" and not relay.get("ports")
         script, = relay["command"]
         assert "ip -4 addr show docker0" in script and '[ -n "$$a" ] ||' in script   # an empty bind= is every address
-        assert script.endswith("exec socat TCP-LISTEN:18829,bind=$$a,reuseaddr,reuseport,fork TCP4:localhost:18829")
+        for port, only in ((18829, ""), (18810, "range=172.16.0.0/12,")):   # 18810 (the Claude relay) asks for no key
+            assert f"socat TCP-LISTEN:{port},bind=$$a,{only}reuseaddr,reuseport,fork TCP4:localhost:{port} &" in script
+        assert script.count("socat ") == 2 and "wait -n;" in script and script.endswith("exit 1")
+        anthropic = cfg["services"]["server"]["environment"]["ANTHROPIC_BASE_URL"]
+        assert anthropic == "http://host.docker.internal:18810/v1"
     for name in ("server", "cron"):
         env = cfg["services"][name]["environment"]
         assert env.get("OPENAI_BASE_URL") == DOOR_URL
