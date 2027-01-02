@@ -1,0 +1,102 @@
+"""deploy/stack/tests/test_brain_copy.py: gbrain-brain-copy (card t_ab5a3ef0) on two local directories. stdlib + pytest + rsync.
+
+  python3 -m pytest deploy/stack/tests/test_brain_copy.py -q
+"""
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import os
+import shutil
+import tomllib
+from pathlib import Path
+
+import pytest
+
+STACK = Path(__file__).resolve().parents[1]
+loader = importlib.machinery.SourceFileLoader("brain_copy", str(STACK / "gbrain-brain-copy"))
+bc = importlib.util.module_from_spec(importlib.util.spec_from_loader("brain_copy", loader))
+loader.exec_module(bc)
+
+needs_rsync = pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync not installed")
+
+
+@pytest.fixture
+def trees(tmp_path, monkeypatch):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    (src / ".git").mkdir(parents=True)
+    (src / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (src / "personal" / "é space").mkdir(parents=True)
+    (src / "personal" / "é space" / "a\nb.md").write_text("one")
+    (src / "personal" / "link.md").symlink_to("é space")
+    dst.mkdir()
+    monkeypatch.setattr(bc, "MIN_FILES", 1)
+    return src, dst
+
+
+def push(src, dst, role=Path("/nonexistent")):
+    return bc.push(str(src), None, str(dst), role, "0")
+
+
+@needs_rsync
+def test_push_then_equal_and_deletes_follow(trees, capsys):
+    src, dst = trees
+    assert push(src, dst) == 0
+    out = capsys.readouterr().out
+    assert "source files=3 " in out and "target files=3 " in out and "BRAIN_COPY=ok differences=0" in out
+    (src / "personal" / "é space" / "a\nb.md").unlink()
+    assert push(src, dst) == 0
+    assert not (dst / "personal" / "é space" / "a\nb.md").exists()
+
+
+@needs_rsync
+@pytest.mark.parametrize("change", ["missing", "extra", "size", "same-size"])
+def test_check_fails_on_any_difference(trees, capsys, change):
+    src, dst = trees
+    push(src, dst)
+    f = dst / "personal" / "é space" / "a\nb.md"
+    if change == "missing":
+        f.unlink()
+    elif change == "extra":
+        (dst / "new.md").write_text("")
+    else:
+        f.write_text("longer" if change == "size" else "two")
+        os.utime(f, (1, 1))
+    capsys.readouterr()
+    assert bc.check(str(src), None, str(dst)) == 1
+    assert "BRAIN_COPY=differs differences=1" in capsys.readouterr().out
+
+
+@needs_rsync
+def test_push_refuses_before_it_deletes(trees, tmp_path, monkeypatch):
+    src, dst = trees
+    push(src, dst)
+    before = bc.listing(str(dst))
+    role = tmp_path / "ROLE"
+    role.write_text("standby\n")
+    with pytest.raises(bc.Refused, match="no longer the primary"):
+        push(src, dst, role)
+    monkeypatch.setattr(bc, "MIN_FILES", 1000)
+    with pytest.raises(bc.Refused, match="fewer than"):
+        push(src, dst)
+    monkeypatch.setattr(bc, "MIN_FILES", 1)
+    assert bc.listing(str(dst)) == before
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "keep").write_text("x")
+    for target in (other, tmp_path / "absent"):      # somebody else's directory; a directory nobody made
+        with pytest.raises(bc.Refused, match="before rsync --delete"):
+            push(src, target)
+    assert (other / "keep").exists()
+
+
+def test_a_cut_listing_and_an_unreadable_root_are_errors(tmp_path):
+    with pytest.raises(bc.Refused, match="ended early"):
+        bc.parse_listing(b"1 1 a\0")
+    with pytest.raises(bc.Refused):
+        bc.listing(str(tmp_path / "absent"))
+
+
+def test_hosts_name_both_ends():
+    hosts = {n: tomllib.loads((STACK / "site" / "hosts" / f"{n}.toml").read_text()) for n in ("studio", "nas-stores")}
+    assert hosts["studio"]["brain_source"] and hosts["nas-stores"]["brain_source"] and hosts["nas-stores"]["swap"]["ssh"]
