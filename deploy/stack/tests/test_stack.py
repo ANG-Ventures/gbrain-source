@@ -223,11 +223,14 @@ def test_embeddings_door_url_and_key_move_together(tmp_path, fake_op, capsys, ho
         assert relay["network_mode"] == "host" and not relay.get("ports")
         script, = relay["command"]
         assert "ip -4 addr show docker0" in script and '[ -n "$$a" ] ||' in script   # an empty bind= is every address
-        for port, only in ((18829, ""), (18810, "range=172.16.0.0/12,")):   # 18810 (the Claude relay) asks for no key
-            assert f"socat TCP-LISTEN:{port},bind=$$a,{only}reuseaddr,reuseport,fork TCP4:localhost:{port} &" in script
-        assert script.count("socat ") == 2 and "wait -n;" in script and script.endswith("exit 1")
+        for port, only in (("18829", ""), ("$$r", "range=$$a/12,")):   # $$r, the Claude relay, asks for no key
+            assert f"{{ socat TCP-LISTEN:{port},bind=$$a,{only}reuseaddr,reuseport,fork TCP4:localhost:{port}; kill 1; }} &" in script
+        assert script.count("socat ") == 2 and script.endswith(" wait")    # either listener's end ends the container
         anthropic = cfg["services"]["server"]["environment"]["ANTHROPIC_BASE_URL"]
-        assert anthropic == "http://host.docker.internal:18810/v1"
+        assert anthropic == relay["environment"]["RELAY_URL"] == "http://host.docker.internal:18810/v1"
+        port = subprocess.run(["sh", "-c", "r=${RELAY_URL##*:}; r=${r%%/*}; echo $r"], env={"RELAY_URL": anthropic},
+                              capture_output=True, text=True).stdout
+        assert port == "18810\n" and "r=$${RELAY_URL##*:}; r=$${r%%/*};" in script
     for name in ("server", "cron"):
         env = cfg["services"][name]["environment"]
         assert env.get("OPENAI_BASE_URL") == DOOR_URL

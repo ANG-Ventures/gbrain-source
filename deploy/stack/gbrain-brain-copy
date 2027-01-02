@@ -112,9 +112,10 @@ def push(src: str, ssh: str | None, dst: str, role_file: Path, bwlimit: str) -> 
     probe = f"[ -d {q} ] && {{ [ -z \"$(ls -A {q})\" ] || [ -e {q}/.git ]; }}"
     run(["sh", "-c", probe] if ssh is None else [*SSH, ssh, probe],
         f"{dst} on the target is not there, or is neither empty nor a brain copy: the check before rsync --delete")
-    # --partial: a cut connection keeps the part it sent of a large file, and the next push goes on from it (the short file
-    # fails `check` until then). --timeout: the receiver that a cut connection leaves on the target ends itself.
-    argv = ["rsync", "-a", "--no-owner", "--no-group", "--delete", "--partial", "--timeout=300", f"--bwlimit={bwlimit}"]
+    # --inplace: a cut connection keeps what it sent of a large file (one is 108 GB), and the next push goes on from it without
+    # a second copy; the unfinished file fails `check` until then. --timeout: the receiver that a cut connection leaves on the
+    # target ends itself.
+    argv = ["rsync", "-a", "--no-owner", "--no-group", "--delete", "--inplace", "--timeout=300", f"--bwlimit={bwlimit}"]
     target = f"{dst}/"
     if ssh is not None:
         argv += ["-e", shlex.join(SSH)]

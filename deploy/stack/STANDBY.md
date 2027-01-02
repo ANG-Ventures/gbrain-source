@@ -54,8 +54,7 @@ NAS-STORES.md.
   repo (`standby init` makes it), so a promoted NAS's 03:30 nightly-sync finds nothing new and imports nothing; the
   Studio's first night after the swap back imports everything (incremental by content hash). pg-backup on a promoted
   NAS writes the same restic repo under the same restic host, so the dump chain continues.
-- **What a promoted NAS lacks:** `think` (the claude-apr relay at :18810 is Studio loopback; search, query and graph
-  do not use it), ingest of new brain files (above), the host-side `gbrain-stack-watch` (it watches the Studio's
+- **What a promoted NAS lacks:** ingest of new brain files (above; `gbrain-brain-copy` fills nas-stores), the host-side `gbrain-stack-watch` (it watches the Studio's
   stack), and the fleet backup-freshness stamp (written on the NAS, read on the Studio).
 
 ## 1. Standing it up (operator, after this PR merges)
