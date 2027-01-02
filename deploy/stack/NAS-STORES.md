@@ -285,6 +285,10 @@ into that directory. Which side owns the files from then on is not settled: sett
 A push that ends with `rsync rc=255` lost its connection: run it again, and it goes on where it stopped, also inside a large
 file. The receiver left on the guest ends itself after 5 minutes without data; start the next push after that
 (`ssh nas-stores 'pgrep -af "^rsync --server .*gbrain-brain/brain/"'` prints nothing).
+
+**State on 2027-01-01: the copy is not complete.** Long ssh streams from the Studio to this box were cut every few minutes
+(t_9e7d8e14 looks for the cause). One file is 108 GB, and after a cut rsync reads the part that is there again on both sides
+before it goes on, so a first fill may not end while that lasts. `check` says what is missing.
 Undo of the first push (the guest's copy only): `ssh nas-stores 'rm -rf /srv/stores/gbrain-brain/brain'`, then step 4's line that
 makes the empty repository.
 
