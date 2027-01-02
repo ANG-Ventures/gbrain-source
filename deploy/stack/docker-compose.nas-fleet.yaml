@@ -5,7 +5,7 @@
 #             the base backup (shared_buffers 6GB, the Studio's tuning); 2 more cores than the Studio's cap because
 #             this box has them and the cap throttled gbrain-pg 1,313 s in 48 h on the Studio (t_0ac711cc).
 #   server    4.0 / 4g, rerank-* 0.5 / 256m and 0.25 / 64m, cron 2.0 / 4g: the Studio's values.
-#   door-relay 0.25 / 64m: one socat.
+#   door-relay 0.25 / 64m: two socats.
 #   primary-link: its 0.25 / 64m cap is in the standby overlay itself (the same on every host).
 # Nothing here is published on the LAN: every port stays on 127.0.0.1 (the base file), and door-relay, the one service on the
 # host's network, listens on docker's own bridge address.
@@ -54,16 +54,28 @@ services:
   # Listens on docker0's address only, which is what `host-gateway` (host.docker.internal) is on this box: its daemon.json sets
   # no other. reuseport: the swap drill's two halves (standby/drill/) run this relay on the same box, beside the stack's own;
   # all lead to the one door. The door takes nobody without its caller key. The mem0 stack's pool-relay image, by digest.
+  # The second listener is the Claude relay `think` calls, at the port of the server's ANTHROPIC_BASE_URL (t_ab5a3ef0). It asks
+  # for no key, so it takes only sources in docker's own range (docker0's /12; a compose network outside it gets
+  # no `think`): nobody on the LAN reaches it by routing to docker0's address through this host.
+  # One listener ending ends the container (docker restarts it): never a relay with one of its two ports dead. Not `wait -n`:
+  # this image's shell ignores the -n.
   door-relay:
     image: alpine/socat@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
     platform: linux/amd64
     network_mode: host
+    environment:
+      RELAY_URL: "${GBRAIN_ANTHROPIC_BASE_URL:?GBRAIN_ANTHROPIC_BASE_URL unset}"
     entrypoint: ["/bin/sh", "-c"]
     command:
       - >-
         a=$$(ip -4 addr show docker0 | sed -n 's/^ *inet \([0-9.]*\).*/\1/p' | head -n1);
         [ -n "$$a" ] || { echo "door-relay: docker0 has no address" >&2; exit 78; };
-        exec socat TCP-LISTEN:18829,bind=$$a,reuseaddr,reuseport,fork TCP4:localhost:18829
+        r=$${RELAY_URL##*:}; r=$${r%%/*};
+        case $$r in ''|*[!0-9]*) echo "door-relay: no port in GBRAIN_ANTHROPIC_BASE_URL" >&2; exit 78;; esac;
+        trap 'exit 0' TERM INT;
+        { socat TCP-LISTEN:18829,bind=$$a,reuseaddr,reuseport,fork TCP4:localhost:18829; kill 1; } &
+        { socat TCP-LISTEN:$$r,bind=$$a,range=$$a/12,reuseaddr,reuseport,fork TCP4:localhost:$$r; kill 1; } &
+        wait
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped

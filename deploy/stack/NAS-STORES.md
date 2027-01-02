@@ -240,18 +240,20 @@ RestartSec=15
 WantedBy=multi-user.target
 E
 ```
-Proof, on the guest and then from inside a container (`door-relay` carries 18829 to the containers):
+Proof, on the guest and then from inside a container (`door-relay` carries both ports to the containers):
 ```sh
 ssh nas-stores 'curl -s -o /dev/null -w "18829 %{http_code}\n" http://127.0.0.1:18829/c/gbrain/v1/models     # 401
   curl -s -o /dev/null -w "18810 %{http_code}\n" http://127.0.0.1:18810/health                                # 200
   cd ~/gbrain-stores/deploy/stack && python3 ./gbrainctl compose --host nas-stores --allow-prod -- up -d --no-deps door-relay
   docker run --rm --add-host host.docker.internal:host-gateway --entrypoint bun gbrain-server:2844409ed030-amd64 \
-    -e "fetch(\"http://host.docker.internal:18829/c/gbrain/v1/models\").then(r=>console.log(\"container\",r.status))" # 401
+    -e "for (const u of [\"18829/c/gbrain/v1/models\",\"18810/health\"]) await fetch(\"http://host.docker.internal:\"+u).then(r=>console.log(\"container\",u,r.status))" # 401, 200
   ss -ltnH | awk "{print \$4}" | grep -E ":(5433|8199|18085|18810|18829)$"'
 for p in 5433 8199 18085 18810 18829; do nc -z -w 2 10.37.10.61 $p && echo "$p OPEN ON THE LAN"; done; true
 ```
-The listeners are all on 127.0.0.1, plus 172.17.0.1:18829; the last loop prints nothing. 18810 is not reachable from
-containers yet (a promoted server got ECONNREFUSED, 2026-12-30), so `think` fails after a promotion: that is card FAB-GB3.
+The listeners are all on 127.0.0.1, plus 172.17.0.1:18829 and 172.17.0.1:18810; the last loop prints nothing. 18810 asks
+for no key, so `door-relay` takes only sources in docker's own address range there: a connection from the LAN is closed
+without an answer (t_ab5a3ef0). The guest itself does get an answer on 172.17.0.1:18810: its own connection to that address
+has 172.17.0.1 as its source (t_06dcefdd).
 Rollback: `ssh nas-stores 'sudo -n systemctl disable --now stores-doors && sudo -n rm /etc/systemd/system/stores-doors.service'`,
 stop `door-relay`, and remove the line tagged `stores-doors t_dc83fbd5` on nas-fleet.
 
@@ -265,9 +267,32 @@ nas-fleet. The change is one PR on `hosts/studio.toml` `[standby]`: `primary = "
 that merge on, nas-fleet can no longer be swapped to. Then both checkouts to that commit and `standby init --host studio`
 on the Studio (STANDBY.md section 2, item 1).
 
-Two things a promoted guest does not have yet, both needed before a real swap: the Claude relay inside the containers (step
-8, FAB-GB3), and the brain files (FAB-GB4: `/srv/stores/gbrain-brain/brain` is an empty repository and no job fills it, so the
-nightly import fails there).
+A promoted guest needs two more things: the Claude relay inside the containers (step 8), and the brain files (next section).
+
+## The brain files
+
+The nightly import reads files only the Studio has. `gbrain-brain-copy` puts them on the guest and proves both sides equal.
+On the Studio, in `deploy/stack` of a checkout that has the script:
+```sh
+python3.14 ./gbrain-brain-copy --to nas-stores push      # about 135 GB the first time; only what changed after that
+python3.14 ./gbrain-brain-copy --to nas-stores check     # files and bytes per side, then BRAIN_COPY=ok; exit 1 on a difference
+```
+How the copy stays current: nothing runs it on a schedule. The Studio writes new files until the swap, so the copy is as old as
+the last `push`. Run `push` the day before, and once more directly before `gbrainctl swap`, not while the 03:30 import runs;
+start the swap only after `BRAIN_COPY=ok`. There is no later moment: the swap's first step makes the Studio's ROLE standby, and
+`push` refuses from then on, because the guest's import also writes into that directory. The same command goes on to arm the
+guest's cron. After the swap the exporters still write on the Studio, and nothing brings those files to the guest. Which side
+owns the files from then on is not settled: settle it before the swap.
+
+A push that ends with `rsync rc=255` lost its connection: run it again, and it goes on where it stopped, also inside a large
+file. The receiver left on the guest ends itself after 5 minutes without data; start the next push after that
+(`ssh nas-stores 'pgrep -af "^rsync --server .*gbrain-brain/brain/"'` prints nothing).
+
+**State on 2027-01-01: the copy is not complete.** Long ssh streams from the Studio to this box were cut every few minutes
+(t_9e7d8e14 looks for the cause). One file is 108 GB, and after a cut rsync reads the part that is there again on both sides
+before it goes on, so a first fill may not end while that lasts. `check` says what is missing.
+Undo of the first push (the guest's copy only): `ssh nas-stores 'rm -rf /srv/stores/gbrain-brain/brain'`, then step 4's line that
+makes the empty repository.
 
 ## Rehearsed
 

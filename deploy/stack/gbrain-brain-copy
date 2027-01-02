@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+# SCHEDULE: manual (the operator runs `push` once to fill the copy, and once more directly before the swap: NAS-STORES.md)
+"""gbrain-brain-copy: the brain files on a second host, and the check that both sides are equal (card t_ab5a3ef0).
+
+The nightly import reads files that only the Studio has. A host gbrain is swapped to needs them first.
+
+  gbrain-brain-copy --to nas-stores push     rsync the whole brain directory (.git included) there, then `check`
+  gbrain-brain-copy --to nas-stores check    list both sides; changes nothing
+
+`check` walks both trees and compares every path, its size and its modification time in whole seconds. It prints files
+and bytes per side and `BRAIN_COPY=ok`, or the first differing paths and `BRAIN_COPY=differs` with exit 1. It does not
+read file contents: rsync checks each file it sends. A file written between the two listings shows up as a difference;
+run `push` again.
+
+Run it on the host that has the files (hosts/<--from>.toml brain_source). `push` deletes what the source no longer has,
+so it refuses a source with fewer than MIN_FILES files, a source host that is itself the standby now (ROLE in its
+stack_dir, where `gbrainctl swap` writes it; refused too if that folder is not on this computer), and a target that is
+neither a brain copy nor an empty directory. Undo of a first push: NAS-STORES.md, "The brain files".
+Needs python >= 3.11 here, any python3 and rsync on the target. stdlib only.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import shlex
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+MIN_FILES = 10_000
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+
+# Runs on both sides. One NUL-ended record per file or link: "<size> <mtime> <path>", path relative to the root, raw
+# bytes. An unreadable directory is an error, never a shorter list.
+LISTER = r"""
+import os, stat, sys
+root = os.fsencode(sys.argv[1])
+def die(e): raise e
+out = sys.stdout.buffer
+for d, dirs, files in os.walk(root, onerror=die):
+    for n in files + [x for x in dirs if os.path.islink(os.path.join(d, x))]:
+        p = os.path.join(d, n)
+        s = os.lstat(p)
+        if stat.S_ISREG(s.st_mode) or stat.S_ISLNK(s.st_mode):
+            out.write(b"%d %d %s\0" % (s.st_size, int(s.st_mtime), os.path.relpath(p, root)))
+out.write(b"END\0")
+"""
+
+
+class Refused(Exception):
+    pass
+
+
+def parse_listing(raw: bytes) -> dict[bytes, tuple[int, int]]:
+    recs = raw.split(b"\0")
+    if recs[-2:] != [b"END", b""]:
+        raise Refused("a listing ended early")
+    out = {}
+    for r in recs[:-2]:
+        size, mtime, path = r.split(b" ", 2)
+        out[path] = (int(size), int(mtime))
+    return out
+
+
+def run(argv: list[str], what: str) -> bytes:
+    p = subprocess.run(argv, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    if p.returncode != 0:
+        raise Refused(f"{what} failed (rc {p.returncode})")
+    return p.stdout
+
+
+def listing(root: str, ssh: str | None = None) -> dict[bytes, tuple[int, int]]:
+    if ssh is None:
+        return parse_listing(run([sys.executable, "-c", LISTER, root], f"listing {root}"))
+    cmd = f"python3 -c {shlex.quote(LISTER)} {shlex.quote(root)}"
+    return parse_listing(run([*SSH, ssh, cmd], f"listing {ssh}:{root}"))
+
+
+def compare(src: dict, dst: dict) -> list[str]:
+    """The differences, one line each: missing on the target, only on the target, or another size or time."""
+    out = []
+    for p in sorted(src.keys() | dst.keys()):
+        a, b = src.get(p), dst.get(p)
+        if a != b:
+            why = "missing" if b is None else "extra" if a is None else f"size/mtime {a} -> {b}"
+            out.append(f"{why}: {os.fsdecode(p)!r}")
+    return out
+
+
+def check(src: str, ssh: str | None, dst: str) -> int:
+    a, b = listing(src), listing(dst, ssh)
+    for side, t in (("source", a), ("target", b)):
+        print(f"{side} files={len(t)} bytes={sum(s for s, _ in t.values())}")
+    diff = compare(a, b)
+    for line in diff[:10]:
+        print("  " + line)
+    if not a:
+        diff = diff or ["the source is empty"]
+    print(f"BRAIN_COPY={'differs' if diff else 'ok'} differences={len(diff)}")
+    return 1 if diff else 0
+
+
+def push(src: str, ssh: str | None, dst: str, role_file: Path, bwlimit: str) -> int:
+    if not role_file.parent.is_dir():
+        raise Refused(f"{role_file.parent} is not on this computer: run push on the --from host, whose ROLE is read there")
+    try:
+        role = role_file.read_text().strip()
+    except FileNotFoundError:       # never swapped, as gbrainctl's read_role
+        role = ""
+    except OSError as e:
+        raise Refused(f"{role_file} cannot be read ({e.strerror}): nothing sent")
+    if role == "standby":
+        raise Refused(f"{role_file} says standby: this host is no longer the primary, its copy must not overwrite the other")
+    n = len(listing(src))
+    if n < MIN_FILES:
+        raise Refused(f"{src} holds {n} files, fewer than {MIN_FILES}: nothing sent, nothing deleted")
+    q = shlex.quote(dst)
+    probe = f"[ -d {q} ] && {{ [ -z \"$(ls -A {q})\" ] || [ -e {q}/.git ]; }}"
+    run(["sh", "-c", probe] if ssh is None else [*SSH, ssh, probe],
+        f"{dst} on the target is not there, or is neither empty nor a brain copy: the check before rsync --delete")
+    # --inplace: a cut connection keeps what it sent of a large file (one is 108 GB), and the next push goes on from it without
+    # a second copy; the unfinished file fails `check` until then. --timeout: the receiver that a cut connection leaves on the
+    # target ends itself.
+    argv = ["rsync", "-a", "--no-owner", "--no-group", "--delete", "--inplace", "--timeout=300", f"--bwlimit={bwlimit}"]
+    target = f"{dst}/"
+    if ssh is not None:
+        argv += ["-e", shlex.join(SSH)]
+        target = f"{ssh}:{target}"
+    t0 = time.monotonic()
+    p = subprocess.run([*argv, f"{src}/", target], stdin=subprocess.DEVNULL)
+    print(f"rsync rc={p.returncode} seconds={time.monotonic() - t0:.0f}", flush=True)
+    if p.returncode not in (0, 24):     # 24: a source file vanished while it ran; `check` decides
+        raise Refused(f"rsync failed (rc {p.returncode})")
+    return check(src, ssh, dst)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    ap.add_argument("--from", dest="frm", default="studio")
+    ap.add_argument("--to", required=True)
+    ap.add_argument("--bwlimit", default="150M", help="rsync --bwlimit (default 150M, bytes a second)")
+    ap.add_argument("verb", choices=["push", "check"])
+    a = ap.parse_args(argv)
+    hosts = {n: tomllib.loads((HERE / "site" / "hosts" / f"{n}.toml").read_text()) for n in (a.frm, a.to)}
+    src = str(Path(hosts[a.frm]["brain_source"]).expanduser())
+    dst, ssh = hosts[a.to]["brain_source"], hosts[a.to]["swap"]["ssh"]
+    try:
+        if a.verb == "check":
+            return check(src, ssh, dst)
+        return push(src, ssh, dst, Path(hosts[a.frm]["stack_dir"]).expanduser() / "ROLE", a.bwlimit)
+    except Refused as e:
+        print(f"BRAIN_COPY=refused {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
