@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SCHEDULE: manual (the operator runs `push` once to fill the copy, and once more in the swap's window: NAS-STORES.md)
+# SCHEDULE: manual (the operator runs `push` once to fill the copy, and once more directly before the swap: NAS-STORES.md)
 """gbrain-brain-copy: the brain files on a second host, and the check that both sides are equal (card t_ab5a3ef0).
 
 The nightly import reads files that only the Studio has. A host gbrain is swapped to needs them first.

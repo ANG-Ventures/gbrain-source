@@ -278,10 +278,11 @@ python3.14 ./gbrain-brain-copy --to nas-stores push      # about 135 GB the firs
 python3.14 ./gbrain-brain-copy --to nas-stores check     # files and bytes per side, then BRAIN_COPY=ok; exit 1 on a difference
 ```
 How the copy stays current: nothing runs it on a schedule. The Studio writes new files until the swap, so the copy is as old as
-the last `push`. Run `push` the day before, and once more in the swap's window after the fence and before the guest's cron is
-armed; the swap may go on only after `BRAIN_COPY=ok`. After the swap the exporters still write on the Studio, so the same push
-has to run before each 03:30 import; `push` refuses once the Studio's ROLE is standby, because the guest's import also writes
-into that directory. Which side owns the files from then on is not settled: settle it before the swap.
+the last `push`. Run `push` the day before, and once more directly before `gbrainctl swap`, not while the 03:30 import runs;
+start the swap only after `BRAIN_COPY=ok`. There is no later moment: the swap's first step makes the Studio's ROLE standby, and
+`push` refuses from then on, because the guest's import also writes into that directory. The same command goes on to arm the
+guest's cron. After the swap the exporters still write on the Studio, and nothing brings those files to the guest. Which side
+owns the files from then on is not settled: settle it before the swap.
 
 A push that ends with `rsync rc=255` lost its connection: run it again, and it goes on where it stopped, also inside a large
 file. The receiver left on the guest ends itself after 5 minutes without data; start the next push after that
