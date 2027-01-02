@@ -8,6 +8,7 @@ import importlib.machinery
 import importlib.util
 import os
 import shutil
+import subprocess
 import time
 import tomllib
 from pathlib import Path
@@ -114,6 +115,26 @@ def test_push_refuses_before_it_deletes(trees, tmp_path, monkeypatch):
         with pytest.raises(bc.Refused, match="before rsync --delete"):
             push(src, target)
     assert (other / "keep").exists()
+
+
+@pytest.mark.parametrize("stack, says", [("standby", "no longer the primary"), ("absent", "is not on this computer"),
+                                         ("unreadable", "cannot be read")])
+def test_push_reads_the_role_in_the_source_hosts_stack_folder(trees, tmp_path, monkeypatch, capsys, stack, says):
+    # t_06dcefdd: `gbrainctl swap` writes ROLE in the profile's stack_dir; the tool runs from another checkout
+    here, calls = tmp_path / "checkout", []
+    (here / "site" / "hosts").mkdir(parents=True)
+    (here / "site" / "hosts" / "a.toml").write_text(f'brain_source = "{trees[0]}"\nstack_dir = "~/live/stack"\n')
+    (here / "site" / "hosts" / "b.toml").write_text('brain_source = "/b"\n[swap]\nssh = "b"\n')
+    if stack == "standby":
+        (tmp_path / "live" / "stack").mkdir(parents=True)
+        (tmp_path / "live" / "stack" / "ROLE").write_text("standby\n")
+    elif stack == "unreadable":
+        (tmp_path / "live" / "stack" / "ROLE").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(bc, "HERE", here)
+    monkeypatch.setattr(bc.subprocess, "run", lambda argv, **kw: calls.append(argv) or subprocess.CompletedProcess(argv, 1, b""))
+    assert bc.main(["--from", "a", "--to", "b", "push"]) == 2
+    assert says in capsys.readouterr().err and calls == []
 
 
 def test_a_cut_listing_and_an_unreadable_root_are_errors(tmp_path):

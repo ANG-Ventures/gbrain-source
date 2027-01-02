@@ -251,8 +251,9 @@ ssh nas-stores 'curl -s -o /dev/null -w "18829 %{http_code}\n" http://127.0.0.1:
 for p in 5433 8199 18085 18810 18829; do nc -z -w 2 10.37.10.61 $p && echo "$p OPEN ON THE LAN"; done; true
 ```
 The listeners are all on 127.0.0.1, plus 172.17.0.1:18829 and 172.17.0.1:18810; the last loop prints nothing. 18810 asks
-for no key, so `door-relay` takes only sources in docker's own address range there: a connection from the guest itself or
-from the LAN is closed without an answer (t_ab5a3ef0).
+for no key, so `door-relay` takes only sources in docker's own address range there: a connection from the LAN is closed
+without an answer (t_ab5a3ef0). The guest itself does get an answer on 172.17.0.1:18810: its own connection to that address
+has 172.17.0.1 as its source (t_06dcefdd).
 Rollback: `ssh nas-stores 'sudo -n systemctl disable --now stores-doors && sudo -n rm /etc/systemd/system/stores-doors.service'`,
 stop `door-relay`, and remove the line tagged `stores-doors t_dc83fbd5` on nas-fleet.
 

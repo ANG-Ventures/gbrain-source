@@ -13,8 +13,9 @@ read file contents: rsync checks each file it sends. A file written between the 
 run `push` again.
 
 Run it on the host that has the files (hosts/<--from>.toml brain_source). `push` deletes what the source no longer has,
-so it refuses a source with fewer than MIN_FILES files, a source host that is itself the standby now (ROLE), and a
-target that is neither a brain copy nor an empty directory. Undo of a first push: NAS-STORES.md, "The brain files".
+so it refuses a source with fewer than MIN_FILES files, a source host that is itself the standby now (ROLE in its
+stack_dir, where `gbrainctl swap` writes it; refused too if that folder is not on this computer), and a target that is
+neither a brain copy nor an empty directory. Undo of a first push: NAS-STORES.md, "The brain files".
 Needs python >= 3.11 here, any python3 and rsync on the target. stdlib only.
 """
 from __future__ import annotations
@@ -103,7 +104,15 @@ def check(src: str, ssh: str | None, dst: str) -> int:
 
 
 def push(src: str, ssh: str | None, dst: str, role_file: Path, bwlimit: str) -> int:
-    if role_file.is_file() and role_file.read_text().strip() == "standby":
+    if not role_file.parent.is_dir():
+        raise Refused(f"{role_file.parent} is not on this computer: run push on the --from host, whose ROLE is read there")
+    try:
+        role = role_file.read_text().strip()
+    except FileNotFoundError:       # never swapped, as gbrainctl's read_role
+        role = ""
+    except OSError as e:
+        raise Refused(f"{role_file} cannot be read ({e.strerror}): nothing sent")
+    if role == "standby":
         raise Refused(f"{role_file} says standby: this host is no longer the primary, its copy must not overwrite the other")
     n = len(listing(src))
     if n < MIN_FILES:
@@ -141,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.verb == "check":
             return check(src, ssh, dst)
-        return push(src, ssh, dst, HERE / "ROLE", a.bwlimit)
+        return push(src, ssh, dst, Path(hosts[a.frm]["stack_dir"]).expanduser() / "ROLE", a.bwlimit)
     except Refused as e:
         print(f"BRAIN_COPY=refused {e}", file=sys.stderr)
         return 2

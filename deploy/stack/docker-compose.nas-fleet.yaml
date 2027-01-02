@@ -71,6 +71,7 @@ services:
         a=$$(ip -4 addr show docker0 | sed -n 's/^ *inet \([0-9.]*\).*/\1/p' | head -n1);
         [ -n "$$a" ] || { echo "door-relay: docker0 has no address" >&2; exit 78; };
         r=$${RELAY_URL##*:}; r=$${r%%/*};
+        case $$r in ''|*[!0-9]*) echo "door-relay: no port in GBRAIN_ANTHROPIC_BASE_URL" >&2; exit 78;; esac;
         trap 'exit 0' TERM INT;
         { socat TCP-LISTEN:18829,bind=$$a,reuseaddr,reuseport,fork TCP4:localhost:18829; kill 1; } &
         { socat TCP-LISTEN:$$r,bind=$$a,range=$$a/12,reuseaddr,reuseport,fork TCP4:localhost:$$r; kill 1; } &
