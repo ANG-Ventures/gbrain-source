@@ -8,6 +8,7 @@ import importlib.machinery
 import importlib.util
 import os
 import shutil
+import time
 import tomllib
 from pathlib import Path
 
@@ -65,6 +66,31 @@ def test_check_fails_on_any_difference(trees, capsys, change):
     capsys.readouterr()
     assert bc.check(str(src), None, str(dst)) == 1
     assert "BRAIN_COPY=differs differences=1" in capsys.readouterr().out
+
+
+@needs_rsync
+def test_a_cut_push_keeps_the_sent_part_and_the_next_one_finishes(trees, monkeypatch):
+    src, dst = trees
+    big = src / "big.bin"
+    big.write_bytes(os.urandom(8_000_000))
+    real = bc.subprocess.run
+
+    def cut(argv, **kw):                     # rsync is ended after 3 s at 1 MB/s: what a lost connection does to it
+        if argv[0] != "rsync":
+            return real(argv, **kw)
+        p = bc.subprocess.Popen(argv, **kw)
+        time.sleep(3)
+        p.terminate()
+        return bc.subprocess.CompletedProcess(argv, p.wait())
+
+    monkeypatch.setattr(bc.subprocess, "run", cut)
+    with pytest.raises(bc.Refused, match="rsync failed"):
+        bc.push(str(src), None, str(dst), Path("/nonexistent"), "1M")
+    monkeypatch.setattr(bc.subprocess, "run", real)
+    assert 0 < (dst / "big.bin").stat().st_size < 8_000_000
+    assert bc.check(str(src), None, str(dst)) == 1
+    assert push(src, dst) == 0
+    assert (dst / "big.bin").read_bytes() == big.read_bytes()
 
 
 @needs_rsync
